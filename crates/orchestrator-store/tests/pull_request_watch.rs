@@ -502,11 +502,11 @@ fn a_waiting_attempt_is_not_a_running_attempt_for_the_wall_clock_until_it_resume
             )
             .unwrap()
     );
-    let reply_ids: Vec<i64> = store
+    let replies: Vec<_> = store
         .pending_replies("t1")
         .unwrap()
         .into_iter()
-        .map(|reply| reply.id)
+        .map(|reply| reply.delivery_token())
         .collect();
     store
         .begin_resume(
@@ -518,7 +518,7 @@ fn a_waiting_attempt_is_not_a_running_attempt_for_the_wall_clock_until_it_resume
                 state: SessionState::Spawning,
             },
             "agent-session-1",
-            &reply_ids,
+            &replies,
         )
         .unwrap();
     let running = store.running_attempts().unwrap();
@@ -539,11 +539,11 @@ fn resume_and_wait_on(
     reason: WaitReason,
     questions: &[WorkerQuestion],
 ) {
-    let ids: Vec<i64> = store
+    let replies: Vec<_> = store
         .pending_replies(id)
         .unwrap()
         .into_iter()
-        .map(|reply| reply.id)
+        .map(|reply| reply.delivery_token())
         .collect();
     store
         .begin_resume(
@@ -555,7 +555,7 @@ fn resume_and_wait_on(
                 state: SessionState::Spawning,
             },
             "agent-session-1",
-            &ids,
+            &replies,
         )
         .unwrap();
     store
@@ -931,11 +931,11 @@ fn a_user_stopped_watch_does_not_hold_a_resume_but_a_capped_one_does() {
 
 /// Starts `session` on the pending replies of `id`, as a resume does, and leaves it running.
 fn start_running_session(store: &SqliteStore, id: &str, session: &str) {
-    let ids: Vec<i64> = store
+    let replies: Vec<_> = store
         .pending_replies(id)
         .unwrap()
         .into_iter()
-        .map(|reply| reply.id)
+        .map(|reply| reply.delivery_token())
         .collect();
     store
         .begin_resume(
@@ -947,7 +947,7 @@ fn start_running_session(store: &SqliteStore, id: &str, session: &str) {
                 state: SessionState::Spawning,
             },
             "agent-session-2",
-            &ids,
+            &replies,
         )
         .unwrap();
     store

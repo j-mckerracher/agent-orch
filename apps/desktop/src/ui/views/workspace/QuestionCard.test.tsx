@@ -33,6 +33,8 @@ function makeModel(overrides: Partial<QuestionsModel> = {}): QuestionsModel {
     loading: false,
     unavailable: null,
     items: [],
+    answered: [],
+    historyUnavailable: null,
     fixture: false,
     blocked: null,
     busy: null,
@@ -40,6 +42,8 @@ function makeModel(overrides: Partial<QuestionsModel> = {}): QuestionsModel {
     actionId: null,
     announcement: "",
     answer: vi.fn(async () => true),
+    amend: vi.fn(async () => true),
+    retract: vi.fn(async () => true),
     defer: vi.fn(async () => true),
     ...overrides,
   };

@@ -762,6 +762,7 @@ impl WakeService {
     pub(crate) fn tick(&self) -> Result<TickReport, String> {
         let now = self.clock.now_ms();
         let mut report = TickReport::default();
+        self.conversations.deliver_question_revisions();
         let settings = self.settings()?;
         report.settled = self.settle_running(&settings, now)?;
         self.settle_global_launch()?;

@@ -29,6 +29,7 @@ function input(over: Partial<QueueInput> = {}): QueueInput {
   return {
     proposals: [],
     questions: [],
+    answeredQuestions: [],
     candidates: [],
     resolved: [],
     other: [],

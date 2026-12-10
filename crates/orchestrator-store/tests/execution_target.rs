@@ -14,7 +14,9 @@ use orchestrator_core::contract::{
 use orchestrator_core::permission::PermissionLevel;
 use orchestrator_core::records::Project;
 use orchestrator_core::task::{TaskEvent, TaskState};
-use orchestrator_store::{SqliteStore, Store, StoreError};
+use orchestrator_store::{
+    QuestionError, QuestionRaiser, SqliteStore, Store, StoreError, WaitError,
+};
 use serde_json::json;
 use sqlx::migrate::Migrator;
 use sqlx::sqlite::SqliteConnectOptions;
@@ -358,6 +360,103 @@ fn a_cloud_request_uuid_and_attempt_count_survive_a_restart() {
         Some("uuid-first")
     );
     assert_eq!(reopened.begin_cloud_attempt("cloud-1").unwrap(), 2);
+}
+
+#[test]
+fn a_cloud_question_holds_reservation_and_its_answer_cannot_be_retracted() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = store_with_project(&directory.path().join("store.sqlite"));
+    admit(
+        &store,
+        &cloud_contract("cloud-1", Some(ExecutionTarget::Cloud)),
+    );
+    store
+        .raise_question(
+            "q-cloud",
+            "cloud-1",
+            "Which database?",
+            &[],
+            None,
+            QuestionRaiser::Orchestrator,
+        )
+        .unwrap();
+    let answer = store.answer_question("q-cloud", "SQLite").unwrap();
+    assert_eq!(
+        QuestionError::of(&store.question_retraction_eligibility(&answer).unwrap_err()),
+        Some(QuestionError::AnswerDeliveryUnsupported)
+    );
+    assert_eq!(
+        QuestionError::of(&store.retract_question("q-cloud", 10).unwrap_err()),
+        Some(QuestionError::AnswerDeliveryUnsupported)
+    );
+    assert_eq!(store.decision_question("q-cloud").unwrap(), Some(answer));
+    assert!(store.pending_replies("cloud-1").unwrap().is_empty());
+    store
+        .raise_question(
+            "q-cloud-open",
+            "cloud-1",
+            "Which schema?",
+            &[],
+            None,
+            QuestionRaiser::Orchestrator,
+        )
+        .unwrap();
+    let error = store
+        .ensure_cloud_request("cloud-1", "request")
+        .unwrap_err();
+    assert_eq!(WaitError::of(&error), Some(WaitError::QuestionOpen));
+    assert_eq!(store.cloud_request_uuid("cloud-1").unwrap(), None);
+
+    store.answer_question("q-cloud-open", "Existing schema").unwrap();
+    store.ensure_cloud_request("cloud-1", "request").unwrap();
+    let error = store.retract_question("q-cloud", 20).unwrap_err();
+    assert_eq!(
+        QuestionError::of(&error),
+        Some(QuestionError::AnswerDeliveryUnsupported)
+    );
+}
+
+#[test]
+fn a_cloud_answer_retracted_by_an_older_daemon_keeps_the_task_held() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("store.sqlite");
+    let store = store_with_project(&path);
+    admit(
+        &store,
+        &cloud_contract("cloud-1", Some(ExecutionTarget::Cloud)),
+    );
+    store
+        .raise_question(
+            "q-cloud",
+            "cloud-1",
+            "Which database?",
+            &[],
+            None,
+            QuestionRaiser::Orchestrator,
+        )
+        .unwrap();
+    store.answer_question("q-cloud", "SQLite").unwrap();
+    try_sql(
+        &path,
+        "INSERT INTO decision_answers (hold_id, kind, recorded_by) \
+         VALUES ('q-cloud', 'retract', 'user')",
+    );
+    try_sql(
+        &path,
+        "UPDATE decision_holds SET state = 'active', released_at = NULL, routing = 'user' \
+         WHERE id = 'q-cloud'",
+    );
+
+    let error = store.answer_question("q-cloud", "Postgres").unwrap_err();
+    assert_eq!(
+        QuestionError::of(&error),
+        Some(QuestionError::AnswerDeliveryUnsupported)
+    );
+    let error = store
+        .ensure_cloud_request("cloud-1", "request")
+        .unwrap_err();
+    assert_eq!(WaitError::of(&error), Some(WaitError::QuestionOpen));
+    assert_eq!(store.cloud_request_uuid("cloud-1").unwrap(), None);
 }
 
 #[test]

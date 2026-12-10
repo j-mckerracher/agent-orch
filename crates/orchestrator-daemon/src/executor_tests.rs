@@ -1396,6 +1396,68 @@ fn retry_is_bounded_by_the_contract_and_only_for_failed_tasks() {
 }
 
 #[test]
+fn an_abandoned_prelaunch_attempt_does_not_spend_a_retry() {
+    let fixture = Fixture::new();
+    let program = fixture.script("failing-agent", &format!("{THREAD_STARTED}exit 3\n"));
+    let task_id = "abandoned-launch";
+    let mut contract = queued_contract(&fixture, task_id);
+    contract.max_retries = 1;
+    let store = SqliteStore::new(&fixture.data().join("store.sqlite")).unwrap();
+    fixture.register(&store);
+    admit(&store, &fixture, &contract);
+    let attempt_id = format!("{task_id}-attempt-1");
+    store
+        .add_attempt(
+            task_id,
+            &Attempt {
+                id: attempt_id.clone(),
+                task_id: task_id.into(),
+                attempt_number: 1,
+                state: AttemptState::Pending,
+                failure_reason: None,
+                summary: None,
+                changed_files: None,
+            },
+        )
+        .unwrap();
+    store
+        .update_attempt_state(task_id, &attempt_id, AttemptState::Cancelled)
+        .unwrap();
+
+    let api = fixture.api(&program);
+    wait_state(&api, task_id, "Failed");
+    api.dispatch(
+        "tasks.retry",
+        json!({"task_id": task_id, "idempotency_key": "retry-real-failure"}),
+    )
+    .unwrap();
+    wait_state(&api, task_id, "Failed");
+    let history: Vec<_> = store
+        .get(task_id)
+        .unwrap()
+        .attempts
+        .iter()
+        .map(|attempt| (attempt.attempt_number, attempt.state))
+        .collect();
+    assert_eq!(
+        history,
+        [
+            (1, AttemptState::Cancelled),
+            (2, AttemptState::Failed),
+            (3, AttemptState::Failed),
+        ]
+    );
+    assert_eq!(
+        api.dispatch(
+            "tasks.retry",
+            json!({"task_id": task_id, "idempotency_key": "retry-exhausted"}),
+        ),
+        Err(RpcError::Conflict)
+    );
+    api.shutdown();
+}
+
+#[test]
 fn scheduler_limits_hold_and_a_finished_task_releases_its_slot() {
     let fixture = Fixture::new();
     let release = fixture.marker("release");
@@ -5524,6 +5586,60 @@ fn a_message_sent_before_a_task_starts_goes_with_its_first_instructions() {
 }
 
 #[test]
+fn a_long_first_brief_delivers_queued_messages_and_answers_in_order() {
+    let fixture = Fixture::new();
+    let argv = fixture.marker("ordered-argv");
+    let program = recording_brief_agent(&fixture, &argv);
+    let task_id = "ordered-launch-replies";
+    let mut contract = queued_contract(&fixture, task_id);
+    contract.kind = TaskKind::Investigate;
+    contract.autonomy = AutonomyPolicy::ReadOnly;
+    contract.objective = "x".repeat(30_000);
+    let store = SqliteStore::new(&fixture.data().join("store.sqlite")).unwrap();
+    fixture.register(&store);
+    admit(&store, &fixture, &contract);
+    store
+        .queue_task_message(
+            task_id,
+            "early-note",
+            "Use Postgres.",
+            orchestrator_store::MessageAuthor::User,
+        )
+        .unwrap();
+    store
+        .raise_question(
+            "db-choice",
+            task_id,
+            "Which database?",
+            &[],
+            None,
+            orchestrator_store::QuestionRaiser::Orchestrator,
+        )
+        .unwrap();
+    store.answer_question("db-choice", "Use SQLite.").unwrap();
+    store
+        .queue_task_message(
+            task_id,
+            "later-note",
+            "Keep the schema unchanged.",
+            orchestrator_store::MessageAuthor::User,
+        )
+        .unwrap();
+
+    let api = fixture.api(&program);
+    wait_state(&api, task_id, "Succeeded");
+    let prompt = fs::read_to_string(&argv).unwrap();
+    assert!(prompt.contains(&contract.objective));
+    let before = prompt.find("Message: Use Postgres.").unwrap();
+    let answer = prompt
+        .find("## The user's answer\nQuestion: Which database?\nAnswer: Use SQLite.")
+        .unwrap();
+    let after = prompt.find("Message: Keep the schema unchanged.").unwrap();
+    assert!(before < answer && answer < after);
+    api.shutdown();
+}
+
+#[test]
 fn a_waiting_task_is_cancelled_without_an_owner() {
     let fixture = Fixture::new();
     let (first, resumed) = (fixture.marker("first-argv"), fixture.marker("resumed-argv"));
@@ -6374,6 +6490,8 @@ fn only_a_user_message_to_a_worker_carries_the_skill_it_invokes() {
         kind,
         question: None,
         text: text.to_owned(),
+        record_id: None,
+        answer_changed: false,
     };
     let replies = [
         reply(
@@ -6404,6 +6522,38 @@ fn only_a_user_message_to_a_worker_carries_the_skill_it_invokes() {
         "---\nname: mcao-reply-probe\n---\nProbe body."
     );
     assert_eq!(rendered[1].text, "/mcao-reply-probe go");
+}
+
+#[test]
+fn a_changed_answer_is_presented_as_a_correction_only_when_written_by_the_user() {
+    let replies = [
+        (ReplyKind::Answer, "Use SQLite."),
+        (ReplyKind::OrchestratorAnswer, "Use the repository default."),
+        (ReplyKind::Reconcile, "The migration is already in place."),
+    ]
+    .map(|(kind, text)| orchestrator_store::PendingReply {
+        id: 1,
+        kind,
+        question: Some("Which database?".into()),
+        text: text.into(),
+        record_id: Some(1),
+        answer_changed: true,
+    });
+    let replies = replies_for_worker(&replies, "", Path::new(""));
+    let prompt = orchestrator_core::brief::render_resume(&replies, false, None).unwrap();
+
+    assert!(prompt.contains(
+        "## The user's answer\nQuestion: Which database?\n\
+         Answer: The person changed their answer. Use this answer instead:\nUse SQLite."
+    ));
+    assert!(prompt.contains(
+        "## MCAO's orchestrator answered, not the user\nQuestion: Which database?\n\
+         Answer: Use the repository default."
+    ));
+    assert!(prompt.contains(
+        "## The user settled a question without answering it\nQuestion: Which database?\n\
+         Why it no longer needs an answer: The migration is already in place."
+    ));
 }
 
 #[test]
@@ -7392,6 +7542,8 @@ fn the_notes_number_each_pictured_reply_in_the_order_its_pictures_follow_the_pro
         kind: orchestrator_store::ReplyKind::UserMessage,
         question: None,
         text: "text".to_owned(),
+        record_id: None,
+        answer_changed: false,
     };
     let picture = |message: i64| {
         (

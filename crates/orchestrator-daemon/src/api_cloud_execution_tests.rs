@@ -577,6 +577,35 @@ fn a_queued_cloud_task_with_an_open_question_waits() {
     assert!(api.config.cloud_uploads.lock().unwrap().is_empty());
 }
 
+#[test]
+fn an_amendment_to_a_cloud_task_is_saved_without_sending_it() {
+    let (_repository, _directory, api) = granted_repository();
+    api.submit_task(submit_params(Some("cloud"))).unwrap();
+    let id = cloud_task_id(&api);
+    api.store
+        .raise_question(
+            "question-cloud",
+            &id,
+            "Which path?",
+            &[],
+            None,
+            orchestrator_store::QuestionRaiser::Orchestrator,
+        )
+        .unwrap();
+    api.store
+        .answer_question("question-cloud", "Original")
+        .unwrap();
+    let amended = api
+        .dispatch(
+            "decisions.amend",
+            json!({"question_id": "question-cloud", "answer": "Corrected", "idempotency_key": "amend"}),
+        )
+        .unwrap();
+    assert_eq!(amended["question"]["closing"]["text"], "Corrected");
+    assert_eq!(amended["delivery"], "history_only");
+    assert_eq!(api.store.get(&id).unwrap().state, TaskState::Queued);
+}
+
 /// Links `task_id` to a new workstream and suspends it.
 fn suspend_workstream_of(api: &DaemonApi, task_id: &str) {
     let created = api

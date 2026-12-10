@@ -107,13 +107,13 @@ fn pr_messages(l: &Landing, task: &str) -> Vec<String> {
 
 /// The worker reads its message and resumes, then ends its turn waiting for its pull request.
 fn deliver(l: &Landing, task: &str) {
-    let ids: Vec<i64> = l
+    let replies: Vec<_> = l
         .api
         .store
         .pending_replies(task)
         .unwrap()
         .into_iter()
-        .map(|reply| reply.id)
+        .map(|reply| reply.delivery_token())
         .collect();
     let next = l.api.store.get(task).unwrap().sessions.len() + 1;
     let session = format!("{task}-s{next}");
@@ -129,7 +129,7 @@ fn deliver(l: &Landing, task: &str) {
                 state: SessionState::Spawning,
             },
             "agent-session-1",
-            &ids,
+            &replies,
         )
         .unwrap();
     l.api

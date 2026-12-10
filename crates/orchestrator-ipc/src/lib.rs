@@ -191,6 +191,8 @@ pub enum RpcError {
     NotFound,
     ParentNotFound,
     Conflict,
+    /// A conflict with a safe explanation of what happened and what the caller can do next.
+    ConflictDetail(String),
     Forbidden,
     IdempotencyConflict,
     IdempotencyInProgress,
@@ -239,7 +241,7 @@ impl RpcError {
             | Self::InvalidParamsNewRequestId(_) => -32602,
             Self::NotFound => -32010,
             Self::ParentNotFound => -32020,
-            Self::Conflict => -32011,
+            Self::Conflict | Self::ConflictDetail(_) => -32011,
             Self::Forbidden => -32012,
             Self::IdempotencyConflict => -32013,
             Self::IdempotencyInProgress => -32014,
@@ -281,6 +283,7 @@ impl RpcError {
                 "parent task was not found; provide an existing task ID or leave the parent blank"
             }
             Self::Conflict => "operation conflicts with current state",
+            Self::ConflictDetail(detail) => detail.as_str(),
             Self::Forbidden => "operation is not authorized",
             Self::IdempotencyConflict => "idempotency key conflicts with prior request",
             Self::IdempotencyInProgress => "idempotent operation is still in progress",

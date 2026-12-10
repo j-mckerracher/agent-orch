@@ -15,6 +15,7 @@ use crate::sqlite_ops::{
     apply_task_event_with_fields_in, bump_task_version, decode, encode, load_record,
     update_attempt_state_in, validate_task_id,
 };
+use crate::sqlite_worker_status::{has_pending_decision_answer, WaitError};
 use crate::{SqliteStore, StoreError, TaskRecord};
 
 /// Cloud-target tasks in one state, stopped at `cap + 1`: the `LIMIT` bounds the index visits.
@@ -210,6 +211,10 @@ impl SqliteStore {
         self.call(move |pool| async move {
             let mut transaction = pool.begin_with("BEGIN IMMEDIATE").await?;
             require_cloud_task(&mut transaction, &task_id).await?;
+            crate::sqlite_questions::refuse_open_task_question(&mut transaction, &task_id).await?;
+            if has_pending_decision_answer(&mut transaction, &task_id).await? {
+                return Err(WaitError::QuestionOpen.into());
+            }
             if let Some(existing) = sqlx::query_scalar::<_, String>(
                 "SELECT request_uuid FROM cloud_requests WHERE task_id = ?",
             )
@@ -744,9 +749,8 @@ impl SqliteStore {
     }
 
     /// Places a queued local task on the cloud (DPES-1296). The compare-and-set and its `placement.overflowed` row
-    /// commit together. It returns `false` and writes nothing unless the task is still local, unplaced, queued with
-    /// no pending or running attempt, and carries the overflow consent, and its project holds both the cloud grant and
-    /// the overflow consent.
+    /// commit together. It requires a queued, unplaced task with no pending or running attempt or undelivered
+    /// decision. Both the task and its project must consent to overflow, and the project must allow cloud execution.
     pub fn place_on_cloud(
         &self,
         task_id: &str,
@@ -766,12 +770,17 @@ impl SqliteStore {
         let running = encode(&AttemptState::Running)?;
         self.call(move |pool| async move {
             let mut transaction = pool.begin_with("BEGIN IMMEDIATE").await?;
+            if has_pending_decision_answer(&mut transaction, &task_id).await? {
+                return Ok(false);
+            }
             let placed = sqlx::query(
                 "UPDATE tasks SET placement = 'cloud', placement_base = ?, placement_reason_json = ?, placement_wait = NULL \
                  WHERE id = ? AND state = ? AND placement IS NULL AND overflow_ineligible = 0 \
                  AND json_extract(contract_json, '$.execution_target') = 'local' \
                  AND json_type(contract_json, '$.cloud_overflow') = 'object' \
                  AND NOT EXISTS (SELECT 1 FROM attempts WHERE attempts.task_id = tasks.id AND attempts.state IN (?, ?)) \
+                 AND NOT EXISTS (SELECT 1 FROM decision_holds h WHERE h.subject_id = tasks.id \
+                     AND h.subject_kind = 'question' AND h.state = 'active') \
                  AND EXISTS (SELECT 1 FROM orchestrator_settings WHERE id = 1 AND cloud_overflow_enabled = 1) \
                  AND EXISTS (SELECT 1 FROM project_defaults WHERE project_defaults.project_id = tasks.project_id \
                      AND project_defaults.cloud_execution = 1 AND project_defaults.cloud_overflow = 1)",

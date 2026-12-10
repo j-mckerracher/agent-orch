@@ -91,7 +91,7 @@ use orchestrator_runtime::reconcile::{
 };
 use orchestrator_store::{
     CancellationOwner, CancellationStatus, SqliteStore, Store, StoreError, TaskRecord,
-    UsageReceipt, UsageSource, WorkerQuestion,
+    UsageReceipt, UsageSource, WaitError, WorkerQuestion,
 };
 use output_ring::{EndOnDrop, OutputStore, Stream};
 use worker_status::StatusTail;
@@ -2455,7 +2455,6 @@ impl Inner {
         store
             .record_attempt_workstream_bytes(&task_id, &job.attempt_id, workstream_bytes as u64)
             .map_err(|error| format!("cannot record the workstream context size: {error}"))?;
-        job.objective = objective;
         let mut early_replies = replies_for_worker(&early, &job.project_id, &job.status_dir);
         for (reply, note) in early_replies.iter_mut().zip(picture_notes(&early, &pictures)) {
             if let Some(note) = note {
@@ -2463,8 +2462,13 @@ impl Inner {
                 reply.text.push_str(&note);
             }
         }
-        job.objective
-            .push_str(&orchestrator_core::brief::render_launch_messages(&early_replies));
+        let Some(prompt) = orchestrator_core::brief::with_launch_replies(objective, &early_replies)
+        else {
+            let reason = "The decision replies are too long to send with the worker's brief.";
+            fail_unstarted_attempt(store, &task_id, &job.attempt_id, reason)?;
+            return Err(reason.to_owned());
+        };
+        job.objective = prompt;
         let images: Vec<orchestrator_agents::ImageInput> =
             pictures.into_iter().map(|(_, image)| image).collect();
         if !images.is_empty() && !prompt_fits_frame(&job.objective, &images) {
@@ -2472,23 +2476,27 @@ impl Inner {
             return Err(PROMPT_TOO_LARGE.to_owned());
         }
         job.images = Arc::from(images);
-        store
-            .transition(&task_id, TaskEvent::ExecutionStarted)
-            .map_err(|error| format!("cannot start task: {error}"))?;
-        store
-            .update_attempt_state(&task_id, &job.attempt_id, AttemptState::Running)
-            .map_err(|error| format!("cannot start attempt: {error}"))?;
-        store
-            .add_session(
-                &task_id,
-                &Session {
-                    id: job.session_id.clone(),
-                    attempt_id: job.attempt_id.clone(),
-                    adapter: job.agent.clone(),
-                    state: SessionState::Spawning,
-                },
-            )
-            .map_err(|error| format!("cannot record session: {error}"))?;
+        let delivery_tokens: Vec<_> = early.iter().map(|reply| reply.delivery_token()).collect();
+        let session = Session {
+            id: job.session_id.clone(),
+            attempt_id: job.attempt_id.clone(),
+            adapter: job.agent.clone(),
+            state: SessionState::Spawning,
+        };
+        if let Err(error) = store.begin_launch(&task_id, &session, &delivery_tokens) {
+            if matches!(
+                WaitError::of(&error),
+                Some(WaitError::QuestionOpen | WaitError::ReplyChanged)
+            ) {
+                store
+                    .update_attempt_state(&task_id, &job.attempt_id, AttemptState::Cancelled)
+                    .map_err(|error| format!("cannot abandon the unstarted attempt: {error}"))?;
+                self.release_workspaces(std::slice::from_ref(&workspace));
+                self.request_pass();
+                return Ok(());
+            }
+            return Err(format!("cannot start task: {error}"));
+        }
         store
             .record_session_launch(
                 &task_id,
@@ -2496,9 +2504,6 @@ impl Inner {
                 &job.model_selection.clone().unwrap_or_default(),
             )
             .map_err(|error| format!("cannot record the session's selection: {error}"))?;
-        store
-            .mark_launch_replies_delivered(&task_id, &job.session_id, &early_ids)
-            .map_err(|error| format!("cannot mark the user's messages delivered: {error}"))?;
         self.start_supervisor(job)
     }
 
@@ -2811,28 +2816,31 @@ impl Inner {
                     .map_err(|error| format!("cannot fail the waiting task: {error}"));
             }
         }
-        let reply_ids: Vec<i64> = replies
-            .iter()
-            .take(delivered_count)
-            .map(|reply| reply.id)
-            .collect();
-        store
-            .begin_resume(
-                &task_id,
-                &Session {
-                    id: job.session_id.clone(),
-                    attempt_id: job.attempt_id.clone(),
-                    adapter: job.agent.clone(),
-                    state: SessionState::Spawning,
-                },
-                &agent_session_id,
-                &reply_ids,
-            )
-            .map_err(|error| format!("cannot start the resume: {error}"))?;
+        let delivery_tokens: Vec<_> = replies.iter().map(|reply| reply.delivery_token()).collect();
+        if let Err(error) = store.begin_resume(
+            &task_id,
+            &Session {
+                id: job.session_id.clone(),
+                attempt_id: job.attempt_id.clone(),
+                adapter: job.agent.clone(),
+                state: SessionState::Spawning,
+            },
+            &agent_session_id,
+            &delivery_tokens,
+        ) {
+            match WaitError::of(&error) {
+                Some(WaitError::QuestionOpen) => return Ok(()),
+                Some(WaitError::ReplyChanged) => {
+                    self.request_pass();
+                    return Ok(());
+                }
+                _ => return Err(format!("cannot start the resume: {error}")),
+            }
+        }
         job.diag.info(
             LOG,
             "worker_resumed",
-            &job.event_fields(&[("replies", &reply_ids.len().to_string())]),
+            &job.event_fields(&[("replies", &delivery_tokens.len().to_string())]),
         );
         self.start_supervisor(job)
     }
@@ -3293,6 +3301,11 @@ fn replies_for_worker(
             question: reply.question.clone(),
             text: if user(reply) {
                 worker_message(&skills, &reply.text, &status_dir.join(STAGED_SKILLS_DIR))
+            } else if reply.answer_changed && reply.kind == orchestrator_store::ReplyKind::Answer {
+                format!(
+                    "The person changed their answer. Use this answer instead:\n{}",
+                    reply.text
+                )
             } else {
                 reply.text.clone()
             },
@@ -5885,11 +5898,10 @@ fn hand_over_provider_limit(inner: &Inner, store: &SqliteStore, job: &Job) {
         );
         return;
     }
-    let Ok(follow_ups) = store.follow_up_attempts(&job.task_id) else {
+    let Ok(attempts) = store.retry_budget_attempts(&job.task_id) else {
         return;
     };
-    let attempts = task.attempts.len().saturating_sub(follow_ups as usize);
-    if attempts > task.contract.max_retries as usize {
+    if attempts > task.contract.max_retries {
         return;
     }
     if store

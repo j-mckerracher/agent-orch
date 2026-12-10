@@ -885,6 +885,10 @@ impl ConversationRuntime for AgentRuntime {
         self.running.load(Ordering::Acquire) != 0
     }
 
+    fn has_turn_capacity(&self) -> bool {
+        self.running.load(Ordering::Acquire) < MAX_RUNNING_TURNS
+    }
+
     fn drop_session(&self, target: &ConversationTarget) {
         self.sessions.drop_session(target);
     }

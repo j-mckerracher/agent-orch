@@ -11,6 +11,7 @@ use orchestrator_core::contract::{
     AutonomyPolicy, DeliveryPolicy, TaskContract, TaskKind, VerificationPolicy,
 };
 use orchestrator_core::landing::PrState;
+use orchestrator_core::permission::PermissionLevel;
 use orchestrator_core::task::{
     Attempt, AttemptState, AuditEvent, Session, SessionState, TaskEvent, TaskState, WaitReason,
 };
@@ -85,7 +86,11 @@ fn open(directory: &Path) -> SqliteStore {
 /// A task with a Running attempt `{id}-a1` and a Running session `{id}-s1`, as the executor
 /// leaves a live run.
 fn run_task(store: &SqliteStore, id: &str) {
-    let contract = TaskContract {
+    run_task_as(store, &local_contract(id), "codex");
+}
+
+fn local_contract(id: &str) -> TaskContract {
+    TaskContract {
         cloud_overflow: None,
         id: id.into(),
         project_id: "p".into(),
@@ -104,8 +109,12 @@ fn run_task(store: &SqliteStore, id: &str) {
         permission: Default::default(),
         execution_target: Some(orchestrator_core::contract::ExecutionTarget::Local),
         title: None,
-    };
-    store.create(&contract, &assignment_for(&contract)).unwrap();
+    }
+}
+
+fn run_task_as(store: &SqliteStore, contract: &TaskContract, adapter: &str) {
+    let id = contract.id.as_str();
+    store.create(contract, &assignment_for(contract)).unwrap();
     store.transition(id, TaskEvent::Admit).unwrap();
     let attempt = format!("{id}-a1");
     store
@@ -132,7 +141,7 @@ fn run_task(store: &SqliteStore, id: &str) {
             &Session {
                 id: format!("{id}-s1"),
                 attempt_id: attempt,
-                adapter: "codex".into(),
+                adapter: adapter.into(),
                 state: SessionState::Spawning,
             },
         )
@@ -319,7 +328,12 @@ fn answers_queue_replies_and_a_resume_delivers_them_once_in_a_new_session() {
     assert_eq!(
         WaitError::of(
             &store
-                .begin_resume("t1", &resumed_session("t1", 2), "abc-123", &[replies[0].id])
+                .begin_resume(
+                    "t1",
+                    &resumed_session("t1", 2),
+                    "abc-123",
+                    &[replies[0].delivery_token()],
+                )
                 .unwrap_err()
         ),
         Some(WaitError::ReplyChanged)
@@ -330,14 +344,14 @@ fn answers_queue_replies_and_a_resume_delivers_them_once_in_a_new_session() {
     assert_eq!(store.pending_replies("t1").unwrap().len(), 2);
 
     // Planned again from the replies as they are now, the resume delivers both.
-    let ids: Vec<i64> = store
+    let replies = store
         .pending_replies("t1")
         .unwrap()
         .iter()
-        .map(|reply| reply.id)
-        .collect();
+        .map(|reply| reply.delivery_token())
+        .collect::<Vec<_>>();
     store
-        .begin_resume("t1", &resumed_session("t1", 2), "abc-123", &ids)
+        .begin_resume("t1", &resumed_session("t1", 2), "abc-123", &replies)
         .unwrap();
     let task = store.get("t1").unwrap();
     assert_eq!(task.state, TaskState::Running);
@@ -367,6 +381,74 @@ fn answers_queue_replies_and_a_resume_delivers_them_once_in_a_new_session() {
 }
 
 #[test]
+fn a_resume_refuses_superseded_replies_and_delivers_the_replacement_once() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = open(directory.path());
+    run_task(&store, "t1");
+    store
+        .record_agent_session_id("t1", "t1-s1", "abc-123")
+        .unwrap();
+    wait_for_decision(&store, "t1");
+
+    store.answer_question("q-1", "Postgres").unwrap();
+    let original = store.pending_replies("t1").unwrap().remove(0);
+    let (amended, history_only) = store
+        .amend_question("q-1", "SQLite", |_, _| true)
+        .unwrap();
+    assert!(!history_only);
+    assert!(amended.closing.unwrap().amended);
+    let revised = store.pending_replies("t1").unwrap().remove(0);
+    assert_eq!(revised.text, "SQLite");
+    let session = resumed_session("t1", 2);
+    let resume = |reply: &orchestrator_store::PendingReply| {
+        store.begin_resume("t1", &session, "abc-123", &[reply.delivery_token()])
+    };
+    assert_eq!(
+        WaitError::of(&resume(&original).unwrap_err()),
+        Some(WaitError::ReplyChanged)
+    );
+
+    let (retracted, consumed) = store.retract_question("q-1", 10).unwrap();
+    assert!(retracted.is_open());
+    assert!(!consumed);
+    assert!(store.pending_replies("t1").unwrap().is_empty());
+    assert!(store.tasks_ready_to_resume().unwrap().is_empty());
+    assert_eq!(
+        WaitError::of(&resume(&revised).unwrap_err()),
+        Some(WaitError::QuestionOpen)
+    );
+
+    store
+        .answer_question("q-1", "Use the existing database")
+        .unwrap();
+    assert_eq!(
+        WaitError::of(&resume(&revised).unwrap_err()),
+        Some(WaitError::ReplyChanged)
+    );
+    let pending = store.pending_replies("t1").unwrap();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].text, "Use the existing database");
+    assert!(pending[0].answer_changed);
+    resume(&pending[0]).unwrap();
+    assert!(store.pending_replies("t1").unwrap().is_empty());
+
+    let error = store.retract_question("q-1", 15).unwrap_err();
+    assert_eq!(QuestionError::of(&error), Some(QuestionError::TaskRunning));
+    let (amended, history_only) = store
+        .amend_question("q-1", "Use a fresh database", |_, _| true)
+        .unwrap();
+    assert!(!history_only);
+    assert_eq!(amended.closing.unwrap().text, "Use a fresh database");
+    store
+        .amend_question("q-1", "Use a temporary database", |_, _| true)
+        .unwrap();
+    let correction = store.pending_replies("t1").unwrap();
+    assert_eq!(correction.len(), 1);
+    assert!(correction[0].answer_changed);
+    assert_eq!(correction[0].text, "Use a temporary database");
+}
+
+#[test]
 fn a_reconcile_is_a_reply_and_a_question_on_a_running_task_queues_none() {
     let directory = tempfile::tempdir().unwrap();
     let store = open(directory.path());
@@ -391,6 +473,66 @@ fn a_reconcile_is_a_reply_and_a_question_on_a_running_task_queues_none() {
     let replies = store.pending_replies("t1").unwrap();
     assert_eq!(replies[0].kind, ReplyKind::Reconcile);
     assert_eq!(replies[0].text, "The user picked Postgres in chat.");
+}
+
+#[test]
+fn amending_an_answer_without_a_prior_delivery_row_queues_the_current_words() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = open(directory.path());
+    run_task(&store, "t1");
+    store
+        .raise_question(
+            "q-run",
+            "t1",
+            "Ship it?",
+            &[],
+            None,
+            QuestionRaiser::Orchestrator,
+        )
+        .unwrap();
+    store.answer_question("q-run", "Yes").unwrap();
+    assert!(store.pending_replies("t1").unwrap().is_empty());
+    let (_, history_only) = store
+        .amend_question("q-run", "Wait for review", |_, _| true)
+        .unwrap();
+    assert!(!history_only);
+
+    let replies = store.pending_replies("t1").unwrap();
+    assert_eq!(replies.len(), 1);
+    assert_eq!(replies[0].text, "Wait for review");
+}
+
+#[test]
+fn an_amendment_only_updates_history_when_the_actual_worker_cannot_resume() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = open(directory.path());
+    let mut contract = local_contract("t1");
+    contract.agent = "claude-code".into();
+    contract.permission = PermissionLevel::Auto;
+    run_task_as(&store, &contract, "codex");
+    store
+        .record_agent_session_id("t1", "t1-s1", "abc-123")
+        .unwrap();
+    store
+        .raise_question(
+            "q-run",
+            "t1",
+            "Ship it?",
+            &[],
+            None,
+            QuestionRaiser::Orchestrator,
+        )
+        .unwrap();
+    store.answer_question("q-run", "Yes").unwrap();
+
+    let (amended, history_only) = store
+        .amend_question("q-run", "Wait for review", |agent, permission| {
+            agent != "codex" || permission != PermissionLevel::Auto
+        })
+        .unwrap();
+    assert!(history_only);
+    assert_eq!(amended.closing.unwrap().text, "Wait for review");
+    assert!(store.pending_replies("t1").unwrap().is_empty());
 }
 
 #[test]
@@ -538,6 +680,7 @@ fn a_waiting_task_cancels_without_an_owner_and_is_not_archived_while_it_waits() 
     let task = store.get("t1").unwrap();
     assert_eq!(task.state, TaskState::Cancelled);
     assert_eq!(task.attempts[0].state, AttemptState::Cancelled);
+    assert_eq!(store.retry_budget_attempts("t1").unwrap(), 1);
     // Only the user closes the worker's question, even on a cancelled task.
     assert_eq!(store.open_questions().unwrap().len(), 1);
     assert!(store.cancel_waiting_task("t1").is_err());
@@ -850,7 +993,7 @@ fn a_user_message_reopens_a_finished_task_under_an_attempt_that_continues_its_se
         "never reopened"
     );
     assert_eq!(task.attempts[1].state, AttemptState::Waiting);
-    assert_eq!(store.follow_up_attempts("t1").unwrap(), 1);
+    assert_eq!(store.retry_budget_attempts("t1").unwrap(), 1);
 
     let target = store.resume_target("t1").unwrap().unwrap();
     assert_eq!(target.attempt_id, "t1-attempt-2");
@@ -867,6 +1010,40 @@ fn a_user_message_reopens_a_finished_task_under_an_attempt_that_continues_its_se
         store.pending_replies("t1").unwrap()[0].kind,
         ReplyKind::UserMessage
     );
+}
+
+#[test]
+fn a_cancelled_prelaunch_attempt_does_not_spend_retry_budget() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = open(directory.path());
+    let contract = local_contract("t1");
+    store.create(&contract, &assignment_for(&contract)).unwrap();
+    store.transition("t1", TaskEvent::Admit).unwrap();
+    let add_attempt = |number| {
+        store
+            .add_attempt(
+                "t1",
+                &Attempt {
+                    id: format!("t1-a{number}"),
+                    task_id: "t1".into(),
+                    attempt_number: number,
+                    state: AttemptState::Pending,
+                    failure_reason: None,
+                    summary: None,
+                    changed_files: None,
+                },
+            )
+            .unwrap();
+    };
+    add_attempt(1);
+    store
+        .update_attempt_state("t1", "t1-a1", AttemptState::Cancelled)
+        .unwrap();
+    assert_eq!(store.retry_budget_attempts("t1").unwrap(), 0);
+
+    add_attempt(2);
+    assert_eq!(store.retry_budget_attempts("t1").unwrap(), 1);
+    assert_eq!(store.get("t1").unwrap().attempts.len(), 2);
 }
 
 #[test]
@@ -961,19 +1138,63 @@ fn a_running_task_takes_messages_and_one_not_started_queues_it_for_the_launch() 
     assert_eq!(replies.len(), 1);
     assert_eq!(replies[0].text, "Use Postgres.");
     assert_eq!(store.get("early").unwrap().state, TaskState::Created);
-    // The launch delivers it once.
     store
-        .mark_launch_replies_delivered("early", "early-session-1", &[replies[0].id])
+        .raise_question(
+            "q-early",
+            "early",
+            "Which database?",
+            &[],
+            None,
+            QuestionRaiser::Orchestrator,
+        )
         .unwrap();
-    assert!(store.pending_replies("early").unwrap().is_empty());
-    assert_eq!(
-        WaitError::of(
-            &store
-                .mark_launch_replies_delivered("early", "early-session-1", &[replies[0].id])
-                .unwrap_err()
-        ),
-        Some(WaitError::UnknownReply)
-    );
+    store.answer_question("q-early", "SQLite").unwrap();
+    store.transition("early", TaskEvent::Admit).unwrap();
+    let session = resumed_session("early", 1);
+    store
+        .add_attempt(
+            "early",
+            &Attempt {
+                id: session.attempt_id.clone(),
+                task_id: "early".into(),
+                attempt_number: 1,
+                state: AttemptState::Pending,
+                failure_reason: None,
+                summary: None,
+                changed_files: None,
+            },
+        )
+        .unwrap();
+    let pending = || store.pending_replies("early").unwrap();
+    let tokens = |replies: &[orchestrator_store::PendingReply]| -> Vec<_> {
+        replies.iter().map(|reply| reply.delivery_token()).collect()
+    };
+    let stale = tokens(&pending());
+    assert_eq!(stale.len(), 2);
+    store
+        .amend_question("q-early", "Postgres", |_, _| false)
+        .unwrap();
+    let error = store.begin_launch("early", &session, &stale).unwrap_err();
+    assert_eq!(WaitError::of(&error), Some(WaitError::ReplyChanged));
+
+    let revised = tokens(&pending());
+    store.retract_question("q-early", 1).unwrap();
+    let error = store.begin_launch("early", &session, &revised).unwrap_err();
+    assert_eq!(WaitError::of(&error), Some(WaitError::QuestionOpen));
+    assert_eq!(store.get("early").unwrap().state, TaskState::Queued);
+    assert!(store.get("early").unwrap().sessions.is_empty());
+
+    store
+        .answer_question("q-early", "Existing database")
+        .unwrap();
+    let replies = pending();
+    assert_eq!(replies.len(), 2);
+    assert_eq!(replies[1].text, "Existing database");
+    store
+        .begin_launch("early", &session, &tokens(&replies))
+        .unwrap();
+    assert!(pending().is_empty());
+    assert_eq!(store.get("early").unwrap().state, TaskState::Running);
 }
 
 #[test]
@@ -1622,7 +1843,7 @@ fn a_user_message_keeps_its_pictures_until_a_resume_delivers_them() {
         vec![(replies[0].id, picture)]
     );
 
-    let ids: Vec<i64> = replies.iter().map(|reply| reply.id).collect();
+    let replies: Vec<_> = replies.iter().map(|reply| reply.delivery_token()).collect();
     // The reopened task waits on its second attempt, so a session of attempt one is refused.
     let target = store.resume_target("t1").unwrap().unwrap();
     let session = Session {
@@ -1631,7 +1852,9 @@ fn a_user_message_keeps_its_pictures_until_a_resume_delivers_them() {
         adapter: "codex".into(),
         state: SessionState::Spawning,
     };
-    store.begin_resume("t1", &session, "abc-123", &ids).unwrap();
+    store
+        .begin_resume("t1", &session, "abc-123", &replies)
+        .unwrap();
     assert!(store.undelivered_message_images("t1").unwrap().is_empty());
 }
 

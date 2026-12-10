@@ -636,7 +636,10 @@ fn the_user_only_list_is_exactly_the_reviewed_set() {
             "reports.inventory",
             "reports.relay",
             "decisions.list",
+            "decisions.recent",
             "decisions.answer",
+            "decisions.amend",
+            "decisions.retract",
             "decisions.defer",
             "decisions.reconcile",
             "tasks.discard",
@@ -710,7 +713,10 @@ fn the_user_only_list_is_exactly_the_reviewed_set() {
     }
     for method in [
         "decisions.list",
+        "decisions.recent",
         "decisions.answer",
+        "decisions.amend",
+        "decisions.retract",
         "decisions.defer",
         "decisions.reconcile",
     ] {

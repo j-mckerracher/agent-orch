@@ -1029,9 +1029,21 @@ export class DaemonApi {
     return this.session.request("decisions.list", {});
   }
 
+  async decisionsRecent(): Promise<QuestionsListWire> {
+    return this.session.request("decisions.recent", {});
+  }
+
   /** DPES-1108. Answers a question with the user's exact words, sent as typed. User-only. */
   async decisionsAnswer(questionId: string, answer: string, idempotencyKey: string): Promise<QuestionResultWire> {
     return this.session.request("decisions.answer", { question_id: realId(questionId), answer, idempotency_key: idempotencyKey });
+  }
+
+  async decisionsAmend(questionId: string, answer: string, idempotencyKey: string): Promise<QuestionResultWire> {
+    return this.session.request("decisions.amend", { question_id: realId(questionId), answer, idempotency_key: idempotencyKey });
+  }
+
+  async decisionsRetract(questionId: string, idempotencyKey: string): Promise<QuestionResultWire> {
+    return this.session.request("decisions.retract", { question_id: realId(questionId), idempotency_key: idempotencyKey });
   }
 
   /** DPES-1108. Defers a question until a date (`YYYY-MM-DD`); it stays open. User-only. */

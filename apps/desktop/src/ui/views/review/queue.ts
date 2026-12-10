@@ -2,7 +2,7 @@
 // sits in one of three tabs. Nothing here reads the daemon; the view passes in what each source returned.
 import type { Approval } from "../../../daemon/types";
 import type { HeldSets } from "../../../sources/surfaces/holds";
-import type { ConversationTarget, HoldItem, ProposalItem, PullItem, QuestionItem } from "../../../sources/surfaces/types";
+import type { AnsweredQuestion, ConversationTarget, HoldItem, ProposalItem, PullItem, QuestionItem } from "../../../sources/surfaces/types";
 
 /** The origin of an old decided proposal that a repository coordinator made before E1 retired them. */
 export const REMOVED_COORDINATOR_LABEL = "Removed repository coordinator";
@@ -40,7 +40,8 @@ export type QueueItem =
   | (Base & { type: "approval"; source: "proposal"; proposal: ProposalItem })
   /** A pending approval of a kind this app cannot decide; it is listed so none is silently dropped. */
   | (Base & { type: "approval"; source: "daemon"; approval: Approval })
-  | (Base & { type: "question"; question: QuestionItem })
+  | (Base & { type: "question"; tab: "needs" | "held"; question: QuestionItem })
+  | (Base & { type: "question"; tab: "resolved"; question: AnsweredQuestion })
   | (Base & { type: "candidate"; approval: Approval })
   | (Base & { type: "pr"; pull: PullItem });
 
@@ -48,6 +49,7 @@ export interface QueueInput {
   /** Pending and decided proposals, newest first as given. A pending one is Needs you, a decided one Resolved. */
   proposals: readonly ProposalItem[];
   questions: readonly QuestionItem[];
+  answeredQuestions: readonly AnsweredQuestion[];
   /** Pending approvals of a delivery kind, and the decisions this session already made. */
   candidates: readonly Approval[];
   resolved: readonly Approval[];
@@ -90,21 +92,30 @@ export function buildQueue(input: QueueInput): QueueItem[] {
       proposal,
     });
   }
+  const questionRow = (question: QuestionItem) => ({
+    type: "question" as const,
+    key: `question:${question.id}`,
+    projectId:
+      question.taskId !== null
+        ? projectOfTask(question.taskId)
+        : question.scope !== null && question.scope.startsWith("conversation:project:")
+          ? question.scope.slice("conversation:project:".length)
+          : null,
+    hold: null,
+  });
   for (const question of newestFirst(input.questions)) {
     items.push({
-      type: "question",
-      key: `question:${question.id}`,
+      ...questionRow(question),
       tab: question.deferredUntil !== null ? "held" : "needs",
-      projectId:
-        question.taskId !== null
-          ? projectOfTask(question.taskId)
-          : question.scope !== null && question.scope.startsWith("conversation:project:")
-            ? question.scope.slice("conversation:project:".length)
-            : null,
       heldUntil: question.deferredUntil,
-      hold: null,
       question,
     });
+  }
+  const openQuestionIds = new Set(input.questions.map((question) => question.id));
+  for (const question of input.answeredQuestions) {
+    if (!openQuestionIds.has(question.id)) {
+      items.push({ ...questionRow(question), tab: "resolved", heldUntil: null, question });
+    }
   }
   const pendingApproval = (approval: Approval) => {
     const hold = held.tasks.has(approval.action.task_id) ? holdFor(holds, "approval", approval.action.task_id) : null;

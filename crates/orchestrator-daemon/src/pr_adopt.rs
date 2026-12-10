@@ -411,8 +411,8 @@ impl DaemonApi {
         {
             return false;
         }
-        let follow_ups = self.store.follow_up_attempts(task_id).unwrap_or(0) as usize;
-        u32::try_from(task.attempts.len().saturating_sub(follow_ups))
+        self.store
+            .retry_budget_attempts(task_id)
             .is_ok_and(|attempts| attempts <= task.contract.max_retries)
     }
 

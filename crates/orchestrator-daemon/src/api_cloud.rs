@@ -825,6 +825,9 @@ impl DaemonApi {
                     field: "request_uuid",
                 }));
             }
+            Err(error) if WaitError::of(&error) == Some(WaitError::QuestionOpen) => {
+                return Err(RpcError::Conflict);
+            }
             Err(error) => return Err(map_store_error(error)),
         };
         if supplied.is_some_and(|sent| sent != request_uuid.as_str()) {
@@ -2007,7 +2010,8 @@ pub(super) fn submit_cloud_run_with<U: Uploader>(
         DispatchGate::Proceed => {}
     }
     let failure = match launch(store, config, task_id, &task, placement.as_ref(), connect) {
-        Ok(run_id) => match start_submitted_run(store, config, task_id, &run_id) {
+        Ok(None) => return,
+        Ok(Some(run_id)) => match start_submitted_run(store, config, task_id, &run_id) {
             Ok(_) => return,
             Err(error) => LaunchFailure::Fault(map_store_error(error)),
         },
@@ -2033,7 +2037,7 @@ fn launch<U: Uploader>(
     task: &TaskRecord,
     placement: Option<&CloudPlacement>,
     connect: impl FnOnce() -> Result<U, RpcError>,
-) -> Result<String, LaunchFailure> {
+) -> Result<Option<String>, LaunchFailure> {
     ensure_transfer_configured(&config.cloud)?;
     let derived = derive_submit(store, config, task, placement)?;
     with_scratch(|scratch| {
@@ -2047,12 +2051,16 @@ fn launch<U: Uploader>(
             &config.diagnostics,
         )?;
         // The request id is durable before the first attempt: the first stored one wins, so a restart replays it.
-        let request_uuid = store
-            .ensure_cloud_request(task_id, &submit::new_request_id())
-            .map_err(map_store_error)?;
+        let request_uuid = match store.ensure_cloud_request(task_id, &submit::new_request_id()) {
+            Ok(uuid) => uuid,
+            Err(error) if WaitError::of(&error) == Some(WaitError::QuestionOpen) => {
+                return Ok(None)
+            }
+            Err(error) => return Err(LaunchFailure::Fault(map_store_error(error))),
+        };
         let mut request = run_request(derived, source, request_uuid, dependencies);
         let receipt = submit_with_retries(store, task_id, &mut request, &uploader)?;
-        Ok(run_id_of(&receipt)?.to_owned())
+        Ok(Some(run_id_of(&receipt)?.to_owned()))
     })
 }
 

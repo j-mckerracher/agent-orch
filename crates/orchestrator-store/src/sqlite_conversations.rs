@@ -1515,7 +1515,20 @@ impl SqliteStore {
             .bind(&conversation_id)
             .fetch_one(&mut *transaction)
             .await?;
-            if entries == 0 && turns == 0 && wake_records == 0 && queued_messages == 0 {
+            let queued_revisions = sqlx::query(
+                "DELETE FROM conversation_question_revisions AS d WHERE EXISTS \
+                 (SELECT 1 FROM decision_holds h WHERE h.id = d.hold_id AND h.subject_id = ?)",
+            )
+            .bind(&conversation_id)
+            .execute(&mut *transaction)
+            .await?
+            .rows_affected();
+            if entries == 0
+                && turns == 0
+                && wake_records == 0
+                && queued_messages == 0
+                && queued_revisions == 0
+            {
                 let clear_generation: Option<i64> =
                     sqlx::query_scalar("SELECT clear_generation FROM conversations WHERE id = ?")
                         .bind(&conversation_id)

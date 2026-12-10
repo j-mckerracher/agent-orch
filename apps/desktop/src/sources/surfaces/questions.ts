@@ -11,13 +11,13 @@
 import type { ConnectionManager } from "../../daemon/connection";
 import { DaemonError, asDaemonError } from "../../daemon/errors";
 import type { IdempotencyTracker } from "../../daemon/idempotency";
-import type { QuestionOptionWire, QuestionWire } from "../../daemon/types";
+import type { QuestionOptionWire, QuestionResultWire, QuestionWire } from "../../daemon/types";
 import type { SurfaceFixtureScenario } from "./fixtures";
 import { liveRead } from "./liveSupport";
 import { notOk, observation, okResult } from "./result";
-import type { Provenance, QuestionItem, QuestionOptionItem, QuestionReceipt, QuestionsSource } from "./types";
+import type { AnsweredQuestion, Provenance, QuestionItem, QuestionOptionItem, QuestionReceipt, QuestionsSource } from "./types";
 
-export const QUESTIONS_METHODS = ["decisions.list", "decisions.answer", "decisions.defer"] as const;
+export const QUESTIONS_METHODS = ["decisions.list", "decisions.answer", "decisions.defer", "decisions.recent", "decisions.amend", "decisions.retract"] as const;
 
 export function mapQuestionOption(option: QuestionOptionWire): QuestionOptionItem {
   if (typeof option === "string") return { label: option, description: null };
@@ -47,12 +47,12 @@ export function createLiveQuestions(
   now: () => number,
 ): QuestionsSource {
   /** One user-only write: the key survives only an outcome the app cannot know. */
-  async function write(scope: string, fingerprint: string, send: (key: string) => Promise<{ question: QuestionWire }>): Promise<QuestionReceipt> {
+  async function write(scope: string, fingerprint: string, send: (key: string) => Promise<QuestionResultWire>): Promise<QuestionReceipt> {
     const key = keys.keyFor(scope, fingerprint);
     try {
       const result = await send(key);
       keys.settle(scope, null);
-      return { simulated: false, provenance, question: mapQuestion(result.question) };
+      return { simulated: false, provenance, question: mapQuestion(result.question), historyOnly: result.delivery === "history_only" };
     } catch (error) {
       keys.settle(scope, asDaemonError(error));
       throw error;
@@ -61,8 +61,27 @@ export function createLiveQuestions(
   return {
     provenance,
     list: () => liveRead(provenance, now, async () => (await connection.api().decisionsList()).questions.map(mapQuestion)),
+    recent: () => liveRead(provenance, now, async () =>
+      (await connection.api().decisionsRecent()).questions.map((wire): AnsweredQuestion => {
+        if (wire.state !== "answered" || wire.closing?.kind !== "answer" || typeof wire.closing.text !== "string") {
+          throw new DaemonError("protocol", "The daemon returned a question without its answer.");
+        }
+        return {
+          ...mapQuestion(wire),
+          state: "answered",
+          answer: wire.closing.text,
+          amended: wire.closing.amended === true,
+          amendable: wire.amendable === true,
+          retractable: wire.retractable === true,
+        };
+      }),
+    ),
     answer: (questionId, answer) =>
       write(`decisions:answer:${questionId}`, answer, (key) => connection.api().decisionsAnswer(questionId, answer, key)),
+    amend: (questionId, answer) =>
+      write(`decisions:amend:${questionId}`, answer, (key) => connection.api().decisionsAmend(questionId, answer, key)),
+    retract: (questionId) =>
+      write(`decisions:retract:${questionId}`, "", (key) => connection.api().decisionsRetract(questionId, key)),
     defer: (questionId, until) =>
       write(`decisions:defer:${questionId}`, until, (key) => connection.api().decisionsDefer(questionId, until, key)),
   };
@@ -88,6 +107,12 @@ const FIXTURE_QUESTION: QuestionItem = {
 export function createFixtureQuestions(scenario: SurfaceFixtureScenario, now: () => number): QuestionsSource {
   const provenance: Provenance = { kind: "fixture", id: "D16", fixture: "questions" };
   let open: QuestionItem[] = [FIXTURE_QUESTION];
+  const answered = new Map<string, AnsweredQuestion>();
+  const findAnswer = (id: string) => {
+    const question = answered.get(id);
+    if (question === undefined) throw new DaemonError("conflict", "Fixture data has no answer to revise.");
+    return question;
+  };
   const find = (id: string) => {
     const question = open.find((item) => item.id === id);
     if (question === undefined) throw new DaemonError("not-found", "Fixture data has no such question.");
@@ -102,9 +127,23 @@ export function createFixtureQuestions(scenario: SurfaceFixtureScenario, now: ()
       }
       return Promise.resolve(okResult(provenance, scenario === "empty" ? [] : open.map((item) => ({ ...item })), observation(now())));
     },
-    async answer(questionId) {
-      const question = { ...find(questionId), state: "answered" };
+    recent: async () => okResult(provenance, Array.from(answered.values()), observation(now())),
+    async answer(questionId, answer) {
+      const question: AnsweredQuestion = { ...find(questionId), state: "answered", answer, amended: false, amendable: true, retractable: true };
       open = open.filter((item) => item.id !== questionId);
+      answered.set(questionId, question);
+      return { simulated: true, provenance, question };
+    },
+    async amend(questionId, answer) {
+      const question = { ...findAnswer(questionId), answer, amended: true };
+      answered.set(questionId, question);
+      return { simulated: true, provenance, question };
+    },
+    async retract(questionId) {
+      const { answer, amended, amendable, retractable, ...previous } = findAnswer(questionId);
+      const question = { ...previous, deferredUntil: null, state: "open" };
+      answered.delete(questionId);
+      open = [...open, question];
       return { simulated: true, provenance, question };
     },
     async defer(questionId, until) {

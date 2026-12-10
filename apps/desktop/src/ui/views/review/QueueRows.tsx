@@ -7,6 +7,7 @@ import { basename } from "../../format";
 import { Button, Disclosure, Pill } from "../../theme";
 import { Notice } from "../../widgets";
 import { ActionStatus, useAction, type Outcome } from "../../action";
+import { Dialog } from "../../Dialog";
 import { releaseBusyKey } from "./useHolds";
 import type { ActionDecisions } from "../workspace/useActionDecisions";
 import {
@@ -53,6 +54,7 @@ export interface RowEnv {
   pulls: PullsModel;
   /** Names the row a change started from, so focus can come back to it. */
   start: (rowKey: string) => void;
+  focusQueue: () => void;
   open: (taskId: string) => void;
   /** A candidate's title and project, from the task list; null when the task is not known. */
   taskTitle: (taskId: string) => string | null;
@@ -304,6 +306,143 @@ export function questionOrigin(scope: string | null, env: Pick<RowEnv, "names" |
   return target?.kind === "workstream" ? workstreamPath(target.workstreamId, env) : null;
 }
 
+function questionSubtitle(item: Extract<QueueItem, { type: "question" }>, env: RowEnv) {
+  const { question } = item;
+  return [
+    projectName(item.projectId),
+    questionOrigin(question.scope, env),
+    question.taskId !== null ? `Task: ${question.taskTitle || question.taskId}` : "Conversation decision",
+  ].filter(Boolean).join(" · ");
+}
+
+function AnsweredQuestionRow({ item, env }: { item: Extract<QueueItem, { type: "question"; tab: "resolved" }>; env: RowEnv }) {
+  const { question } = item;
+  const { questions } = env;
+  const [draft, setDraft] = useState<string | null>(null);
+  const [confirming, setConfirming] = useState(false);
+  const draftBox = useRef<HTMLTextAreaElement>(null);
+  const amendId = useId();
+  const retractId = useId();
+  const amendHint = useId();
+  const retractHint = useId();
+  const amendReason = questions.blocked ?? (question.amendable ? null : "This answer cannot be amended.");
+  const retractReason = questions.blocked ?? (question.retractable ? null : "This answer cannot be retracted.");
+  const busy = questions.busy !== null;
+  const ours = questions.busy === question.id;
+  const amending = ours && draft !== null;
+  const retracting = ours && draft === null;
+  const changed = draft !== null && draft.trim() !== "" && draft !== question.answer;
+  const canSave = changed && amendReason === null && !busy;
+  const close = () => setConfirming(false);
+  const closeEdit = (restoreFocus: boolean) => {
+    if (restoreFocus) document.getElementById(amendId)?.focus();
+    setDraft(null);
+  };
+
+  return (
+    <Row
+      item={item}
+      env={env}
+      title={question.question}
+      sub={questionSubtitle(item, env)}
+      actions={
+        <>
+          <Button
+            id={amendId}
+            variant="quiet"
+            disabled={(busy && !amending) || amendReason !== null}
+            aria-describedby={amendReason === null ? undefined : amendHint}
+            onClick={() => {
+              if (draft === null) setDraft(question.answer);
+              else draftBox.current?.focus();
+            }}
+          >
+            Amend answer
+          </Button>
+          <Button
+            id={retractId}
+            variant="quiet"
+            pending={retracting}
+            disabled={(busy && !retracting) || retractReason !== null || draft !== null}
+            aria-describedby={retractReason === null ? undefined : retractReason === amendReason ? amendHint : retractHint}
+            onClick={() => setConfirming(true)}
+          >
+            Retract answer
+          </Button>
+        </>
+      }
+    >
+      <p className="rq-detail" style={{ whiteSpace: "pre-wrap" }}>Your answer{question.amended ? " (amended)" : ""}: {question.answer}</p>
+      {amendReason !== null && <p className="rq-note" id={amendHint}>{amendReason}</p>}
+      {retractReason !== null && retractReason !== amendReason && <p className="rq-note" id={retractHint}>{retractReason}</p>}
+      {draft !== null && (
+        <form
+          className="rq-answer"
+          onSubmit={(event) => {
+            event.preventDefault();
+            if (!canSave) return;
+            const form = event.currentTarget;
+            void questions.amend(question, draft).then((done) => {
+              if (done) closeEdit(form.contains(document.activeElement));
+            });
+          }}
+        >
+          <textarea
+            aria-label="Amended answer"
+            aria-keyshortcuts="Enter"
+            rows={2}
+            maxLength={MAX_ANSWER_CHARS}
+            ref={draftBox}
+            readOnly={busy}
+            autoFocus
+            value={draft}
+            onChange={(event) => setDraft(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key !== "Enter" || event.shiftKey || event.nativeEvent.isComposing || event.keyCode === 229) return;
+              event.preventDefault();
+              if (canSave) event.currentTarget.form?.requestSubmit();
+            }}
+          />
+          <Button type="submit" pending={amending} disabled={!canSave && !amending}>Send amendment</Button>
+          <Button disabled={busy} onClick={() => closeEdit(true)}>Cancel edit</Button>
+        </form>
+      )}
+      {confirming && (
+        <Dialog
+          title="Retract answer?"
+          onClose={close}
+          footer={
+            <>
+              <Button onClick={close}>Keep answer</Button>
+              <Button
+                variant="danger"
+                data-dialog-default
+                disabled={busy || retractReason !== null}
+                onClick={() => {
+                  const opener = document.getElementById(retractId);
+                  close();
+                  void questions.retract(question).then((done) => {
+                    const active = document.activeElement;
+                    if (done && (active === opener || active === document.body)) env.focusQueue();
+                  });
+                }}
+              >
+                Confirm retraction
+              </Button>
+            </>
+          }
+        >
+          <p>
+            The question goes back to Needs you.
+            {question.taskId !== null && " The task waits for a new answer. A running agent may be interrupted first."}
+            {" This does not undo anything already done with your answer."}
+          </p>
+        </Dialog>
+      )}
+    </Row>
+  );
+}
+
 function QuestionRow({ item, env }: { item: Extract<QueueItem, { type: "question" }>; env: RowEnv }) {
   const { question } = item;
   const { questions } = env;
@@ -329,13 +468,7 @@ function QuestionRow({ item, env }: { item: Extract<QueueItem, { type: "question
     });
   };
   const label = question.taskTitle || question.taskId || "Conversation decision";
-  const sub = [
-    projectName(item.projectId),
-    questionOrigin(question.scope, env),
-    question.taskId !== null ? `Task: ${label}` : "Conversation decision",
-  ]
-    .filter(Boolean)
-    .join(" · ");
+  const sub = questionSubtitle(item, env);
   return (
     <Row
       item={item}
@@ -529,7 +662,7 @@ export function QueueRow({ item, env }: { item: QueueItem; env: RowEnv }) {
     case "approval":
       return item.source === "proposal" ? <ProposalRow item={item} env={env} /> : <OtherApprovalRow item={item} env={env} />;
     case "question":
-      return <QuestionRow item={item} env={env} />;
+      return item.tab === "resolved" ? <AnsweredQuestionRow item={item} env={env} /> : <QuestionRow item={item} env={env} />;
     case "candidate":
       return <CandidateRow item={item} env={env} />;
     case "pr":

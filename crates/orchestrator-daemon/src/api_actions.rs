@@ -3760,7 +3760,7 @@ fn rpc_error_code(error: &RpcError) -> &'static str {
         | RpcError::InvalidParamsDetail(_)
         | RpcError::InvalidParamsNewRequestId(_) => INVALID,
         RpcError::NotFound | RpcError::ParentNotFound => "not_found",
-        RpcError::Conflict => "conflict",
+        RpcError::Conflict | RpcError::ConflictDetail(_) => "conflict",
         RpcError::Forbidden => "forbidden",
         _ => "internal",
     }

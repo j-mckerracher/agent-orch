@@ -75,7 +75,9 @@ Purpose: the user's words are the answer; an option only fills the box.
 - Step 1: the box holds `beta`. Nothing is sent yet.
 - Step 3: the status line reads "Answered: `<title>`." The row leaves the **Needs you** tab. If no other item waits there, the tab shows the empty state "Nothing needs you".
 
-**Known limitations:** After **Send answer**, the **Review** page no longer lists the question. On the task page (Conversation tab), the answer stays as your turn until the app window reloads. A waiting worker receives it word for word (TC-B-04 checks that in the prompt log). There is no reconcile control: settling a question as moot (`decisions.reconcile`) has no UI, so it cannot be tested here.
+**Expected in Resolved:** The row shows the exact answer. A waiting worker receives the
+answer word for word (TC-B-04 checks the prompt log).
+There is no reconcile control in Review.
 
 ## TC-Q-04 A deferral keeps the question open
 
@@ -164,3 +166,18 @@ Purpose: answers are the user's, so other sessions cannot read or send them.
 1. Open **Review**.
 
 **Expected:** The Review page shows the alert "Questions are not available: `<reason>`" and no question rows in the **Needs you** tab.
+
+## TC-Q-08 Amend and retract an answer
+
+**Preconditions:** Leave a local task queued without a free worker slot. Answer its
+question from **Needs you** and open **Resolved**.
+
+1. Open **Amend answer**, replace the answer and send it. Reload Review.
+2. In **Resolved**, click **Retract answer**, then cancel the dialog.
+3. Open the dialog again and confirm.
+4. Answer the reopened question with different words.
+
+**Expected:** The amended words and `(amended)` survive reload. Cancel leaves
+the question resolved. Confirm returns the same question to **Needs you**,
+and the task cannot start until it is answered again. The worker gets the
+last answer when it starts. Retraction does not undo actions already taken.

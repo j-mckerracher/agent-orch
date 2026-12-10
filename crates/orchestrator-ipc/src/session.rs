@@ -666,11 +666,9 @@ pub(crate) fn method_capability(method: &str) -> Option<Capability> {
         }
         "monitoring.get" | "monitoring.set" | "monitoring.ack" => Some(Capability::Monitoring),
         "holds.set" | "holds.release" | "holds.list" => Some(Capability::Holds),
-        // DPES-1108 phase 3: questions held for the user share the holds capability. All four
-        // are user-only.
-        "decisions.list" | "decisions.answer" | "decisions.defer" | "decisions.reconcile" => {
-            Some(Capability::Holds)
-        }
+        // Questions held for the user share the holds capability and are user-only.
+        "decisions.list" | "decisions.recent" | "decisions.answer" | "decisions.amend"
+        | "decisions.retract" | "decisions.defer" | "decisions.reconcile" => Some(Capability::Holds),
         "grants.create" | "grants.revoke" | "grants.delete" | "grants.list" => {
             Some(Capability::StandingApprovals)
         }

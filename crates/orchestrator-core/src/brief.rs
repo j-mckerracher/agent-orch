@@ -946,17 +946,24 @@ fn babysit_delivery_rules() -> String {
         .to_owned()
 }
 
-/// What the user wrote to a task before it started, for the end of its first brief. Empty when
-/// there is nothing. Their words go exactly as typed.
-pub fn render_launch_messages(replies: &[Reply]) -> String {
-    if replies.is_empty() {
-        return String::new();
-    }
-    let mut section = String::from("\n## The user also wrote, before you started\n");
+/// Adds replies to the first brief in delivery order. Only decision replies count toward
+/// [`MAX_RESUME_BYTES`]; the launch transport checks the full prompt.
+pub fn with_launch_replies(mut brief: String, replies: &[Reply]) -> Option<String> {
+    let mut decision_bytes = 0;
     for reply in replies {
-        section.push_str(&format!("Message: {}\n", reply.text));
+        let start = brief.len();
+        append_reply(&mut brief, reply, "## The user also wrote, before you started");
+        if matches!(
+            reply.kind,
+            ReplyKind::Answer | ReplyKind::OrchestratorAnswer | ReplyKind::Reconcile
+        ) {
+            decision_bytes += brief.len() - start;
+            if decision_bytes > MAX_RESUME_BYTES {
+                return None;
+            }
+        }
     }
-    section
+    Some(brief)
 }
 
 /// The events a worker's pull request message opens with: what to do about each kind, and that
@@ -1155,6 +1162,39 @@ fn render_replies(intro: &str, delivery_rules: &str, replies: &[Reply]) -> Optio
     (count == replies.len()).then_some(prompt)
 }
 
+fn append_reply(prompt: &mut String, reply: &Reply, user_message_heading: &str) {
+    let (heading, label) = match reply.kind {
+        ReplyKind::Answer => ("## The user's answer", Some("Answer")),
+        ReplyKind::OrchestratorAnswer => (
+            "## MCAO's orchestrator answered, not the user",
+            Some("Answer"),
+        ),
+        ReplyKind::Reconcile => (
+            "## The user settled a question without answering it",
+            Some("Why it no longer needs an answer"),
+        ),
+        ReplyKind::Message => ("## Message from MCAO's orchestrator", Some("Message")),
+        ReplyKind::UserMessage => (user_message_heading, Some("Message")),
+        ReplyKind::PullRequestEvents => ("## Events on your pull request (from MCAO)", None),
+    };
+    prompt.push('\n');
+    prompt.push_str(heading);
+    prompt.push('\n');
+    if let Some(question) = &reply.question {
+        prompt.push_str("Question: ");
+        prompt.push_str(question);
+        prompt.push('\n');
+    }
+    if let Some(label) = label {
+        prompt.push_str(label);
+        prompt.push_str(": ");
+    }
+    prompt.push_str(&reply.text);
+    if label.is_some() {
+        prompt.push('\n');
+    }
+}
+
 fn render_replies_batch(
     intro: &str,
     delivery_rules: &str,
@@ -1162,30 +1202,10 @@ fn render_replies_batch(
 ) -> Option<(String, usize)> {
     let mut prompt = format!("{RESUME_MARKER}\n\n{intro}\n\n{delivery_rules}");
     let mut count = 0;
+    let mut chunk = String::new();
     for reply in replies {
-        let mut chunk = String::new();
-        let (heading, label) = match reply.kind {
-            ReplyKind::Answer => ("## The user's answer", Some("Answer")),
-            ReplyKind::OrchestratorAnswer => (
-                "## MCAO's orchestrator answered, not the user",
-                Some("Answer"),
-            ),
-            ReplyKind::Reconcile => (
-                "## The user settled a question without answering it",
-                Some("Why it no longer needs an answer"),
-            ),
-            ReplyKind::Message => ("## Message from MCAO's orchestrator", Some("Message")),
-            ReplyKind::UserMessage => ("## The user's message", Some("Message")),
-            ReplyKind::PullRequestEvents => ("## Events on your pull request (from MCAO)", None),
-        };
-        chunk.push_str(&format!("\n{heading}\n"));
-        if let Some(question) = &reply.question {
-            chunk.push_str(&format!("Question: {question}\n"));
-        }
-        match label {
-            Some(label) => chunk.push_str(&format!("{label}: {}\n", reply.text)),
-            None => chunk.push_str(&reply.text),
-        }
+        chunk.clear();
+        append_reply(&mut chunk, reply, "## The user's message");
         if prompt.len() + chunk.len() > MAX_RESUME_BYTES {
             if count == 0 {
                 return None;
@@ -1818,6 +1838,28 @@ mod tests {
         assert!(local.contains("supersede the original brief's push/PR instructions"));
         assert!(local.contains("you do not own a pull request. End with a `done` line"));
         assert!(!local.contains("gh pr create"));
+    }
+
+    #[test]
+    fn the_launch_decision_budget_does_not_count_other_messages() {
+        let answer = Reply {
+            kind: ReplyKind::Answer,
+            question: Some("Which database?".into()),
+            text: "é".repeat(2_000),
+        };
+        let mut replies = vec![answer.clone(); 6];
+        replies.insert(
+            1,
+            Reply {
+                kind: ReplyKind::UserMessage,
+                question: None,
+                text: "x".repeat(4_096),
+            },
+        );
+        assert!(with_launch_replies(String::new(), &replies).unwrap().len() > MAX_RESUME_BYTES);
+
+        replies.push(answer);
+        assert_eq!(with_launch_replies(String::new(), &replies), None);
     }
 
     #[test]

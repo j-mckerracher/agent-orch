@@ -1773,17 +1773,20 @@ export interface QuestionWire {
   /** `YYYY-MM-DD` while a deferral is in the future, else null. */
   deferred_until: string | null;
   created_at: string;
-  closing: { kind: string; text: string; recorded_at: string } | null;
+  closing: { kind: string; text: string; recorded_at: string; amended?: boolean } | null;
+  amendable?: boolean;
+  retractable?: boolean;
 }
 
-/** `decisions.list` result: every open question, oldest first. */
+/** `decisions.list` (open questions) or `decisions.recent` (recent user answers). */
 export interface QuestionsListWire {
   questions: QuestionWire[];
 }
 
-/** `decisions.answer`, `decisions.defer` and `decisions.reconcile` result. */
+/** A decision write returns the stored question. Amendments may be saved without delivery. */
 export interface QuestionResultWire {
   question: QuestionWire;
+  delivery?: "history_only";
 }
 
 /** One check of a pull request. `name` is remote text; `result` is the host's word for the outcome (pass, fail, pending). */

@@ -220,6 +220,62 @@ fn a_reconcile_closes_with_evidence_never_as_an_answer() {
 }
 
 #[test]
+fn retract_reopens_a_queued_hold_and_keeps_every_revision() {
+    let directory = tempfile::tempdir().unwrap();
+    let (store, path) = seeded(directory.path());
+    ask(&store, "q1", Some("database"));
+    store
+        .defer_question("q1", "2026-11-18", END_NOV_18, NOW_NOV_17)
+        .unwrap();
+    store.answer_question("q1", "SQLite").unwrap();
+    ask(&store, "q2", Some("database"));
+    assert_eq!(
+        refusal(&store.retract_question("q1", NOW_NOV_17).unwrap_err()),
+        Some(QuestionError::IdInUse)
+    );
+    store
+        .reconcile_question("q2", "Duplicate question")
+        .unwrap();
+    let (amended, _) = store
+        .amend_question("q1", "  Postgres.\n", |_, _| true)
+        .unwrap();
+    assert_eq!(amended.closing.as_ref().unwrap().text, "  Postgres.\n");
+    assert_eq!(store.recent_answered_questions(50).unwrap(), [amended]);
+
+    let (reopened, _) = store.retract_question("q1", NOW_NOV_17).unwrap();
+    assert!(reopened.is_open());
+    assert_eq!(reopened.routed_at_ms, NOW_NOV_17);
+    assert!(!reopened.is_deferred_at(NOW_NOV_17));
+    assert_eq!(store.open_questions().unwrap(), [reopened]);
+    assert!(store.tasks_with_open_questions().unwrap().contains("t1"));
+    assert!(store.recent_answered_questions(50).unwrap().is_empty());
+    assert!(try_sql(
+        &path,
+        "UPDATE decision_holds SET state = 'released', released_at = CURRENT_TIMESTAMP \
+         WHERE id = 'q1'",
+        &[],
+    )
+    .is_err());
+
+    store.answer_question("q1", "Keep the database").unwrap();
+    assert!(store.tasks_with_open_questions().unwrap().is_empty());
+    assert_eq!(
+        scalars(
+            &path,
+            "SELECT kind || ':' || COALESCE(text, '') FROM decision_answers \
+             WHERE hold_id = 'q1' ORDER BY id"
+        ),
+        [
+            "defer:",
+            "answer:SQLite",
+            "amend:  Postgres.\n",
+            "retract:",
+            "answer:Keep the database",
+        ]
+    );
+}
+
+#[test]
 fn a_deferral_hides_the_question_until_its_day_but_keeps_it_open_and_holding() {
     let directory = tempfile::tempdir().unwrap();
     let (store, _path) = seeded(directory.path());
@@ -338,6 +394,14 @@ fn the_database_refuses_every_close_that_is_not_an_answer_or_a_reconcile() {
             "SELECT recorded_by FROM decision_answers WHERE hold_id = 'q-orch'"
         ),
         ["orchestrator"]
+    );
+    assert_eq!(
+        refusal(
+            &store
+                .amend_question("q-orch", "Use Postgres", |_, _| true)
+                .unwrap_err()
+        ),
+        Some(QuestionError::NotRevisable)
     );
 
     // Once answered, the records are append-only and the question takes no more.
@@ -560,6 +624,51 @@ fn conversation_scoped_question_stores_options_and_does_not_hold_tasks() {
         Some("Send DPES-1038 follow-up")
     );
     assert!(store.open_questions().unwrap().is_empty());
+
+    assert_eq!(
+        store.pending_conversation_question_revisions(5).unwrap(),
+        [answered]
+    );
+    let (amended, _) = store
+        .amend_question("q-conv-1", "Wait for approval", |_, _| true)
+        .unwrap();
+    assert_eq!(
+        store.pending_conversation_question_revisions(5).unwrap(),
+        [amended]
+    );
+    let (retracted, _) = store.retract_question("q-conv-1", NOW_NOV_17).unwrap();
+    let record_id = retracted.revision_record_id.unwrap();
+    assert_eq!(
+        store.pending_conversation_question_revisions(5).unwrap(),
+        [retracted]
+    );
+    store
+        .mark_conversation_question_revision_delivered(record_id)
+        .unwrap();
+    assert!(store
+        .pending_conversation_question_revisions(5)
+        .unwrap()
+        .is_empty());
+
+    let replacement = store
+        .answer_question("q-conv-1", "Send it next week")
+        .unwrap();
+    assert_eq!(
+        store.pending_conversation_question_revisions(5).unwrap(),
+        [replacement.clone()]
+    );
+    let cleared = store
+        .clear_conversation_history(&orchestrator_store::ConversationTarget::Global)
+        .unwrap();
+    assert!(cleared.cleared);
+    assert!(store
+        .pending_conversation_question_revisions(5)
+        .unwrap()
+        .is_empty());
+    assert_eq!(
+        store.decision_question("q-conv-1").unwrap(),
+        Some(replacement)
+    );
 }
 
 /// The routing and the stance a question is raised with are stored as given, for every stance.

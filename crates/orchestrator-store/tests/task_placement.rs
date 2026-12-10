@@ -17,7 +17,8 @@ use orchestrator_core::permission::PermissionLevel;
 use orchestrator_core::records::Project;
 use orchestrator_core::task::{TaskEvent, TaskState};
 use orchestrator_store::{
-    CloudPlacement, PlacementRevert, ProjectDefaultsRow, SqliteStore, Store, StoreError,
+    CloudPlacement, PlacementRevert, ProjectDefaultsRow, QuestionError, QuestionRaiser, SqliteStore,
+    Store, StoreError, WaitError,
 };
 use serde_json::{json, Value};
 use sqlx::migrate::Migrator;
@@ -581,6 +582,70 @@ fn placed_tasks_in_names_only_the_placed_tasks_in_the_asked_states_with_their_re
         .unwrap()
         .is_empty());
     assert!(store.placed_tasks_in(&[]).unwrap().is_empty());
+}
+
+#[test]
+fn overflow_cannot_bypass_a_reopened_local_decision() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("store.sqlite");
+    let store = store_with_project(&path);
+    project_grant(&store, true, true);
+    admit(&store, &contract("local-q", ExecutionTarget::Local, true));
+    store
+        .raise_question(
+            "q",
+            "local-q",
+            "Which database?",
+            &[],
+            None,
+            QuestionRaiser::Orchestrator,
+        )
+        .unwrap();
+    store.answer_question("q", "SQLite").unwrap();
+    store.retract_question("q", 10).unwrap();
+    assert!(!store.place_on_cloud("local-q", &placement()).unwrap());
+
+    store.answer_question("q", "Postgres").unwrap();
+    assert!(!store.place_on_cloud("local-q", &placement()).unwrap());
+    assert_eq!(store.pending_replies("local-q").unwrap()[0].text, "Postgres");
+
+    // An older daemon could place the task before claiming the undelivered answer.
+    write_sql(
+        &path,
+        "UPDATE tasks SET placement = 'cloud' WHERE id = 'local-q'",
+    );
+    let error = store.ensure_cloud_request("local-q", "request").unwrap_err();
+    assert_eq!(WaitError::of(&error), Some(WaitError::QuestionOpen));
+    assert_eq!(store.cloud_request_uuid("local-q").unwrap(), None);
+}
+
+#[test]
+fn an_overflowed_local_contract_has_no_answer_retraction() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = store_with_project(&directory.path().join("store.sqlite"));
+    project_grant(&store, true, true);
+    admit(&store, &contract("placed-q", ExecutionTarget::Local, true));
+    assert!(store.place_on_cloud("placed-q", &placement()).unwrap());
+    store
+        .raise_question(
+            "q",
+            "placed-q",
+            "Which database?",
+            &[],
+            None,
+            QuestionRaiser::Orchestrator,
+        )
+        .unwrap();
+    let answer = store.answer_question("q", "SQLite").unwrap();
+    assert_eq!(
+        QuestionError::of(&store.question_retraction_eligibility(&answer).unwrap_err()),
+        Some(QuestionError::AnswerDeliveryUnsupported)
+    );
+    assert_eq!(
+        QuestionError::of(&store.retract_question("q", 10).unwrap_err()),
+        Some(QuestionError::AnswerDeliveryUnsupported)
+    );
+    assert_eq!(store.decision_question("q").unwrap(), Some(answer));
 }
 
 #[test]

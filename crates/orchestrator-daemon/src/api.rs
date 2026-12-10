@@ -892,7 +892,10 @@ impl RpcHandler for DaemonApi {
             "holds.release" => self.holds_release(params),
             "holds.list" => self.holds_list(params),
             "decisions.list" => self.decisions_list(params),
+            "decisions.recent" => self.decisions_recent(params),
             "decisions.answer" => self.decisions_answer(params),
+            "decisions.amend" => self.decisions_amend(params),
+            "decisions.retract" => self.decisions_retract(params),
             "decisions.defer" => self.decisions_defer(params),
             "decisions.reconcile" => self.decisions_reconcile(params),
             "grants.create" => self.grants_create(params),
@@ -1834,13 +1837,11 @@ impl DaemonApi {
             TaskState::VerificationFailed => task.contract.max_repairs,
             _ => return Err(RpcError::Conflict),
         };
-        // A follow-up to a finished attempt is neither a retry nor a repair.
-        let follow_ups = self
+        let attempts = self
             .store
-            .follow_up_attempts(task_id)
-            .map_err(map_store_error)? as usize;
-        if u32::try_from(task.attempts.len() - follow_ups).map_or(true, |attempts| attempts > bound)
-        {
+            .retry_budget_attempts(task_id)
+            .map_err(map_store_error)?;
+        if attempts > bound {
             return Err(RpcError::Conflict);
         }
         // A cloud retry is queued again, so it needs the grant and a queue slot first. A refusal here

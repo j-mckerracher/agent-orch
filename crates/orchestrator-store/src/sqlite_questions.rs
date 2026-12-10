@@ -5,28 +5,32 @@
 //! one when a worker reports that it needs a decision ([`QuestionRaiser::Worker`]). While a
 //! question is open its task does not start (the scheduler reads [`SqliteStore::tasks_with_open_questions`]).
 //!
-//! What the user does with a question is an append-only `decision_answers` record: an answer
-//! (the user's exact words), a reconcile (evidence that the question no longer matters) or a
-//! deferral (a day, as a hold names one). Only an answer or a reconcile closes a question, and
-//! the database refuses any other close. A deferral leaves it open and only hides it from the
-//! list until its day ends, by the caller's clock: the store reads no clock for logic.
+//! Answers, reconciles, deferrals, amendments and retractions are append-only `decision_answers`
+//! records. Only an answer or a reconcile closes a question, and only a retract reopens it.
+//! A deferral leaves the question open and hides it until its day ends, by the caller's clock.
 
 use std::fmt;
 use std::io;
 
+use orchestrator_core::permission::PermissionLevel;
 use orchestrator_core::question::{
     check_question_detailed, check_reply, QuestionOption, QuestionRouting, QuestionStance,
 };
+use orchestrator_core::task::{SessionState, TaskState};
 use sqlx::sqlite::SqliteRow;
-use sqlx::{Row, SqliteConnection};
+use sqlx::{Row, Sqlite, SqliteConnection, Transaction};
 
 use crate::sqlite_conversations::corrupt;
 use crate::sqlite_holds::end_of_day_ms;
+use crate::sqlite_ops::{bump_task_version, decode, encode};
 use crate::sqlite_record::DecisionRecord;
+use crate::sqlite_worker_status::WorkerResumeCheck;
 use crate::{SqliteStore, StoreError};
 
 /// 2100-01-01 in milliseconds; migration 0064 bounds `until_ms` by the same number.
 const MAX_UNTIL_MS: i64 = 4_102_444_800_000;
+const CAP_QUESTION_KEY: &str = "pr-cap";
+const CLOSED_PR_QUESTION_KEY: &str = "pr-closed";
 const COLUMNS: &str = "id, subject_id, set_by, state, created_at, question, options_json, \
      question_key, question_scope, question_turn_id, recommended_option, routing, stance, routed_at_ms";
 
@@ -81,6 +85,9 @@ pub struct QuestionClosing {
     /// Exactly as given: the answer or the evidence.
     pub text: String,
     pub recorded_at: String,
+    pub recorded_by: String,
+    pub amended: bool,
+    pub record_id: i64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -108,6 +115,8 @@ pub struct DecisionQuestion {
     pub created_at: String,
     /// `None` while the question is open.
     pub closing: Option<QuestionClosing>,
+    /// The newest non-deferral record, including a retraction on an open question.
+    pub revision_record_id: Option<i64>,
     /// The newest deferral, as `YYYY-MM-DD` and the end of that UTC day in milliseconds. It
     /// hides an open question while `until_ms` is after the caller's clock.
     pub deferred_until: Option<(String, i64)>,
@@ -127,6 +136,15 @@ impl DecisionQuestion {
 impl DecisionQuestion {
     pub fn is_open(&self) -> bool {
         self.closing.is_none()
+    }
+
+    pub fn answer_is_revisable(&self) -> bool {
+        !matches!(
+            self.key.as_deref(),
+            Some(CAP_QUESTION_KEY | CLOSED_PR_QUESTION_KEY)
+        ) && self.closing.as_ref().is_some_and(|closing| {
+            closing.kind == ClosingKind::Answer && closing.recorded_by == "user"
+        })
     }
 
     /// Whether a deferral hides the question at `now_ms`.
@@ -157,6 +175,14 @@ pub enum QuestionError {
     NoTask,
     /// The question is closed already.
     Closed,
+    /// There is no user answer that may be revised.
+    NotRevisable,
+    /// A live task must stop before its answer can be retracted.
+    TaskRunning,
+    /// The task is no longer in a state where a question can hold it.
+    TaskNotRetractable,
+    /// Cloud workers do not receive decision replies.
+    AnswerDeliveryUnsupported,
     /// A question with this id exists and is not the one being raised.
     IdInUse,
     /// The task has a question its worker raised that is still open, so its report may not
@@ -176,6 +202,10 @@ impl fmt::Display for QuestionError {
             Self::NotInFuture => "the deferral must end after now",
             Self::NoTask => "the task does not exist",
             Self::Closed => "the question is closed",
+            Self::NotRevisable => "the question does not have a revisable user answer",
+            Self::TaskRunning => "the task must stop before its answer can be retracted",
+            Self::TaskNotRetractable => "the task cannot be held for a new answer",
+            Self::AnswerDeliveryUnsupported => "cloud workers cannot receive a replacement answer",
             Self::IdInUse => "a question with this id already exists",
             Self::WorkerQuestionOpen => "the task has an open question for the user",
         })
@@ -382,6 +412,126 @@ impl SqliteStore {
         )
     }
 
+    /// Appends replacement words without discarding the old answer. The flag says whether
+    /// the amendment is history only. `can_resume` checks the actual adapter while the store
+    /// holds the write transaction, so it must not call back into the store.
+    pub fn amend_question(
+        &self,
+        question_id: &str,
+        answer: &str,
+        can_resume: fn(&str, PermissionLevel) -> bool,
+    ) -> Result<(DecisionQuestion, bool), StoreError> {
+        check_reply(answer).map_err(|_| QuestionError::BadReply)?;
+        self.revise_question(question_id, Some((answer, can_resume)), 0)
+    }
+
+    /// Appends a retraction and reopens the original hold in the same transaction.
+    pub fn retract_question(
+        &self,
+        question_id: &str,
+        now_ms: i64,
+    ) -> Result<(DecisionQuestion, bool), StoreError> {
+        self.revise_question(question_id, None, now_ms)
+    }
+
+    /// Checks the same store rules as retraction without reopening the hold.
+    pub fn question_retraction_eligibility(
+        &self,
+        question: &DecisionQuestion,
+    ) -> Result<(), StoreError> {
+        let id = question.id.clone();
+        self.call_read(move |pool| async move {
+            let mut transaction = pool.begin().await?;
+            let question = read_question(&mut transaction, &id)
+                .await?
+                .ok_or_else(|| StoreError::RecordNotFound {
+                    entity: "decision question",
+                    id,
+                })?;
+            check_retractable(&mut transaction, &question).await
+        })
+    }
+
+    fn revise_question(
+        &self,
+        question_id: &str,
+        amendment: Option<(&str, WorkerResumeCheck)>,
+        now_ms: i64,
+    ) -> Result<(DecisionQuestion, bool), StoreError> {
+        let question_id = question_id.to_owned();
+        let amendment = amendment.map(|(answer, can_resume)| (answer.to_owned(), can_resume));
+        self.call(move |pool| async move {
+            let mut transaction = pool.begin_with("BEGIN IMMEDIATE").await?;
+            let question = read_question(&mut transaction, &question_id)
+                .await?
+                .ok_or_else(|| StoreError::RecordNotFound {
+                    entity: "decision question",
+                    id: question_id.clone(),
+                })?;
+            if amendment.is_none() {
+                check_retractable(&mut transaction, &question).await?;
+            } else if !question.answer_is_revisable() {
+                return Err(QuestionError::NotRevisable.into());
+            }
+            let mut history_only = false;
+            let consumed = if amendment.is_none() && question.task_id.is_some() {
+                sqlx::query_scalar(
+                    "SELECT EXISTS(SELECT 1 FROM task_messages WHERE question_id = ?1 \
+                     AND delivered_session_id IS NOT NULL) \
+                     AND NOT EXISTS(SELECT 1 FROM task_messages WHERE question_id = ?1 \
+                     AND delivered_session_id IS NULL)",
+                )
+                .bind(&question_id)
+                .fetch_one(&mut *transaction)
+                .await?
+            } else {
+                false
+            };
+            let kind = if amendment.is_some() { "amend" } else { "retract" };
+            let record = sqlx::query(
+                "INSERT INTO decision_answers (hold_id, kind, text, recorded_by) \
+                 VALUES (?, ?, ?, 'user')",
+            )
+            .bind(&question_id)
+            .bind(kind)
+            .bind(amendment.as_ref().map(|(answer, _)| answer.as_str()))
+            .execute(&mut *transaction)
+            .await?
+            .last_insert_rowid();
+            if amendment.is_none() {
+                sqlx::query(
+                    "UPDATE decision_holds SET state = 'active', released_at = NULL, \
+                     routing = 'user', routed_at_ms = ? WHERE id = ?",
+                )
+                .bind(now_ms)
+                .bind(&question_id)
+                .execute(&mut *transaction)
+                .await?;
+            }
+            if let Some(task_id) = &question.task_id {
+                if let Some((_, can_resume)) = amendment {
+                    history_only = !crate::sqlite_worker_status::queue_question_reply(
+                        &mut transaction,
+                        task_id,
+                        &question_id,
+                        ClosingKind::Answer,
+                        "user",
+                        Some(can_resume),
+                    )
+                    .await?;
+                }
+                bump_task_version(&mut transaction, task_id).await?;
+            } else {
+                queue_conversation_revision(&mut transaction, &question, Some(record)).await?;
+            }
+            let saved = read_question(&mut transaction, &question_id)
+                .await?
+                .ok_or_else(|| corrupt("the revised question is missing".to_owned()))?;
+            transaction.commit().await?;
+            Ok((saved, history_only || consumed))
+        })
+    }
+
     /// Moves an open question to a higher routing tier (e.g. dispatching orchestrator -> global
     /// orchestrator -> user).
     ///
@@ -477,8 +627,66 @@ impl SqliteStore {
     ) -> Result<Option<DecisionQuestion>, StoreError> {
         let question_id = question_id.to_owned();
         self.call_read(move |pool| async move {
-            let mut connection = pool.acquire().await?;
-            read_question(&mut connection, &question_id).await
+            let mut transaction = pool.begin().await?;
+            read_question(&mut transaction, &question_id).await
+        })
+    }
+
+    /// Most recent current user answers, including amended answers. Reconciles and open
+    /// questions do not appear here.
+    pub fn recent_answered_questions(
+        &self,
+        limit: u32,
+    ) -> Result<Vec<DecisionQuestion>, StoreError> {
+        self.call_read(move |pool| async move {
+            let mut transaction = pool.begin().await?;
+            let ids = sqlx::query_scalar::<_, String>(
+                "SELECT a.hold_id FROM decision_answers a JOIN decision_holds h ON h.id = a.hold_id \
+                 WHERE h.state = 'released' AND a.kind IN ('answer', 'amend') AND a.recorded_by = 'user' \
+                 AND a.id = (SELECT id FROM decision_answers WHERE hold_id = a.hold_id \
+                    AND kind <> 'defer' ORDER BY id DESC LIMIT 1) ORDER BY a.id DESC LIMIT ?",
+            )
+            .bind(limit.min(50))
+            .fetch_all(&mut *transaction)
+            .await?;
+            read_questions(&mut transaction, ids).await
+        })
+    }
+
+    /// Latest undelivered decisions, with idle conversations first.
+    pub fn pending_conversation_question_revisions(
+        &self,
+        limit: u32,
+    ) -> Result<Vec<DecisionQuestion>, StoreError> {
+        self.call_read(move |pool| async move {
+            let mut transaction = pool.begin().await?;
+            let ids = sqlx::query_scalar::<_, String>(
+                "SELECT d.hold_id FROM conversation_question_revisions d \
+                 JOIN decision_holds h ON h.id = d.hold_id \
+                 WHERE d.record_id = (SELECT id FROM decision_answers \
+                    WHERE hold_id = d.hold_id AND kind <> 'defer' ORDER BY id DESC LIMIT 1) \
+                 AND (h.subject_id = 'conversation:global' OR EXISTS (SELECT 1 FROM workstreams w \
+                     WHERE h.subject_id = 'conversation:workstream:' || w.id AND w.state <> 'archived')) \
+                 ORDER BY EXISTS (SELECT 1 FROM conversation_turns t WHERE t.conversation_id = h.subject_id \
+                    AND t.state = 'running'), d.record_id LIMIT ?",
+            )
+            .bind(limit.min(50))
+            .fetch_all(&mut *transaction)
+            .await?;
+            read_questions(&mut transaction, ids).await
+        })
+    }
+
+    pub fn mark_conversation_question_revision_delivered(
+        &self,
+        record_id: i64,
+    ) -> Result<(), StoreError> {
+        self.call(move |pool| async move {
+            sqlx::query("DELETE FROM conversation_question_revisions WHERE record_id = ?")
+                .bind(record_id)
+                .execute(&pool)
+                .await?;
+            Ok(())
         })
     }
 
@@ -494,23 +702,15 @@ impl SqliteStore {
     ) -> Result<Vec<DecisionQuestion>, StoreError> {
         let routing = routing.as_str();
         self.call_read(move |pool| async move {
-            let mut connection = pool.acquire().await?;
+            let mut transaction = pool.begin().await?;
             let ids = sqlx::query_scalar::<_, String>(
                 "SELECT id FROM decision_holds WHERE subject_kind = 'question' \
                  AND state = 'active' AND routing = ? ORDER BY rowid",
             )
             .bind(routing)
-            .fetch_all(&mut *connection)
+            .fetch_all(&mut *transaction)
             .await?;
-            let mut questions = Vec::with_capacity(ids.len());
-            for id in ids {
-                questions.push(
-                    read_question(&mut connection, &id)
-                        .await?
-                        .ok_or_else(|| corrupt("an open question is missing".to_owned()))?,
-                );
-            }
-            Ok(questions)
+            read_questions(&mut transaction, ids).await
         })
     }
 
@@ -630,7 +830,7 @@ impl SqliteStore {
         self.call(move |pool| async move {
             let mut transaction = pool.begin_with("BEGIN IMMEDIATE").await?;
             open_question(&mut transaction, &question_id).await?;
-            sqlx::query(
+            let record = sqlx::query(
                 "INSERT INTO decision_answers (hold_id, kind, text, recorded_by) \
                  VALUES (?, ?, ?, ?)",
             )
@@ -639,7 +839,8 @@ impl SqliteStore {
             .bind(&text)
             .bind(recorded_by)
             .execute(&mut *transaction)
-            .await?;
+            .await?
+            .last_insert_rowid();
             sqlx::query(
                 "UPDATE decision_holds SET state = 'released', released_at = CURRENT_TIMESTAMP \
                  WHERE id = ? AND subject_kind = 'question' AND state = 'active'",
@@ -653,25 +854,130 @@ impl SqliteStore {
             let saved = read_question(&mut transaction, &question_id)
                 .await?
                 .ok_or_else(|| corrupt("the closed question is missing".to_owned()))?;
-            // A waiting worker gets the reply when its task resumes (DPES-1108 phase 4).
-            // A `pr-cap` question is handled by the daemon's cap-action hook (Keep going / Stop /
-            // Cancel) rather than waking the worker directly while the watch is stopped.
             if let Some(task_id) = &saved.task_id {
-                if saved.key.as_deref() != Some("pr-cap") {
-                    crate::sqlite_worker_status::queue_reply_if_waiting(
+                // The daemon handles the pr-cap choice itself.
+                if saved.key.as_deref() != Some(CAP_QUESTION_KEY) {
+                    crate::sqlite_worker_status::queue_question_reply(
                         &mut transaction,
                         task_id,
                         &question_id,
                         kind,
                         recorded_by,
+                        None,
                     )
                     .await?;
                 }
+            } else {
+                let to_deliver =
+                    (kind == ClosingKind::Answer && recorded_by == "user").then_some(record);
+                queue_conversation_revision(&mut transaction, &saved, to_deliver).await?;
             }
             transaction.commit().await?;
             Ok(saved)
         })
     }
+}
+
+async fn queue_conversation_revision(
+    transaction: &mut Transaction<'_, Sqlite>,
+    question: &DecisionQuestion,
+    record: Option<i64>,
+) -> Result<(), StoreError> {
+    let scope = question.subject_id();
+    if scope == "conversation:global" || scope.starts_with("conversation:workstream:") {
+        let record = if let (Some(record), Some(id)) = (record, scope.strip_prefix("conversation:workstream:")) {
+            let writable: bool = sqlx::query_scalar(
+                "SELECT EXISTS (SELECT 1 FROM workstreams WHERE id = ? AND state <> 'archived')",
+            )
+            .bind(id)
+            .fetch_one(&mut **transaction)
+            .await?;
+            writable.then_some(record)
+        } else {
+            record
+        };
+        if let Some(record) = record {
+            sqlx::query(
+                "INSERT INTO conversation_question_revisions (hold_id, record_id) VALUES (?, ?) \
+                 ON CONFLICT(hold_id) DO UPDATE SET record_id = excluded.record_id",
+            )
+            .bind(&question.id)
+            .bind(record)
+            .execute(&mut **transaction)
+            .await?;
+        } else {
+            sqlx::query("DELETE FROM conversation_question_revisions WHERE hold_id = ?")
+                .bind(&question.id)
+                .execute(&mut **transaction)
+                .await?;
+        }
+    }
+    Ok(())
+}
+
+async fn check_retractable(
+    transaction: &mut Transaction<'_, Sqlite>,
+    question: &DecisionQuestion,
+) -> Result<(), StoreError> {
+    if !question.answer_is_revisable() {
+        return Err(QuestionError::NotRevisable.into());
+    }
+    let mut must_stop = false;
+    if let Some(task_id) = &question.task_id {
+        let (state, cloud, live): (String, bool, bool) = sqlx::query_as(
+            "SELECT state, COALESCE(placement, json_extract(contract_json, '$.execution_target')) IS 'cloud', \
+             EXISTS (SELECT 1 FROM sessions WHERE task_id = ?1 AND state IN (?2, ?3)) \
+             FROM tasks WHERE id = ?1",
+        )
+        .bind(task_id)
+        .bind(encode(&SessionState::Spawning)?)
+        .bind(encode(&SessionState::Running)?)
+        .fetch_optional(&mut **transaction)
+        .await?
+        .ok_or_else(|| StoreError::NotFound(task_id.clone()))?;
+        if cloud {
+            return Err(QuestionError::AnswerDeliveryUnsupported.into());
+        }
+        match decode(&state)? {
+            TaskState::Running => must_stop = true,
+            TaskState::Created | TaskState::Queued | TaskState::Waiting => must_stop = live,
+            _ => return Err(QuestionError::TaskNotRetractable.into()),
+        }
+    }
+    if let Some(key) = &question.key {
+        let duplicate = sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS(SELECT 1 FROM decision_holds WHERE subject_kind = 'question' \
+             AND state = 'active' AND subject_id = ? AND question_key = ?)",
+        )
+        .bind(question.subject_id())
+        .bind(key)
+        .fetch_one(&mut **transaction)
+        .await?;
+        if duplicate {
+            return Err(QuestionError::IdInUse.into());
+        }
+    }
+    if must_stop {
+        return Err(QuestionError::TaskRunning.into());
+    }
+    Ok(())
+}
+
+pub(crate) async fn refuse_open_task_question(
+    transaction: &mut Transaction<'_, Sqlite>,
+    task_id: &str,
+) -> Result<(), StoreError> {
+    let open: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM decision_holds WHERE subject_kind = 'question' \
+         AND state = 'active' AND subject_id = ?)",
+    )
+    .bind(task_id)
+    .fetch_one(&mut **transaction)
+    .await?;
+    if open {
+        return Err(crate::WaitError::QuestionOpen.into());
+    }
+    Ok(())
 }
 
 /// Whether `task_id` has an open question its worker raised. A scout's report is not relayed
@@ -707,6 +1013,21 @@ async fn open_question(
     }
 }
 
+async fn read_questions(
+    connection: &mut SqliteConnection,
+    ids: Vec<String>,
+) -> Result<Vec<DecisionQuestion>, StoreError> {
+    let mut questions = Vec::with_capacity(ids.len());
+    for id in ids {
+        questions.push(
+            read_question(connection, &id)
+                .await?
+                .ok_or_else(|| corrupt("a listed question is missing".to_owned()))?,
+        );
+    }
+    Ok(questions)
+}
+
 async fn read_question(
     connection: &mut SqliteConnection,
     question_id: &str,
@@ -723,26 +1044,31 @@ async fn read_question(
     };
     let mut question = question_from_row(&row)?;
     let closing = sqlx::query(
-        "SELECT kind, text, recorded_at FROM decision_answers \
-         WHERE hold_id = ? AND kind IN ('answer', 'reconcile') ORDER BY id LIMIT 1",
+        "SELECT id, kind, text, recorded_at, recorded_by FROM decision_answers \
+         WHERE hold_id = ? AND kind <> 'defer' ORDER BY id DESC LIMIT 1",
     )
     .bind(question_id)
     .fetch_optional(&mut *connection)
     .await?;
-    question.closing = closing
-        .map(|row| -> Result<QuestionClosing, StoreError> {
-            let kind: String = row.try_get("kind")?;
-            Ok(QuestionClosing {
-                kind: if kind == "answer" {
-                    ClosingKind::Answer
-                } else {
+    if let Some(row) = closing {
+        let record_id = row.try_get("id")?;
+        question.revision_record_id = Some(record_id);
+        let kind: String = row.try_get("kind")?;
+        if kind != "retract" {
+            question.closing = Some(QuestionClosing {
+                kind: if kind == "reconcile" {
                     ClosingKind::Reconcile
+                } else {
+                    ClosingKind::Answer
                 },
                 text: row.try_get("text")?,
                 recorded_at: crate::instant::instant(&row, "recorded_at")?,
-            })
-        })
-        .transpose()?;
+                recorded_by: row.try_get("recorded_by")?,
+                amended: kind == "amend",
+                record_id,
+            });
+        }
+    }
     let state: String = row.try_get("state")?;
     if (state == "active") != question.closing.is_none() {
         return Err(corrupt(format!(
@@ -751,7 +1077,9 @@ async fn read_question(
     }
     let deferral = sqlx::query(
         "SELECT until_date, until_ms FROM decision_answers \
-         WHERE hold_id = ? AND kind = 'defer' ORDER BY id DESC LIMIT 1",
+         WHERE hold_id = ?1 AND kind = 'defer' AND id > COALESCE((SELECT id FROM decision_answers \
+           WHERE hold_id = ?1 AND kind = 'retract' ORDER BY id DESC LIMIT 1), 0) \
+         ORDER BY id DESC LIMIT 1",
     )
     .bind(question_id)
     .fetch_optional(&mut *connection)
@@ -800,6 +1128,7 @@ fn question_from_row(row: &SqliteRow) -> Result<DecisionQuestion, StoreError> {
         routed_at_ms: row.try_get("routed_at_ms")?,
         created_at: crate::instant::instant(&row, "created_at")?,
         closing: None,
+        revision_record_id: None,
         deferred_until: None,
     })
 }

@@ -35,12 +35,14 @@ use orchestrator_core::orchestrator_action::{
     ACTION_FENCE, MAX_ACTION_BLOCK_BYTES,
 };
 use orchestrator_core::permission::{PermissionLevel, PERMISSION_LEVEL_UNSUPPORTED};
+use orchestrator_core::workstream::WorkstreamState;
 use orchestrator_ipc::RpcError;
 use orchestrator_store::{
     ActionProposal, BegunTurn, ConversationEntry, ConversationError, ConversationTarget,
-    ConversationTurn, ConversationUsageReceipt, InTurnStored, NewAttachment, ProposalState,
-    QueuedConversationMessage, SnapshotDigest, SqliteStore, TurnBlock, TurnOutcome, TurnPermission,
-    TurnState, TurnTrigger, WakeKind, MAX_CONVERSATION_MESSAGE_BYTES, MAX_REPLY_CHUNK_BYTES,
+    ConversationTurn, ConversationUsageReceipt, DecisionQuestion, InTurnStored, NewAttachment,
+    ProposalState, QueuedConversationMessage, SnapshotDigest, SqliteStore, TurnBlock, TurnOutcome,
+    TurnPermission, TurnState, TurnTrigger, WakeKind, WorkstreamStoreError,
+    MAX_CONVERSATION_MESSAGE_BYTES, MAX_REPLY_CHUNK_BYTES,
 };
 
 use super::actions::{task_denial, with_default_task_permission};
@@ -76,6 +78,9 @@ pub(crate) const WAKE_BRIEF_LINE_BYTES: usize = 512;
 
 /// Name reported while no agent is selected.
 pub(crate) const UNAVAILABLE_RUNTIME_NAME: &str = "unavailable";
+
+// A failed transcript alone cannot tell a retry that the runtime never accepted the turn.
+const REVISION_NOT_LAUNCHED: &str = "question_revision_not_launched";
 
 /// Who produced replies. Recorded on every turn.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -410,6 +415,11 @@ pub(crate) trait ConversationRuntime: Send + Sync {
         false
     }
 
+    /// Advisory only: `start_turn` reserves the slot and can still refuse a competing launch.
+    fn has_turn_capacity(&self) -> bool {
+        true
+    }
+
     /// Whether a turn for `choice` may run in its conversation's agent session. A runtime without
     /// sessions answers no, so its wake turns run one-shot at Restricted.
     fn session_available(&self, _choice: Option<&Choice>) -> bool {
@@ -477,6 +487,7 @@ struct Shared {
     project_roots: Arc<dyn ProjectRoots>,
     /// Read for the snapshot's machine load line. A closed gate never holds a turn.
     load: Arc<LoadHandle>,
+    question_revisions: Mutex<()>,
     controls: Mutex<HashMap<String, Box<dyn TurnControl>>>,
     steers: Arc<SteerRoutes>,
     /// Turns that stored proposals since the daemon's autonomy pass last ran (DPES-1108 phase
@@ -1690,6 +1701,7 @@ impl ConversationService {
             project_roots,
             load,
             limits,
+            question_revisions: Mutex::new(()),
             controls: Mutex::new(HashMap::new()),
             steers: Arc::default(),
             completed: Mutex::new(Vec::new()),
@@ -1733,6 +1745,163 @@ impl ConversationService {
             .interrupt_open_conversation_turns()
             .map(|_| ())
             .map_err(|_| "cannot recover conversations".to_owned())
+    }
+
+    pub(crate) fn lock_question_revisions(&self) -> MutexGuard<'_, ()> {
+        self.shared
+            .question_revisions
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+    }
+
+    /// A decision can reach global chat or an existing, non-archived workstream.
+    pub(crate) fn question_revision_target(
+        &self,
+        question: &DecisionQuestion,
+    ) -> Result<Option<ConversationTarget>, RpcError> {
+        if question.task_id.is_some() {
+            return Ok(None);
+        }
+        let target = question.scope.as_deref().and_then(super::wake::target_of);
+        if let Some(ConversationTarget::Workstream(id)) = &target {
+            match self.shared.store.get_workstream(id) {
+                Ok(workstream) if workstream.state != WorkstreamState::Archived => {}
+                Ok(_) | Err(WorkstreamStoreError::NotFound { .. }) => return Ok(None),
+                Err(error) => return Err(super::internal("decisions", &error)),
+            }
+        }
+        Ok(target)
+    }
+
+    /// Queue processing and user revisions share this lock with history clearing so a superseded
+    /// answer or pre-clear message cannot start a new turn after the corresponding user action.
+    pub(crate) fn deliver_question_revisions(&self) {
+        let store = &self.shared.store;
+        // A cold probe may run a CLI. Neither writer lock can be held across it, and the
+        // pending records must be read again afterward in case an answer changed or was cleared.
+        match store.pending_conversation_question_revisions(1) {
+            Ok(revisions) if revisions.is_empty() => return,
+            Ok(_) => {}
+            Err(error) => {
+                super::internal("decisions", &error);
+                return;
+            }
+        }
+        if !self.runtime.has_turn_capacity() || self.prepare(None).is_err() {
+            return;
+        }
+        let _delivery = self.lock_question_revisions();
+        let revisions = match store.pending_conversation_question_revisions(50) {
+            Ok(revisions) => revisions,
+            Err(error) => {
+                super::internal("decisions", &error);
+                return;
+            }
+        };
+        let mode = ModeRequest::Legacy(PermissionLevel::Restricted);
+        if self.pin_failure(None).is_some() || self.selection_unavailable(None, &mode).is_some() {
+            return;
+        }
+        for question in revisions {
+            if !self.runtime.has_turn_capacity() {
+                break;
+            }
+            let (Some(record_id), Ok(Some(target))) =
+                (question.revision_record_id, self.question_revision_target(&question))
+            else {
+                continue;
+            };
+            let title = &question.question;
+            let allow_actions = question.closing.is_some();
+            let text = match question.closing {
+                Some(closing) if closing.amended => {
+                    format!("Amended decision for \"{title}\": {}", closing.text)
+                }
+                Some(closing) => format!(
+                    "Decision for \"{title}\": {}\nUse this answer instead of any earlier answer to this question.",
+                    closing.text
+                ),
+                None => format!(
+                    "The person retracted their decision for \"{title}\". Do not act on the earlier answer. \
+                     The question is open again in Review. Actions already taken are not undone."
+                ),
+            };
+            let mut end = text.len().min(MAX_CONVERSATION_MESSAGE_BYTES);
+            while !text.is_char_boundary(end) {
+                end -= 1;
+            }
+            if let Err(error) = self.start_question_revision(
+                &target,
+                record_id,
+                &text[..end],
+                mode.clone(),
+                allow_actions,
+            ) {
+                if !matches!(error, ConversationError::TurnRunning { .. }) {
+                    super::internal("decisions", &error);
+                }
+            }
+        }
+    }
+
+    fn start_question_revision(
+        &self,
+        target: &ConversationTarget,
+        record_id: i64,
+        text: &str,
+        mode: ModeRequest,
+        allow_actions: bool,
+    ) -> Result<(), ConversationError> {
+        for attempt in 0u64.. {
+            let attempt_key = if attempt == 0 {
+                format!("question-revision:{record_id}")
+            } else {
+                format!("question-revision:{record_id}:{attempt}")
+            };
+            let turn_id = super::idempotency::stable_id("conversation-turn", &attempt_key);
+            match self.shared.store.conversation_turn(&turn_id)? {
+                None => {
+                    self.start_as(
+                        target,
+                        &turn_id,
+                        text,
+                        None,
+                        mode,
+                        allow_actions,
+                        None,
+                        None,
+                        false,
+                        Vec::new(),
+                        Vec::new(),
+                        Some(record_id),
+                    )?;
+                    break;
+                }
+                Some(turn) if turn.detail.as_deref() == Some(REVISION_NOT_LAUNCHED) => continue,
+                Some(turn) if turn.state == TurnState::Completed => {
+                    // The runtime completed, but the outbox acknowledgement may have failed.
+                    self.ack_question_revision(record_id);
+                    break;
+                }
+                Some(turn) => {
+                    if turn.state != TurnState::Running {
+                        super::internal("decisions", &"cannot confirm revision launch; still pending");
+                    }
+                    break;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn ack_question_revision(&self, record_id: i64) {
+        if let Err(error) = self
+            .shared
+            .store
+            .mark_conversation_question_revision_delivered(record_id)
+        {
+            super::internal("decisions", &error);
+        }
     }
 
     /// Takes the turns queued for the autonomy pass, oldest first (DPES-1108 phase 5).
@@ -1851,7 +2020,7 @@ impl ConversationService {
         files: Vec<FileInput>,
     ) -> Result<BegunTurn, ConversationError> {
         self.start_as(
-            target, turn_id, text, choice, mode, negotiated, None, None, false, images, files,
+            target, turn_id, text, choice, mode, negotiated, None, None, false, images, files, None,
         )
     }
 
@@ -1975,6 +2144,7 @@ impl ConversationService {
             routed,
             Vec::new(),
             Vec::new(),
+            None,
         )
     }
 
@@ -2218,6 +2388,7 @@ impl ConversationService {
             false,
             Vec::new(),
             Vec::new(),
+            None,
         )
     }
 
@@ -2239,6 +2410,7 @@ impl ConversationService {
         routed: bool,
         images: Vec<ImageInput>,
         files: Vec<FileInput>,
+        mut question_revision: Option<i64>,
     ) -> Result<BegunTurn, ConversationError> {
         // A user relay of agent text runs at Restricted on the target's inherited choice, never the
         // caller's. A wake turn always runs at the conversation's composer selection and mode, even
@@ -2314,24 +2486,25 @@ impl ConversationService {
         let failure = match resolved {
             _ if unmarked => Some(RuntimeFailure::Failed),
             Err(failure) => Some(failure),
-            Ok(launched) => {
-                // The permission is recorded before the agent starts, so a proposal it makes at once
-                // finds the turn's authority (DPES-1360).
-                record
-                    .and_then(|permission| self.record_launched(turn_id, permission))
-                    .or_else(|| {
-                        self.launch(
-                            &identity, choice, launched, target, turn_id, text, actions, wake,
-                            block, routed, images, files,
-                        )
-                    })
-            }
+            // A proposal the agent makes at once must find the turn's authority (DPES-1360).
+            _ if record.is_some_and(|permission| {
+                store.record_conversation_turn_permission(turn_id, permission).is_err()
+            }) => Some(RuntimeFailure::Failed),
+            Ok(launched) => self.launch(
+                &identity, choice, launched, target, turn_id, text, actions, wake, block,
+                routed, images, files, &mut question_revision,
+            ),
         };
         if let Some(failure) = failure {
+            let detail = if question_revision.is_some() {
+                REVISION_NOT_LAUNCHED.to_owned()
+            } else {
+                failure.detail()
+            };
             store.finish_conversation_turn_with_detail(
                 turn_id,
                 &TurnOutcome::Failed(failure.code().to_owned()),
-                &failure.detail(),
+                &detail,
             )?;
         }
         let turn = store
@@ -2377,6 +2550,7 @@ impl ConversationService {
         routed: bool,
         images: Vec<ImageInput>,
         files: Vec<FileInput>,
+        question_revision: &mut Option<i64>,
     ) -> Option<RuntimeFailure> {
         if let Some(failure) = self.pin_failure(choice) {
             return Some(failure);
@@ -2484,10 +2658,14 @@ impl ConversationService {
             filter: Arc::new(Mutex::new(ReplyFilter::default())),
         };
         match self.runtime.start_turn(request, sink) {
-            Ok(control) => self
-                .register(turn_id, control)
-                .err()
-                .map(|_| RuntimeFailure::Failed),
+            Ok(control) => {
+                if let Some(record_id) = question_revision.take() {
+                    self.ack_question_revision(record_id);
+                }
+                self.register(turn_id, control)
+                    .err()
+                    .map(|_| RuntimeFailure::Failed)
+            }
             Err(failure) => Some(failure),
         }
     }
@@ -2601,28 +2779,6 @@ impl ConversationService {
             *counts.entry(image.entry_id).or_insert(0) += 1;
         }
         Some(counts)
-    }
-
-    /// Record the level of a turn before its agent starts, so a proposal the agent makes at once
-    /// finds the turn's authority (DPES-1360). A store error fails the turn before anything runs.
-    /// Returns the failure code, or `None` when the level was recorded.
-    fn record_launched(&self, turn_id: &str, permission: TurnPermission) -> Option<RuntimeFailure> {
-        if self
-            .shared
-            .store
-            .record_conversation_turn_permission(turn_id, permission)
-            .is_ok()
-        {
-            return None;
-        }
-        let failure = RuntimeFailure::Failed;
-        if let Some(control) =
-            self.shared
-                .finish(turn_id, &TurnOutcome::Failed(failure.code().to_owned()), "")
-        {
-            control.cancel();
-        }
-        Some(failure)
     }
 
     /// Keep the control only while the turn is still running; a runtime that

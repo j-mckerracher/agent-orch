@@ -1,27 +1,14 @@
-//! User decisions (DPES-1108 phase 3): `decisions.list`, `decisions.answer`, `decisions.defer`
-//! and `decisions.reconcile`, and the write an approved `decision.ask` runs.
+//! User decision questions and the write an approved `decision.ask` runs.
 //!
-//! A question is held for the user and bound to a task; while it is open the task does not
-//! start. All four methods are user-only (routed in the ipc crate), so no agent or orchestrator
-//! turn can read or close a question through the socket. An answer is the user's exact words.
-//! A deferral names a day (today to today plus 60 days, the hold rule) and only hides the
-//! question until that day ends; it stays open and keeps its task held. A reconcile closes it
-//! with evidence that it no longer matters. The store refuses every other close.
-//!
-//! A worker's own question is raised by the executor when the worker reports `needs-decision`
-//! and its task waits (DPES-1108 phase 4). Closing a question of a waiting task queues the
-//! user's words for the worker, in the same store transaction, and the answer or reconcile here
-//! wakes the scheduler so the worker resumes with them.
+//! An open question holds its task. The question RPCs are user-only. The user can
+//! amend or retract an ordinary answer without changing the earlier records.
 
-use orchestrator_agents::modes::ModeRequest;
-use orchestrator_core::permission::PermissionLevel;
 use orchestrator_core::question::{
     escalate_question_routing, holding_tier, QuestionOption, QuestionRouting,
 };
 use orchestrator_store::{
-    ClosingKind, ConversationError, ConversationTarget, CoordinatorFact, CoordinatorTarget,
-    DecisionQuestion, DecisionRecord, NewCoordinatorFact, QuestionError, QuestionRaiser,
-    MAX_CONVERSATION_MESSAGE_BYTES,
+    ClosingKind, ConversationTarget, CoordinatorFact, CoordinatorTarget, DecisionQuestion,
+    DecisionRecord, NewCoordinatorFact, QuestionError, QuestionRaiser,
 };
 
 use super::holds::hold_end_ms;
@@ -35,6 +22,18 @@ struct AnswerParams {
     answer: String,
     idempotency_key: String,
 }
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct RetractParams {
+    question_id: String,
+    idempotency_key: String,
+}
+
+const RECENT_ANSWER_LIMIT: u32 = 50;
+const RETRACT_INTERRUPT_PENDING: &str = "An interrupt was requested. The answer is still in effect. Try retracting again when the task is waiting.";
+const RETRACT_CONVERSATION_UNAVAILABLE: &str =
+    "This conversation no longer accepts decisions. You can amend the answer in history.";
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -60,7 +59,22 @@ impl DaemonApi {
         let now = self.holds_now_ms();
         let wire: Vec<Value> = questions
             .iter()
-            .map(|question| self.question_wire(question, now))
+            .map(|question| self.question_wire(question, now, false))
+            .collect();
+        Ok(json!({"questions": wire}))
+    }
+
+    /// `decisions.recent`: recent user answers, newest first.
+    pub(super) fn decisions_recent(&self, params: Value) -> Result<Value, RpcError> {
+        require_empty_params(&params)?;
+        let questions = self
+            .store
+            .recent_answered_questions(RECENT_ANSWER_LIMIT)
+            .map_err(map_question_error)?;
+        let now = self.holds_now_ms();
+        let wire: Vec<_> = questions
+            .iter()
+            .map(|question| self.question_wire(question, now, true))
             .collect();
         Ok(json!({"questions": wire}))
     }
@@ -68,36 +82,146 @@ impl DaemonApi {
     /// `decisions.answer`: closes a question with the user's words, stored as sent.
     pub(super) fn decisions_answer(&self, params: Value) -> Result<Value, RpcError> {
         let request: AnswerParams = parse_params(params)?;
-        // Prepare the default conversation runtime outside the idempotency gate if answering a
-        // conversation-scoped question so the follow-up turn does not fail on a cold cache.
-        if self
-            .store
-            .decision_question(&request.question_id)
-            .ok()
-            .flatten()
-            .is_some_and(|q| q.task_id.is_none() && q.scope.is_some())
-        {
-            let _ = self.conversations.prepare(None);
-        }
         let key = request.idempotency_key.clone();
-        idempotency::run(
+        let mut deliver = false;
+        let result = idempotency::run(
             &self.store,
             &self.idempotency_gate,
             "decisions.answer",
             &key,
             &request,
             || {
-                let question = self
-                    .store
-                    .answer_question(&request.question_id, &request.answer)
-                    .map_err(map_question_error)?;
+                let question = {
+                    let _delivery = self.conversations.lock_question_revisions();
+                    self.store
+                        .answer_question(&request.question_id, &request.answer)
+                        .map_err(map_question_error)?
+                };
+                deliver = self
+                    .conversations
+                    .question_revision_target(&question)
+                    .is_ok_and(|target| target.is_some());
                 self.record_question_fact(&question, CoordinatorFact::QuestionAnswered);
-                self.deliver_conversation_answer(&question, &request.answer);
                 self.pull_request_answered(&question, &request.answer);
                 self.wake_resumes();
-                Ok(json!({"question": self.question_wire(&question, self.holds_now_ms())}))
+                Ok(json!({"question": self.question_wire(&question, self.holds_now_ms(), false)}))
             },
-        )
+        )?;
+        if deliver {
+            self.conversations.deliver_question_revisions();
+        }
+        Ok(result)
+    }
+
+    /// `decisions.amend`: appends the new answer without restarting work.
+    pub(super) fn decisions_amend(&self, params: Value) -> Result<Value, RpcError> {
+        let request: AnswerParams = parse_params(params)?;
+        let mut deliver = false;
+        let result = idempotency::run(
+            &self.store,
+            &self.idempotency_gate,
+            "decisions.amend",
+            &request.idempotency_key,
+            &request,
+            || {
+                let (question, history_only) = {
+                    let _delivery = self.conversations.lock_question_revisions();
+                    let (question, history_only) = self
+                        .store
+                        .amend_question(&request.question_id, &request.answer, |agent, level| {
+                            orchestrator_agents::resume_refusal(agent, level).is_none()
+                        })
+                        .map_err(map_question_error)?;
+                    deliver = self
+                        .conversations
+                        .question_revision_target(&question)
+                        .is_ok_and(|target| target.is_some());
+                    let history_only = history_only || (question.task_id.is_none() && !deliver);
+                    (question, history_only)
+                };
+                self.wake_resumes();
+                let mut result =
+                    json!({"question": self.question_wire(&question, self.holds_now_ms(), false)});
+                if history_only {
+                    result["delivery"] = json!("history_only");
+                }
+                Ok(result)
+            },
+        )?;
+        if deliver {
+            self.conversations.deliver_question_revisions();
+        }
+        Ok(result)
+    }
+
+    /// `decisions.retract`: reopens the question only once its task can be held.
+    pub(super) fn decisions_retract(&self, params: Value) -> Result<Value, RpcError> {
+        let request: RetractParams = parse_params(params)?;
+        let mut deliver = false;
+        let result = idempotency::run(
+            &self.store,
+            &self.idempotency_gate,
+            "decisions.retract",
+            &request.idempotency_key,
+            &request,
+            || {
+                let now = self.holds_now_ms();
+                let question = self.retract_user_question(&request.question_id, now)?;
+                deliver = question.task_id.is_none();
+                self.wake_resumes();
+                Ok(json!({"question": self.question_wire(&question, now, false)}))
+            },
+        )?;
+        if deliver {
+            self.conversations.deliver_question_revisions();
+        }
+        Ok(result)
+    }
+
+    fn retract_user_question(&self, id: &str, now: i64) -> Result<DecisionQuestion, RpcError> {
+        let _delivery = self.conversations.lock_question_revisions();
+        let question = self
+            .store
+            .decision_question(id)
+            .map_err(map_question_error)?
+            .ok_or(RpcError::NotFound)?;
+        if question.task_id.is_none()
+            && self.conversations.question_revision_target(&question)?.is_none()
+        {
+            return Err(RpcError::ConflictDetail(
+                RETRACT_CONVERSATION_UNAVAILABLE.to_owned(),
+            ));
+        }
+        match self.store.retract_question(id, now) {
+            Ok((question, _)) => return Ok(question),
+            Err(error) if QuestionError::of(&error) == Some(QuestionError::TaskRunning) => {}
+            Err(error) => return Err(map_question_error(error)),
+        }
+        let task_id = question.task_id.as_deref().ok_or(RpcError::Conflict)?;
+        let interrupted =
+            self.store.get(task_id).map_err(map_store_error)?.state == TaskState::Running;
+        if interrupted {
+            self.interrupt_task_inner(task_id)?;
+            if !self
+                .store
+                .get(task_id)
+                .is_ok_and(|task| task.state == TaskState::Waiting)
+            {
+                return Err(RpcError::ConflictDetail(
+                    RETRACT_INTERRUPT_PENDING.to_owned(),
+                ));
+            }
+        }
+        self.store
+            .retract_question(id, now)
+            .map(|(question, _)| question)
+            .map_err(|error| {
+                if interrupted {
+                    RpcError::ConflictDetail(RETRACT_INTERRUPT_PENDING.to_owned())
+                } else {
+                    map_question_error(error)
+                }
+            })
     }
 
     /// `decisions.defer`: hides an open question until the end of a day. It stays open.
@@ -117,7 +241,7 @@ impl DaemonApi {
                     .store
                     .defer_question(&request.question_id, &request.until, until_ms, now)
                     .map_err(map_question_error)?;
-                Ok(json!({"question": self.question_wire(&question, now)}))
+                Ok(json!({"question": self.question_wire(&question, now, false)}))
             },
         )
     }
@@ -133,13 +257,15 @@ impl DaemonApi {
             &key,
             &request,
             || {
-                let question = self
-                    .store
-                    .reconcile_question(&request.question_id, &request.evidence)
-                    .map_err(map_question_error)?;
+                let question = {
+                    let _delivery = self.conversations.lock_question_revisions();
+                    self.store
+                        .reconcile_question(&request.question_id, &request.evidence)
+                        .map_err(map_question_error)?
+                };
                 self.record_question_fact(&question, CoordinatorFact::QuestionAnswered);
                 self.wake_resumes();
-                Ok(json!({"question": self.question_wire(&question, self.holds_now_ms())}))
+                Ok(json!({"question": self.question_wire(&question, self.holds_now_ms(), false)}))
             },
         )
     }
@@ -214,56 +340,6 @@ impl DaemonApi {
                 .warn("decisions", "reroute_failed", &[]);
         }
         self.refuse_pending_proposals_for_always_decide();
-    }
-
-    /// For a conversation-scoped question (`task_id` is `None`), posts the user's decision back
-    /// into that conversation so the orchestrator immediately acts on it. Errors are logged and
-    /// never fail `decisions.answer`, because the answer is already durably committed.
-    fn deliver_conversation_answer(&self, question: &DecisionQuestion, answer: &str) {
-        if question.task_id.is_some() {
-            return;
-        }
-        let Some(scope) = question.scope.as_deref() else {
-            return;
-        };
-        let Some(target) = super::wake::target_of(scope) else {
-            return;
-        };
-        let mut text = format!("Decision for \"{}\": {}", question.question, answer);
-        if text.len() > MAX_CONVERSATION_MESSAGE_BYTES {
-            let mut end = MAX_CONVERSATION_MESSAGE_BYTES;
-            while !text.is_char_boundary(end) {
-                end -= 1;
-            }
-            text.truncate(end);
-        }
-        let key = format!("question-answer:{}", question.id);
-        let turn_id = idempotency::stable_id("conversation-turn", &key);
-        let mode = ModeRequest::Legacy(PermissionLevel::Restricted);
-        match self.conversations.start(
-            &target,
-            &turn_id,
-            &text,
-            None,
-            mode.clone(),
-            true,
-            Vec::new(),
-            Vec::new(),
-        ) {
-            Ok(_) => {}
-            Err(ConversationError::TurnRunning { .. }) => {
-                let queued_id = idempotency::stable_id("conversation-queued", &key);
-                if let Err(error) = self
-                    .conversations
-                    .enqueue(&target, &queued_id, &key, &text, None, &mode, true)
-                {
-                    internal("decisions", &error);
-                }
-            }
-            Err(error) => {
-                internal("decisions", &error);
-            }
-        }
     }
 
     /// Writes the parent-channel fact for a question on a coordinator's task (DPES-1108 phase
@@ -545,26 +621,43 @@ impl DaemonApi {
         }
     }
 
-    fn question_wire(&self, question: &DecisionQuestion, now_ms: i64) -> Value {
+    fn question_wire(
+        &self,
+        question: &DecisionQuestion,
+        now_ms: i64,
+        include_eligibility: bool,
+    ) -> Value {
         // A task that cannot be read still lists its question: the user may need to reconcile it.
-        let (task_title, project) = match question.task_id.as_deref() {
+        let (task_title, project, state) = match question.task_id.as_deref() {
             Some(task_id) => self.store.get(task_id).map_or_else(
-                |_| (String::new(), String::new()),
+                |_| (String::new(), String::new(), None),
                 |task| {
                     (
                         report_title(&task.contract.objective),
                         super::actions::project_code(&task.contract.project_id),
+                        Some(task.state),
                     )
                 },
             ),
-            None => (String::new(), String::new()),
+            None => (String::new(), String::new(), None),
         };
-        let state = match question.closing.as_ref().map(|closing| closing.kind) {
+        let wire_state = match question.closing.as_ref().map(|closing| closing.kind) {
             None => "open",
             Some(ClosingKind::Answer) => "answered",
             Some(ClosingKind::Reconcile) => "reconciled",
         };
-        json!({
+        let closing = question.closing.as_ref().map(|closing| {
+            let mut wire = json!({
+                "kind": closing.kind.as_str(),
+                "text": closing.text,
+                "recorded_at": closing.recorded_at,
+            });
+            if closing.amended {
+                wire["amended"] = json!(true);
+            }
+            wire
+        });
+        let mut wire = json!({
             "id": question.id,
             "task_id": question.task_id,
             "task_title": task_title,
@@ -577,19 +670,39 @@ impl DaemonApi {
             "key": question.key,
             "raised_by": question.raised_by.as_str(),
             "routing": question.routing.as_str(),
-            "state": state,
+            "state": wire_state,
             "deferred_until": question
                 .deferred_until
                 .as_ref()
                 .filter(|_| question.is_deferred_at(now_ms))
                 .map(|(date, _)| date),
             "created_at": question.created_at,
-            "closing": question.closing.as_ref().map(|closing| json!({
-                "kind": closing.kind.as_str(),
-                "text": closing.text,
-                "recorded_at": closing.recorded_at,
-            })),
-        })
+            "closing": closing,
+        });
+        if include_eligibility {
+            let amendable = question.answer_is_revisable();
+            let retractable = amendable
+                && match (question.task_id.as_deref(), state) {
+                    (None, _) => self
+                        .conversations
+                        .question_revision_target(question)
+                        .is_ok_and(|target| target.is_some()),
+                    (Some(id), state) => match self.store.question_retraction_eligibility(question) {
+                        Ok(()) => true,
+                        Err(error) => {
+                            QuestionError::of(&error) == Some(QuestionError::TaskRunning)
+                                && state == Some(TaskState::Running)
+                                && self
+                                    .executor
+                                    .as_ref()
+                                    .is_some_and(|executor| executor.accepts_turn_command(id))
+                        }
+                    },
+                };
+            wire["amendable"] = json!(amendable);
+            wire["retractable"] = json!(retractable);
+        }
+        wire
     }
 }
 
@@ -598,8 +711,16 @@ impl DaemonApi {
 pub(super) fn map_question_error(error: StoreError) -> RpcError {
     match QuestionError::of(&error) {
         Some(QuestionError::NoTask) => RpcError::NotFound,
+        Some(QuestionError::AnswerDeliveryUnsupported) => {
+            RpcError::ConflictDetail(error.to_string())
+        }
         Some(
-            QuestionError::Closed | QuestionError::IdInUse | QuestionError::WorkerQuestionOpen,
+            QuestionError::Closed
+            | QuestionError::IdInUse
+            | QuestionError::WorkerQuestionOpen
+            | QuestionError::NotRevisable
+            | QuestionError::TaskRunning
+            | QuestionError::TaskNotRetractable,
         ) => RpcError::Conflict,
         Some(_) => RpcError::InvalidParams,
         None => map_store_error(error),

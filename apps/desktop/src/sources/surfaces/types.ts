@@ -1472,19 +1472,31 @@ export interface QuestionItem {
   askedAt: string;
 }
 
+export interface AnsweredQuestion extends QuestionItem {
+  state: "answered";
+  answer: string;
+  amended: boolean;
+  amendable: boolean;
+  retractable: boolean;
+}
+
 export interface QuestionReceipt {
   /** True for fixture data: nothing was sent and nothing was saved. */
   simulated: boolean;
   provenance: Provenance;
   question: QuestionItem;
+  historyOnly?: boolean;
 }
 
 export interface QuestionsSource {
   readonly provenance: Provenance;
   /** Every open question, oldest first. Derived: `decisions.list`. Fixture: one question. */
   list(): Promise<SurfaceResult<QuestionItem[]>>;
+  recent(): Promise<SurfaceResult<AnsweredQuestion[]>>;
   /** Derived: `decisions.answer`, user-only; the answer is sent exactly as given. It rejects on failure. */
   answer(questionId: string, answer: string): Promise<QuestionReceipt>;
+  amend(questionId: string, answer: string): Promise<QuestionReceipt>;
+  retract(questionId: string): Promise<QuestionReceipt>;
   /** Derived: `decisions.defer`, user-only (`until` is `YYYY-MM-DD`). It rejects on failure. */
   defer(questionId: string, until: string): Promise<QuestionReceipt>;
 }

@@ -796,9 +796,8 @@ lookup, so a non-approver cannot replay a key to read a cached approval. A sessi
 that did not negotiate the capability still gets `-32004` first. Later phases add
 `settings.set` (phase 2), `monitoring.set` (phase 3), `projects.set_defaults`,
 `holds.set`, `holds.release`, `reports.get` and `reports.relay` (phase 4), and
-`grants.create` and `grants.revoke` (phase 5), and `decisions.list`,
-`decisions.answer`, `decisions.defer` and `decisions.reconcile` (DPES-1108 phase 3),
-each in the same change that routes the method.
+`grants.create` and `grants.revoke` (phase 5). All `decisions.*` question methods
+are also user-only, including the `decisions.list` and `decisions.recent` reads.
 
 The credential does not decide what a level may propose. A proposal runs on its own only at Restricted and Auto (`level_may_act_unattended`); at Full it waits for the user.
 
@@ -1141,21 +1140,36 @@ A user decision is a question held for the user and bound to one task. It is a
 - **Deferring.** `decisions.defer` takes `until` as `YYYY-MM-DD`, today to 60 days
   ahead, as a hold does. The question stays open and its task stays held. The list
   marks it with `deferred_until` until the end of that day in UTC.
-- **Records.** Every answer, reconcile and deferral is a row in `decision_answers`.
-  Rows are never changed or deleted. Only the user records one (`recorded_by` is
-  `user`).
+- **Records.** Answers, amendments, retractions, reconciles and deferrals each add a row
+  in `decision_answers`. Earlier rows stay intact. Only the user can amend or retract,
+  and only if the current closing is their answer. Pull request control questions cannot
+  be amended or retracted.
 - **Scout reports.** A scout's report is not marked relayed while the scout's worker
   has an open question. `reports.relay` answers `conflict`, and the automatic relay
   leaves the report unrelayed.
-- **Methods.** All four are user-only, under the `holds` capability.
-  `decisions.list` takes `{}` and returns `{"questions": [...]}`, the open questions
-  oldest first. Each of the other three takes `question_id`, its own field (`answer`,
-  `until` or `evidence`) and `idempotency_key`, and returns `{"question": ...}`. A
-  question carries `id`, `task_id`, `task_title`, `project`, `question`, `options`,
-  `key`, `raised_by` (`orchestrator` or `worker`), `state` (`open`, `answered` or
-  `reconciled`), `deferred_until`, `created_at` and `closing` (`kind`, `text`,
-  `recorded_at`, or null). An unknown question is `not_found`. A closed one is
-  `conflict`. Text or a date the rules refuse is `invalid_params`.
+- **Methods.** The `decisions.*` methods require the `holds` capability and an approver
+  session. `decisions.list` and `decisions.recent` take `{}` and return
+  `{"questions": [...]}`. The first returns open questions oldest first. The second
+  returns up to 50 current user answers, newest first, with `amendable` and `retractable`
+  on each row. The writes take `question_id` and `idempotency_key` and return
+  `{"question": ...}`. `answer` and `amend` also take `answer`, `defer` takes `until`,
+  and `reconcile` takes `evidence`. `retract` has no extra field.
+  The question state stays `open`, `answered` or `reconciled`. The `closing` field is
+  null for open questions. Other closings carry `kind`, `text` and `recorded_at`;
+  an amended answer has `kind: "answer"` and `amended: true`.
+- **Revisions.** An amend replaces the effective answer without undoing any work.
+  If the earlier answer reached a local worker, a correction waits for its next turn.
+  An amendment stored without delivery returns `delivery: "history_only"`. It does not
+  reopen finished work or send instructions to a cloud run. A retract reopens the question
+  and holds new starts and resumes until the question is answered again. If a worker is
+  running, the daemon can request an interrupt but does not reopen the question until the
+  task is waiting. A conflict that says an interrupt was requested leaves the answer in
+  effect. Retry with a new key once the task is waiting. If other replies are queued, the
+  task may resume before a retry and the daemon still will not reopen the question while
+  it runs. For conversation questions, revisions reach the conversation as new messages.
+  No revision rolls back actions already taken. Unsupported revisions, such as retracting
+  the answer to a finished task, return `conflict`. An unknown question is `not_found`.
+  Refused text or dates are `invalid_params`.
 - **Snapshot.** The chat snapshot lists open questions as data: the count, then one
   line per question with its id, its task and the question cut to 80 bytes. The
   answers are never shown.

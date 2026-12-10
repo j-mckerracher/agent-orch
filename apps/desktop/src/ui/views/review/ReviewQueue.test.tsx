@@ -366,6 +366,88 @@ describe("Review queue against a daemon", () => {
     expect(send).toHaveAccessibleDescription(APPROVER_REQUIRED_NOTICE);
   });
 
+  const answeredQ1: QuestionWire = {
+    ...Q1,
+    state: "answered",
+    closing: { kind: "answer", text: "SQLite", recorded_at: "2026-11-19T09:00:00Z" },
+    amendable: true,
+    retractable: true,
+  };
+
+  it("amends a stored answer with Enter and keeps a Shift+Enter newline", async () => {
+    let saved = answeredQ1;
+    const { fake } = await connected((daemon) => {
+      daemon.stub("decisions.list", { questions: [] });
+      daemon.stub("decisions.recent", () => ({ questions: [saved] }));
+      daemon.stub("decisions.amend", (params: Record<string, unknown>) => {
+        saved = { ...saved, closing: { kind: "answer", text: String(params.answer), recorded_at: "2026-11-20T09:00:00Z", amended: true } };
+        return { question: saved, delivery: "history_only" };
+      });
+    });
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("tab", { name: "Resolved" }));
+    expect(await screen.findByText("Your answer: SQLite")).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "Amend answer" }));
+    const input = screen.getByRole("textbox", { name: "Amended answer" });
+    expect(input).toHaveValue("SQLite");
+    await user.type(input, "{Shift>}{Enter}{/Shift}for now{Enter}", { initialSelectionStart: 6, initialSelectionEnd: 6 });
+    expect(input).toHaveAttribute("readonly");
+    expect(screen.getByRole("button", { name: "Send amendment" })).not.toBeDisabled();
+    expect(await screen.findByText("Answer amended in Review. It was not sent to the task.")).toBeVisible();
+    expect(await screen.findByText("Your answer (amended): SQLite for now")).toBeVisible();
+    await waitFor(() => expect(screen.getByRole("button", { name: "Amend answer" })).toHaveFocus());
+    expect(fake.callsTo("decisions.amend")).toHaveLength(1);
+    expect(fake.callsTo("decisions.amend")[0]?.params).toMatchObject({ question_id: "q1", answer: "SQLite\nfor now" });
+  });
+
+  it("reopens a question in Needs you only after confirming retraction", async () => {
+    let retracted = false;
+    const { fake } = await connected((daemon) => {
+      daemon.stub("decisions.list", () => ({ questions: retracted ? [Q1] : [] }));
+      daemon.stub("decisions.recent", () => ({ questions: retracted ? [] : [answeredQ1] }));
+      daemon.stub("decisions.retract", () => {
+        retracted = true;
+        return { question: Q1 };
+      });
+      daemon.failNext("decisions.retract", {
+        code: -32011,
+        message: "An interrupt was requested. The answer is still in effect. Try retracting again when the task is waiting.",
+      });
+    });
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("tab", { name: "Resolved" }));
+    await user.click(await screen.findByRole("button", { name: "Retract answer" }));
+    expect(screen.getByRole("dialog", { name: "Retract answer?" })).toHaveTextContent("This does not undo anything already done with your answer.");
+    await user.keyboard("{Escape}");
+    expect(fake.callsTo("decisions.retract")).toHaveLength(0);
+    expect(screen.getByRole("button", { name: "Retract answer" })).toHaveFocus();
+    await user.click(screen.getByRole("button", { name: "Retract answer" }));
+    await user.click(screen.getByRole("button", { name: "Confirm retraction" }));
+    expect(await within(status()).findByRole("alert")).toHaveTextContent("The answer is still in effect.");
+    expect(screen.getByText("Your answer: SQLite")).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "Retract answer" }));
+    await user.click(screen.getByRole("button", { name: "Confirm retraction" }));
+    expect(await screen.findByText("Answer retracted. The question is open again.")).toBeVisible();
+    await waitFor(() => expect(screen.getByRole("tab", { name: "Resolved" })).toHaveFocus());
+    const requests = fake.callsTo("decisions.retract");
+    expect(requests).toHaveLength(2);
+    expect(requests[1]?.params).toMatchObject({ question_id: "q1" });
+    expect(requests[1]?.params).not.toEqual(requests[0]?.params);
+    await user.click(screen.getByRole("tab", { name: /^Needs you/ }));
+    expect(await screen.findByRole("button", { name: "Send answer" })).toBeVisible();
+  });
+
+  it("explains why an answer cannot be retracted", async () => {
+    await connected((daemon) => {
+      daemon.stub("decisions.list", { questions: [] });
+      daemon.stub("decisions.recent", { questions: [{ ...answeredQ1, retractable: false }] });
+    });
+    await userEvent.click(screen.getByRole("tab", { name: "Resolved" }));
+    const retract = await screen.findByRole("button", { name: "Retract answer" });
+    expect(retract).toBeDisabled();
+    expect(retract).toHaveAccessibleDescription("This answer cannot be retracted.");
+  });
+
   const holdWire = { id: "hold-1", subject_kind: "approval", subject_id: "task-1", until_date: "2026-11-21", state: "active" };
   const holds = (fake: FakeDaemon) => fake.stub("holds.list", { holds: [holdWire] });
 

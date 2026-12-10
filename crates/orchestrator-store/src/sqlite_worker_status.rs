@@ -16,6 +16,7 @@ use std::collections::BTreeSet;
 use std::fmt;
 use std::io;
 
+use orchestrator_core::permission::PermissionLevel;
 use orchestrator_core::task::{
     AttemptState, Session, SessionState, TaskEvent, TaskState, TransitionError, WaitReason,
     attempt_transition, session_transition,
@@ -30,6 +31,8 @@ use crate::sqlite_ops::{
 };
 use crate::sqlite_questions::QuestionRaiser;
 use crate::{SqliteStore, StoreError};
+
+pub(crate) type WorkerResumeCheck = fn(&str, PermissionLevel) -> bool;
 
 /// Most `task.message` replies one author holds undelivered on a waiting task. Answers are not
 /// counted: a question closes whatever the queue holds. Each author has its own count, so the
@@ -91,16 +94,6 @@ pub enum ReplyKind {
     PullRequestEvents,
 }
 
-impl ReplyKind {
-    const fn as_str(self) -> &'static str {
-        match self {
-            Self::Answer | Self::OrchestratorAnswer => "answer",
-            Self::Reconcile => "reconcile",
-            Self::Message | Self::UserMessage | Self::PullRequestEvents => "message",
-        }
-    }
-}
-
 /// Who queued a `task.message`: the orchestrator's approved action, the user, or the pull request
 /// watch that reports what reviewers and CI said about the worker's pull request (DPES-1108).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -120,15 +113,136 @@ impl MessageAuthor {
     }
 }
 
+macro_rules! pending_reply_rows {
+    () => {
+        "FROM task_messages m LEFT JOIN decision_holds q ON q.id = m.question_id \
+         LEFT JOIN decision_answers a ON a.id = (SELECT id FROM decision_answers \
+             WHERE hold_id = m.question_id AND kind <> 'defer' ORDER BY id DESC LIMIT 1) \
+         WHERE m.task_id = ? AND m.delivered_session_id IS NULL \
+         AND (m.question_id IS NULL OR (q.state = 'released' AND a.kind <> 'retract'))"
+    };
+}
+
+pub(crate) async fn has_pending_decision_answer(
+    transaction: &mut Transaction<'_, Sqlite>,
+    task_id: &str,
+) -> Result<bool, StoreError> {
+    Ok(sqlx::query_scalar(concat!(
+        "SELECT EXISTS (SELECT 1 ",
+        pending_reply_rows!(),
+        " AND a.kind IN ('answer', 'amend'))",
+    ))
+    .bind(task_id)
+    .fetch_one(&mut **transaction)
+    .await?)
+}
+
 /// A reply not yet delivered, with the text the worker will read.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PendingReply {
     pub id: i64,
+    pub record_id: Option<i64>,
+    pub answer_changed: bool,
     pub kind: ReplyKind,
     /// The question an answer or a reconcile closed.
     pub question: Option<String>,
     /// The user's words, the reconcile evidence or the message, exactly as stored.
     pub text: String,
+}
+
+impl PendingReply {
+    pub const fn delivery_token(&self) -> (i64, Option<i64>) {
+        (self.id, self.record_id)
+    }
+}
+
+async fn check_delivery_replies(
+    transaction: &mut Transaction<'_, Sqlite>,
+    task_id: &str,
+    replies: &[(i64, Option<i64>)],
+    resuming: bool,
+) -> Result<(), StoreError> {
+    crate::sqlite_questions::refuse_open_task_question(transaction, task_id).await?;
+    // The caller rendered before this transaction. A new message or a changed decision
+    // invalidates that brief even if every task_messages id stayed the same.
+    let pending: Vec<(i64, Option<i64>)> = sqlx::query_as(concat!(
+        "SELECT m.id, a.id ",
+        pending_reply_rows!(),
+        " AND (NOT ? OR NOT (m.author = 'pull_request' AND EXISTS (SELECT 1 \
+             FROM pull_request_watch w WHERE w.task_id = m.task_id AND w.watch_state <> 'active'))) \
+          ORDER BY m.id",
+    ))
+    .bind(task_id)
+    .bind(resuming)
+    .fetch_all(&mut **transaction)
+    .await?;
+    if pending.as_slice() != replies {
+        return Err(WaitError::ReplyChanged.into());
+    }
+    Ok(())
+}
+
+async fn add_delivery_session(
+    transaction: &mut Transaction<'_, Sqlite>,
+    task_id: &str,
+    session: &Session,
+    agent_session_id: Option<&str>,
+) -> Result<(), StoreError> {
+    if session.state != SessionState::Spawning {
+        return Err(StoreError::SessionNotSpawning {
+            session_id: session.id.clone(),
+            state: session.state,
+        });
+    }
+    sqlx::query(
+        "INSERT INTO sessions (id, task_id, attempt_id, adapter, state, agent_session_id) \
+         VALUES (?, ?, ?, ?, ?, ?)",
+    )
+    .bind(&session.id)
+    .bind(task_id)
+    .bind(&session.attempt_id)
+    .bind(&session.adapter)
+    .bind(encode(&session.state)?)
+    .bind(agent_session_id)
+    .execute(&mut **transaction)
+    .await?;
+    let payload = serde_json::json!({
+        "session_id": &session.id,
+        "attempt_id": &session.attempt_id,
+        "state": session.state,
+    });
+    append_durable_event(
+        transaction,
+        task_id,
+        Some(&session.id),
+        "session.created",
+        &payload,
+    )
+    .await
+}
+
+async fn mark_delivery_replies(
+    transaction: &mut Transaction<'_, Sqlite>,
+    task_id: &str,
+    session_id: &str,
+    replies: &[(i64, Option<i64>)],
+) -> Result<(), StoreError> {
+    for (id, _) in replies {
+        let marked = sqlx::query(
+            "UPDATE task_messages SET delivered_session_id = ? \
+             WHERE id = ? AND task_id = ? AND delivered_session_id IS NULL",
+        )
+        .bind(session_id)
+        .bind(id)
+        .bind(task_id)
+        .execute(&mut **transaction)
+        .await?
+        .rows_affected();
+        if marked != 1 {
+            return Err(WaitError::UnknownReply.into());
+        }
+    }
+    Ok(())
 }
 
 /// One picture a user's message to a task carries: its declared type and its decoded bytes. Stored once,
@@ -156,11 +270,11 @@ pub enum WaitError {
     NotWaiting,
     /// The task already holds [`MAX_QUEUED_MESSAGES`] undelivered messages.
     QueueFull,
-    /// The task has an open question, which holds the task until it closes. A user's message
-    /// is refused rather than left to wait behind it.
+    /// A decision holds the task until it is answered and the selected worker can receive it.
+    /// A user's message is refused rather than left waiting behind an open question.
     QuestionOpen,
-    /// The task's undelivered replies are not the ones its resume was planned with: one was
-    /// queued after they were read. Nothing is written, and the next pass plans the resume again.
+    /// The task's undelivered replies or their revisions changed after the prompt was planned.
+    /// Nothing is written, and the next pass plans the prompt again.
     ReplyChanged,
     /// A reply named for delivery is not an undelivered reply of the task.
     UnknownReply,
@@ -184,7 +298,7 @@ impl fmt::Display for WaitError {
         formatter.write_str(match self {
             Self::NotWaiting => "the task is not waiting for a reply",
             Self::QueueFull => "the task already holds the most messages it can wait with",
-            Self::QuestionOpen => "the task is waiting on a question",
+            Self::QuestionOpen => "the task is waiting on a decision",
             Self::ReplyChanged => "the task's replies changed before its resume started",
             Self::UnknownReply => "a reply is not an undelivered reply of the task",
             Self::BadLine => "a status line or a worker question is not accepted",
@@ -274,65 +388,61 @@ impl SqliteStore {
     ) -> Result<Option<(String, String)>, StoreError> {
         let task_id = task_id.to_owned();
         self.call(move |pool| async move {
+            let mut connection = pool.acquire().await?;
             let newest: Option<String> = sqlx::query_scalar(
                 "SELECT id FROM attempts WHERE task_id = ? ORDER BY attempt_number DESC LIMIT 1",
             )
             .bind(&task_id)
-            .fetch_optional(&pool)
+            .fetch_optional(&mut *connection)
             .await?;
             match newest {
-                Some(attempt) => last_agent_session(&pool, &task_id, &attempt).await,
+                Some(attempt) => last_agent_session(&mut connection, &task_id, &attempt).await,
                 None => Ok(None),
             }
         })
     }
 
-    /// How many of a task's attempts are follow-ups to a finished attempt. They are not
-    /// retries or repairs, so the bounds on those leave them out.
-    pub fn follow_up_attempts(&self, task_id: &str) -> Result<u32, StoreError> {
+    /// Counts attempts that spend the retry or repair budget. Follow-ups and attempts cancelled
+    /// before a worker session was created do not spend it.
+    pub fn retry_budget_attempts(&self, task_id: &str) -> Result<u32, StoreError> {
         let task_id = task_id.to_owned();
         self.call(move |pool| async move {
             let count: i64 = sqlx::query_scalar(
-                "SELECT COUNT(*) FROM attempts WHERE task_id = ? AND continues_attempt_id IS NOT NULL",
+                "SELECT COUNT(*) FROM attempts a WHERE a.task_id = ? AND a.continues_attempt_id IS NULL \
+                 AND (a.state <> ? OR EXISTS (SELECT 1 FROM sessions \
+                     WHERE task_id = a.task_id AND attempt_id = a.id))",
             )
             .bind(&task_id)
+            .bind(encode(&AttemptState::Cancelled)?)
             .fetch_one(&pool)
             .await?;
             Ok(u32::try_from(count).unwrap_or(u32::MAX))
         })
     }
 
-    /// Marks the named replies of a task that has not started as delivered by its launch
-    /// session, once the brief that carries them is recorded.
-    pub fn mark_launch_replies_delivered(
+    /// Claims the launch and the exact replies used in its brief in one transaction.
+    pub fn begin_launch(
         &self,
         task_id: &str,
-        session_id: &str,
-        reply_ids: &[i64],
+        session: &Session,
+        replies: &[(i64, Option<i64>)],
     ) -> Result<(), StoreError> {
         validate_task_id(task_id)?;
-        let (task_id, session_id, reply_ids) = (
-            task_id.to_owned(),
-            session_id.to_owned(),
-            reply_ids.to_vec(),
-        );
+        let (task_id, session, replies) = (task_id.to_owned(), session.clone(), replies.to_vec());
         self.call(move |pool| async move {
             let mut transaction = pool.begin_with("BEGIN IMMEDIATE").await?;
-            for id in &reply_ids {
-                let marked = sqlx::query(
-                    "UPDATE task_messages SET delivered_session_id = ? \
-                     WHERE id = ? AND task_id = ? AND delivered_session_id IS NULL",
-                )
-                .bind(&session_id)
-                .bind(id)
-                .bind(&task_id)
-                .execute(&mut *transaction)
-                .await?
-                .rows_affected();
-                if marked != 1 {
-                    return Err(WaitError::UnknownReply.into());
-                }
-            }
+            crate::sqlite_cloud::refuse_placed_task(&mut transaction, &task_id).await?;
+            check_delivery_replies(&mut transaction, &task_id, &replies, false).await?;
+            apply_task_event_in(&mut transaction, &task_id, TaskEvent::ExecutionStarted).await?;
+            set_attempt_state(
+                &mut transaction,
+                &task_id,
+                &session.attempt_id,
+                AttemptState::Running,
+            )
+            .await?;
+            add_delivery_session(&mut transaction, &task_id, &session, None).await?;
+            mark_delivery_replies(&mut transaction, &task_id, &session.id, &replies).await?;
             transaction.commit().await?;
             Ok(())
         })
@@ -454,11 +564,14 @@ impl SqliteStore {
             .bind(&attempt_id)
             .fetch_one(&pool)
             .await?;
-            let (agent_session_id, agent) =
-                match last_agent_session(&pool, &task_id, &attempt_id).await? {
-                    Some((session, agent)) => (Some(session), Some(agent)),
-                    None => (None, None),
-                };
+            let session = {
+                let mut connection = pool.acquire().await?;
+                last_agent_session(&mut connection, &task_id, &attempt_id).await?
+            };
+            let (agent_session_id, agent) = match session {
+                Some((session, agent)) => (Some(session), Some(agent)),
+                None => (None, None),
+            };
             let (status_number, follow_up) = status_root(&pool, &task_id, &attempt_id).await?;
             let fresh_workspace = sqlx::query_scalar::<_, i64>(
                 "SELECT fresh_workspace FROM attempts WHERE task_id = ? AND id = ?",
@@ -997,13 +1110,17 @@ impl SqliteStore {
     pub fn pending_replies(&self, task_id: &str) -> Result<Vec<PendingReply>, StoreError> {
         let task_id = task_id.to_owned();
         self.call(move |pool| async move {
-            let rows = sqlx::query(
-                "SELECT m.id, m.kind, m.author, m.text AS message, q.question, \
-                        (SELECT a.text FROM decision_answers a WHERE a.hold_id = m.question_id \
-                          AND a.kind = m.kind ORDER BY a.id LIMIT 1) AS closing \
-                 FROM task_messages m LEFT JOIN decision_holds q ON q.id = m.question_id \
-                 WHERE m.task_id = ? AND m.delivered_session_id IS NULL ORDER BY m.id",
-            )
+            let rows = sqlx::query(concat!(
+                "SELECT m.id, a.id AS record_id, \
+                    CASE a.kind WHEN 'amend' THEN 'answer' ELSE COALESCE(a.kind, m.kind) END AS kind, \
+                    COALESCE(a.recorded_by, m.author) AS author, COALESCE(a.text, m.text) AS text, \
+                    q.question, EXISTS (SELECT 1 FROM decision_answers old \
+                         WHERE old.hold_id = a.hold_id AND old.kind = 'retract' AND old.id < a.id) \
+                       OR EXISTS (SELECT 1 FROM task_messages old WHERE old.question_id = m.question_id \
+                         AND old.delivered_session_id IS NOT NULL) AS answer_changed ",
+                pending_reply_rows!(),
+                " ORDER BY m.id",
+            ))
             .bind(&task_id)
             .fetch_all(&pool)
             .await?;
@@ -1025,17 +1142,11 @@ impl SqliteStore {
                         },
                         other => return Err(corrupt(format!("unknown reply kind {other:?}"))),
                     };
-                    let text = match kind {
-                        ReplyKind::Message
-                        | ReplyKind::UserMessage
-                        | ReplyKind::PullRequestEvents => {
-                            row.try_get::<Option<String>, _>("message")?
-                        }
-                        _ => row.try_get::<Option<String>, _>("closing")?,
-                    }
-                    .ok_or_else(|| corrupt("a reply has no text".to_owned()))?;
+                    let text = row.try_get("text")?;
                     Ok(PendingReply {
                         id: row.try_get("id")?,
+                        record_id: row.try_get("record_id")?,
+                        answer_changed: row.try_get("answer_changed")?,
                         kind,
                         question: row.try_get("question")?,
                         text,
@@ -1053,7 +1164,7 @@ impl SqliteStore {
         task_id: &str,
         session: &Session,
         agent_session_id: &str,
-        reply_ids: &[i64],
+        replies: &[(i64, Option<i64>)],
     ) -> Result<(), StoreError> {
         validate_task_id(task_id)?;
         let (task_id, session, agent_session_id) = (
@@ -1061,7 +1172,7 @@ impl SqliteStore {
             session.clone(),
             agent_session_id.to_owned(),
         );
-        let reply_ids = reply_ids.to_vec();
+        let replies = replies.to_vec();
         self.call(move |pool| async move {
             let mut transaction = pool.begin_with("BEGIN IMMEDIATE").await?;
             if waiting_attempt(&mut transaction, &task_id)
@@ -1070,12 +1181,6 @@ impl SqliteStore {
                 != Some(session.attempt_id.as_str())
             {
                 return Err(WaitError::NotWaiting.into());
-            }
-            if session.state != SessionState::Spawning {
-                return Err(StoreError::SessionNotSpawning {
-                    session_id: session.id,
-                    state: session.state,
-                });
             }
             let pr_capped: bool = sqlx::query_scalar(
                 "SELECT EXISTS (SELECT 1 FROM pull_request_watch \
@@ -1102,46 +1207,9 @@ impl SqliteStore {
             if only_held {
                 return Err(WaitError::NotWaiting.into());
             }
-            // The caller read the replies before this transaction. One queued since would be
-            // left undelivered by this resume, so the resume is refused until it is planned again.
-            let undelivered: BTreeSet<i64> = sqlx::query_scalar::<_, i64>(
-                "SELECT m.id FROM task_messages m WHERE m.task_id = ? AND m.delivered_session_id IS NULL \
-                 AND NOT (m.author = 'pull_request' AND EXISTS (SELECT 1 FROM pull_request_watch w \
-                     WHERE w.task_id = m.task_id AND w.watch_state <> 'active'))",
-            )
-            .bind(&task_id)
-            .fetch_all(&mut *transaction)
-            .await?
-            .into_iter()
-            .collect();
-            if undelivered != reply_ids.iter().copied().collect::<BTreeSet<i64>>() {
-                return Err(WaitError::ReplyChanged.into());
-            }
-            sqlx::query(
-                "INSERT INTO sessions (id, task_id, attempt_id, adapter, state, agent_session_id) \
-                 VALUES (?, ?, ?, ?, ?, ?)",
-            )
-            .bind(&session.id)
-            .bind(&task_id)
-            .bind(&session.attempt_id)
-            .bind(&session.adapter)
-            .bind(encode(&session.state)?)
-            .bind(&agent_session_id)
-            .execute(&mut *transaction)
-            .await?;
-            let payload = serde_json::json!({
-                "session_id": &session.id,
-                "attempt_id": &session.attempt_id,
-                "state": session.state,
-            });
-            append_durable_event(
-                &mut transaction,
-                &task_id,
-                Some(&session.id),
-                "session.created",
-                &payload,
-            )
-            .await?;
+            check_delivery_replies(&mut transaction, &task_id, &replies, true).await?;
+            add_delivery_session(&mut transaction, &task_id, &session, Some(&agent_session_id))
+                .await?;
             set_attempt_state(
                 &mut transaction,
                 &task_id,
@@ -1149,21 +1217,7 @@ impl SqliteStore {
                 AttemptState::Running,
             )
             .await?;
-            for id in &reply_ids {
-                let marked = sqlx::query(
-                    "UPDATE task_messages SET delivered_session_id = ? \
-                     WHERE id = ? AND task_id = ? AND delivered_session_id IS NULL",
-                )
-                .bind(&session.id)
-                .bind(id)
-                .bind(&task_id)
-                .execute(&mut *transaction)
-                .await?
-                .rows_affected();
-                if marked != 1 {
-                    return Err(WaitError::UnknownReply.into());
-                }
-            }
+            mark_delivery_replies(&mut transaction, &task_id, &session.id, &replies).await?;
             apply_task_event_in(&mut transaction, &task_id, TaskEvent::ResumeStarted).await?;
             transaction.commit().await?;
             Ok(())
@@ -1365,7 +1419,7 @@ async fn status_root(
 /// The agent session an attempt last ran, with the agent it ran as. A follow-up attempt has run
 /// nothing yet, so it takes the session of the attempt it continues, and so on back along the chain.
 async fn last_agent_session(
-    pool: &sqlx::SqlitePool,
+    connection: &mut sqlx::SqliteConnection,
     task_id: &str,
     attempt_id: &str,
 ) -> Result<Option<(String, String)>, StoreError> {
@@ -1377,7 +1431,7 @@ async fn last_agent_session(
         )
         .bind(task_id)
         .bind(&attempt)
-        .fetch_optional(pool)
+        .fetch_optional(&mut *connection)
         .await?;
         if session.is_some() {
             return Ok(session);
@@ -1387,7 +1441,7 @@ async fn last_agent_session(
         )
         .bind(task_id)
         .bind(&attempt)
-        .fetch_optional(pool)
+        .fetch_optional(&mut *connection)
         .await?;
         match previous.flatten() {
             Some(previous) => attempt = previous,
@@ -1577,37 +1631,100 @@ pub(crate) async fn waiting_attempt(
     }
 }
 
-/// Queues the user's reply for a waiting task when a question of that task closes. Called in
-/// the closing transaction, so the reply exists exactly when the close does. A task that does
-/// not wait gets no reply: its worker is not waiting for one.
-pub(crate) async fn queue_reply_if_waiting(
+/// Queues a closing reply for a waiting worker or for the task's first launch. An amendment
+/// supplies `can_resume` to queue a correction only if the actual session can take it.
+pub(crate) async fn queue_question_reply(
     transaction: &mut Transaction<'_, Sqlite>,
     task_id: &str,
     question_id: &str,
     kind: crate::sqlite_questions::ClosingKind,
     author: &str,
-) -> Result<(), StoreError> {
-    let Some(attempt_id) = waiting_attempt(transaction, task_id).await? else {
-        return Ok(());
-    };
-    let kind = match kind {
-        crate::sqlite_questions::ClosingKind::Answer => ReplyKind::Answer,
-        crate::sqlite_questions::ClosingKind::Reconcile => ReplyKind::Reconcile,
-    };
-    // The author is whoever closed the question: the user through `decisions.answer` or
-    // `decisions.reconcile`, or an orchestrator through `decision.answer`.
-    sqlx::query(
-        "INSERT INTO task_messages (task_id, attempt_id, kind, question_id, author) \
-         VALUES (?, ?, ?, ?, ?)",
+    can_resume: Option<WorkerResumeCheck>,
+) -> Result<bool, StoreError> {
+    let (state, cloud, permission): (String, bool, Option<String>) = sqlx::query_as(
+        "SELECT state, COALESCE(placement, json_extract(contract_json, '$.execution_target')) IS 'cloud', \
+         json_extract(contract_json, '$.permission') FROM tasks WHERE id = ?",
     )
     .bind(task_id)
-    .bind(&attempt_id)
+    .fetch_one(&mut **transaction)
+    .await?;
+    if cloud {
+        // A reopened hold from before cloud retraction was refused must not release the task
+        // with a replacement answer the cloud worker cannot read.
+        if can_resume.is_none() && kind == crate::sqlite_questions::ClosingKind::Answer {
+            let retracted: bool = sqlx::query_scalar(
+                "SELECT EXISTS (SELECT 1 FROM decision_answers WHERE hold_id = ? AND kind = 'retract')",
+            )
+            .bind(question_id)
+            .fetch_one(&mut **transaction)
+            .await?;
+            if retracted {
+                return Err(crate::sqlite_questions::QuestionError::AnswerDeliveryUnsupported.into());
+            }
+        }
+        return Ok(false);
+    }
+    let state = decode(&state)?;
+    let attempt_id = match state {
+        TaskState::Created | TaskState::Queued => None,
+        TaskState::Waiting => waiting_attempt(transaction, task_id).await?,
+        TaskState::Running if can_resume.is_some() => {
+            let attempt = sqlx::query_scalar(
+                "SELECT id FROM attempts WHERE task_id = ? AND state = ? \
+                 ORDER BY attempt_number DESC LIMIT 1",
+            )
+            .bind(task_id)
+            .bind(encode(&AttemptState::Running)?)
+            .fetch_optional(&mut **transaction)
+            .await?;
+            let Some(attempt) = attempt else {
+                return Ok(false);
+            };
+            Some(attempt)
+        }
+        _ => return Ok(false),
+    };
+    if let (Some(can_resume), Some(attempt)) = (can_resume, &attempt_id) {
+        let adapter = if state == TaskState::Running {
+            sqlx::query_scalar(
+                "SELECT adapter FROM sessions WHERE task_id = ? AND attempt_id = ? \
+                 ORDER BY sequence DESC LIMIT 1",
+            )
+            .bind(task_id)
+            .bind(attempt)
+            .fetch_optional(&mut **transaction)
+            .await?
+        } else {
+            last_agent_session(transaction, task_id, attempt)
+                .await?
+                .map(|(_, adapter)| adapter)
+        };
+        let permission = match permission {
+            None => PermissionLevel::default(),
+            Some(permission) => PermissionLevel::parse(&permission)
+                .ok_or_else(|| corrupt(format!("unknown permission level {permission:?}")))?,
+        };
+        if !adapter.is_some_and(|adapter| can_resume(&adapter, permission)) {
+            return Ok(false);
+        }
+    }
+    let inserted = sqlx::query(
+        "INSERT INTO task_messages (task_id, attempt_id, kind, question_id, author) \
+         SELECT ?, ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM task_messages \
+           WHERE question_id = ? AND delivered_session_id IS NULL)",
+    )
+    .bind(task_id)
+    .bind(attempt_id)
     .bind(kind.as_str())
     .bind(question_id)
     .bind(author)
+    .bind(question_id)
     .execute(&mut **transaction)
     .await?;
-    bump_task_version(transaction, task_id).await
+    if inserted.rows_affected() != 0 {
+        bump_task_version(transaction, task_id).await?;
+    }
+    Ok(true)
 }
 
 async fn raise_worker_question(

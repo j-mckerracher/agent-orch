@@ -121,6 +121,166 @@ fn an_answer_is_stored_verbatim_closes_once_and_frees_the_task() {
 }
 
 #[test]
+fn recent_shows_the_amendment_until_retract_holds_the_task_again() {
+    let (_directory, api) = new_api();
+    let (task, question) = asked(&api);
+    call(
+        &api,
+        "decisions.answer",
+        json!({"question_id": question, "answer": "SQLite", "idempotency_key": "answer"}),
+    )
+    .unwrap();
+    let revised =
+        json!({"question_id": question, "answer": " Postgres\n", "idempotency_key": "amend"});
+    let amended = call(&api, "decisions.amend", revised.clone()).unwrap();
+    assert_eq!(call(&api, "decisions.amend", revised).unwrap(), amended);
+    let recent = call(&api, "decisions.recent", json!({})).unwrap();
+    let row = &recent["questions"][0];
+    assert_eq!(row["id"], question);
+    assert_eq!(row["closing"]["kind"], "answer");
+    assert_eq!(row["closing"]["text"], " Postgres\n");
+    assert_eq!(row["closing"]["amended"], true);
+    assert_eq!(row["amendable"], true);
+    assert_eq!(row["retractable"], true);
+    assert_eq!(
+        api.store.pending_replies(&task).unwrap()[0].text,
+        " Postgres\n"
+    );
+
+    let retract = json!({"question_id": question, "idempotency_key": "retract"});
+    let reopened = call(&api, "decisions.retract", retract.clone()).unwrap();
+    assert_eq!(reopened["question"]["state"], "open");
+    assert_eq!(reopened["question"]["closing"], Value::Null);
+    assert_eq!(call(&api, "decisions.retract", retract).unwrap(), reopened);
+    assert_eq!(
+        call(&api, "decisions.recent", json!({})).unwrap()["questions"],
+        json!([])
+    );
+    assert_eq!(queued(&api, &task)["waiting_reason"], "decision");
+    assert!(api.store.pending_replies(&task).unwrap().is_empty());
+}
+
+#[test]
+fn an_amendment_queues_once_after_delivery_but_a_running_worker_cannot_be_retracted_in_place() {
+    use orchestrator_core::task::{Session, SessionState, WaitReason};
+
+    let (_directory, api) = new_api();
+    register_project(&api, ALPHA);
+    let task = super::actions_task_tests::running_task(&api, "revision-delivery");
+    wait_for_decision(&api, &task, "q-revision", "Where should I ship?");
+    call(
+        &api,
+        "decisions.answer",
+        json!({"question_id": "q-revision", "answer": "Staging", "idempotency_key": "answer"}),
+    )
+    .unwrap();
+    let first = &api.store.pending_replies(&task).unwrap()[0];
+    let session = Session {
+        id: "s-revision".into(),
+        attempt_id: "attempt-1".into(),
+        adapter: "codex".into(),
+        state: SessionState::Spawning,
+    };
+    api.store
+        .begin_resume(&task, &session, "agent-sess-1", &[first.delivery_token()])
+        .unwrap();
+
+    let amend = json!({"question_id": "q-revision", "answer": "Another preview", "idempotency_key": "amend"});
+    let amended = call(&api, "decisions.amend", amend.clone()).unwrap();
+    assert_eq!(call(&api, "decisions.amend", amend).unwrap(), amended);
+    let replies = api.store.pending_replies(&task).unwrap();
+    assert_eq!(replies.len(), 1);
+    assert_eq!(replies[0].text, "Another preview");
+    assert!(replies[0].answer_changed);
+
+    assert_eq!(
+        call(
+            &api,
+            "decisions.retract",
+            json!({"question_id": "q-revision", "idempotency_key": "retract"}),
+        ),
+        Err(RpcError::Conflict)
+    );
+    assert!(listed(&api).is_empty());
+    assert_eq!(api.store.get(&task).unwrap().state, TaskState::Running);
+
+    api.store
+        .update_session_state(&task, &session.id, SessionState::Running)
+        .unwrap();
+    api.store
+        .interrupt_running_to_waiting(&task, &session.attempt_id, &session.id, WaitReason::Blocker)
+        .unwrap();
+    let reopened = call(
+        &api,
+        "decisions.retract",
+        json!({"question_id": "q-revision", "idempotency_key": "retract-when-waiting"}),
+    )
+    .unwrap();
+    assert_eq!(reopened["question"]["state"], "open");
+    assert!(api.store.pending_replies(&task).unwrap().is_empty());
+
+    call(
+        &api,
+        "decisions.answer",
+        json!({"question_id": "q-revision", "answer": "Production", "idempotency_key": "new-answer"}),
+    )
+    .unwrap();
+    let replies = api.store.pending_replies(&task).unwrap();
+    assert_eq!(replies.len(), 1);
+    assert_eq!(replies[0].text, "Production");
+    assert!(replies[0].answer_changed);
+}
+
+#[test]
+fn retract_refuses_finished_tasks_and_pull_request_decisions() {
+    let (_directory, api) = new_api();
+    let (task, question) = asked(&api);
+    api.store
+        .raise_question(
+            "q-cap",
+            &task,
+            "Keep watching?",
+            &[],
+            Some(super::pr_watch::CAP_QUESTION_KEY),
+            orchestrator_store::QuestionRaiser::Worker,
+        )
+        .unwrap();
+    api.store.answer_question("q-cap", "Keep going").unwrap();
+    api.store.answer_question(&question, "SQLite").unwrap();
+    assert_eq!(
+        call(
+            &api,
+            "decisions.retract",
+            json!({"question_id": "q-cap", "idempotency_key": "retract-cap"}),
+        ),
+        Err(RpcError::Conflict)
+    );
+    call(
+        &api,
+        "tasks.cancel",
+        json!({"task_id": task, "idempotency_key": "cancel"}),
+    )
+    .unwrap();
+    assert_eq!(
+        call(
+            &api,
+            "decisions.retract",
+            json!({"question_id": question, "idempotency_key": "retract-finished"}),
+        ),
+        Err(RpcError::Conflict)
+    );
+    let amended = call(
+        &api,
+        "decisions.amend",
+        json!({"question_id": question, "answer": "Postgres", "idempotency_key": "amend-finished"}),
+    )
+    .unwrap();
+    assert_eq!(amended["delivery"], "history_only");
+    assert_eq!(api.store.get(&task).unwrap().state, TaskState::Cancelled);
+    assert!(listed(&api).is_empty());
+}
+
+#[test]
 fn a_deferral_keeps_the_question_open_and_the_task_held() {
     let (_directory, api) = new_api();
     let (task, question) = asked(&api);
@@ -396,7 +556,7 @@ fn replaying_an_already_delivered_message_key_does_not_raise_a_conflict_question
                 MessageAuthor::Orchestrator,
             )
             .unwrap();
-        let reply_id = api.store.pending_replies(&task).unwrap()[0].id;
+        let reply_id = api.store.pending_replies(&task).unwrap()[0].delivery_token();
         let session = Session {
             id: "s-replay-1".into(),
             attempt_id: "a-replay".into(),
@@ -840,7 +1000,7 @@ fn cutover_09_close_auxiliary_firstmate_delivery_and_decision_gaps() {
 
 #[test]
 fn conversation_scoped_decision_ask_lists_and_delivers_answer_to_conversation() {
-    let (_directory, api) = new_api();
+    let (_directory, api) = super::conversations::tests::decisions_test_api();
     let action = json!({
         "kind": "decision.ask",
         "question": "Send the DPES-1038 follow-up task?",
@@ -906,6 +1066,188 @@ fn conversation_scoped_decision_ask_lists_and_delivers_answer_to_conversation() 
         "expected decision message in conversation transcript, got: {:?}",
         page.entries
     );
+
+    for (method, request) in [
+        (
+            "decisions.amend",
+            json!({"question_id": qid, "answer": "Hold off", "idempotency_key": "revise"}),
+        ),
+        (
+            "decisions.retract",
+            json!({"question_id": qid, "idempotency_key": "retract"}),
+        ),
+        (
+            "decisions.answer",
+            json!({"question_id": qid, "answer": "Try again next week", "idempotency_key": "answer-again"}),
+        ),
+    ] {
+        let result = call(&api, method, request.clone()).unwrap();
+        assert_eq!(call(&api, method, request).unwrap(), result);
+    }
+    let page = api
+        .store
+        .conversation_page(&orchestrator_store::ConversationTarget::Global, 0, 50)
+        .unwrap();
+    let messages: Vec<_> = page
+        .entries
+        .iter()
+        .filter(|entry| entry.kind == "user_message" && entry.turn_id != "t-conv")
+        .collect();
+    assert_eq!(messages.len(), 4, "{messages:?}");
+    assert!(messages[1].body.contains("Amended decision"));
+    assert!(messages[1].body.contains("Hold off"));
+    assert!(messages[2]
+        .body
+        .contains("The person retracted their decision"));
+    assert!(messages[3].body.contains("Try again next week"));
+    let turns: std::collections::BTreeSet<_> =
+        messages.iter().map(|entry| &entry.turn_id).collect();
+    assert_eq!(turns.len(), 4);
+}
+
+#[test]
+fn a_busy_conversation_gets_only_the_latest_revision_after_restart() {
+    use orchestrator_store::{ConversationTarget, QuestionRaiser};
+
+    let (directory, api) = super::conversations::tests::decisions_test_api();
+    let target = ConversationTarget::Global;
+    api.store
+        .begin_conversation_turn(&target, "busy", "Already running", "test-runtime", "1.0.0")
+        .unwrap();
+    api.store
+        .raise_question_detailed(
+            "question",
+            None,
+            Some("conversation:global"),
+            Some("busy"),
+            "Which database?",
+            &[],
+            None,
+            None,
+            QuestionRaiser::Orchestrator,
+            QuestionRouting::User,
+            QuestionStance::AlwaysAskUser,
+        )
+        .unwrap();
+    call(
+        &api,
+        "decisions.answer",
+        json!({"question_id": "question", "answer": "Original", "idempotency_key": "answer"}),
+    )
+    .unwrap();
+    call(
+        &api,
+        "decisions.amend",
+        json!({"question_id": "question", "answer": "Corrected", "idempotency_key": "amend"}),
+    )
+    .unwrap();
+    drop(api);
+
+    let mut recovered = DaemonApi::new(directory.path()).unwrap();
+    super::conversations::tests::install_decision_test_runtime(&mut recovered);
+    recovered.conversations.deliver_question_revisions();
+    recovered.conversations.deliver_question_revisions();
+    let page = recovered.store.conversation_page(&target, 0, 50).unwrap();
+    let messages: Vec<_> = page
+        .entries
+        .iter()
+        .filter(|entry| entry.kind == "user_message" && entry.turn_id != "busy")
+        .map(|entry| entry.body.as_str())
+        .collect();
+    assert_eq!(
+        messages,
+        [r#"Amended decision for "Which database?": Corrected"#]
+    );
+}
+
+#[test]
+fn an_unwritable_conversation_answer_can_only_be_amended_in_history() {
+    assert_conversation_answer_is_history_only(false);
+    assert_conversation_answer_is_history_only(true);
+}
+
+fn assert_conversation_answer_is_history_only(archive: bool) {
+    use orchestrator_core::workstream::{Workstream, WorkstreamState};
+    use orchestrator_store::{ConversationTarget, TurnOutcome};
+
+    let (_directory, api) = super::conversations::tests::decisions_test_api();
+    if archive {
+        api.store
+            .create_workstream(&Workstream::new("archive-me", "Retired", "").unwrap(), "user")
+            .unwrap();
+    }
+    let target = ConversationTarget::Workstream("archive-me".into());
+    api.store
+        .begin_conversation_turn(
+            &target,
+            "ask",
+            "Discuss storage",
+            "test-runtime",
+            "1.0.0",
+        )
+        .unwrap();
+    api.store
+        .finish_conversation_turn("ask", &TurnOutcome::Completed)
+        .unwrap();
+    api.store
+        .raise_question_detailed(
+            "question",
+            None,
+            Some("conversation:workstream:archive-me"),
+            Some("ask"),
+            "Which database?",
+            &[],
+            None,
+            None,
+            orchestrator_store::QuestionRaiser::Orchestrator,
+            QuestionRouting::User,
+            QuestionStance::AlwaysAskUser,
+        )
+        .unwrap();
+    call(
+        &api,
+        "decisions.answer",
+        json!({"question_id": "question", "answer": "Original", "idempotency_key": "answer"}),
+    )
+    .unwrap();
+    if archive {
+        let workstream = api.store.get_workstream("archive-me").unwrap();
+        api.store
+            .update_workstream(
+                &workstream.id,
+                workstream.revision,
+                None,
+                None,
+                Some(WorkstreamState::Archived),
+                "user",
+            )
+            .unwrap();
+    }
+    let recent = call(&api, "decisions.recent", json!({})).unwrap();
+    assert_eq!(recent["questions"][0]["amendable"], true);
+    assert_eq!(recent["questions"][0]["retractable"], false);
+    let amended = call(
+        &api,
+        "decisions.amend",
+        json!({"question_id": "question", "answer": "Corrected", "idempotency_key": "amend"}),
+    )
+    .unwrap();
+    assert_eq!(amended["delivery"], "history_only");
+    assert_eq!(amended["question"]["closing"]["text"], "Corrected");
+    assert!(matches!(
+        call(
+            &api,
+            "decisions.retract",
+            json!({"question_id": "question", "idempotency_key": "retract"})
+        ),
+        Err(RpcError::ConflictDetail(_))
+    ));
+    assert!(listed(&api).is_empty());
+    let page = api.store.conversation_page(&target, 0, 50).unwrap();
+    assert!(!page
+        .entries
+        .iter()
+        .any(|entry| entry.body.contains("Corrected")));
 }
 
 #[test]

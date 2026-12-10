@@ -30,10 +30,15 @@ enum Mode {
 /// A file a turn was started with: its name and its decoded bytes.
 type NamedBytes = (String, Vec<u8>);
 
+type PrepareHook = Box<dyn Fn() -> Result<(), RpcError> + Send + Sync>;
+
 struct TestRuntime {
     identity: RuntimeIdentity,
     mode: Mode,
     held: Mutex<Option<ReplySink>>,
+    prepare_hook: Option<PrepareHook>,
+    at_capacity: AtomicBool,
+    next_start_failure: Mutex<Option<RuntimeFailure>>,
     cancelled: Arc<AtomicBool>,
     started: AtomicUsize,
     seen: Mutex<Vec<String>>,
@@ -89,6 +94,9 @@ impl TestRuntime {
                 version: version.into(),
             },
             mode,
+            prepare_hook: None,
+            at_capacity: AtomicBool::new(false),
+            next_start_failure: Mutex::new(None),
             held: Mutex::new(None),
             cancelled: Arc::new(AtomicBool::new(false)),
             started: AtomicUsize::new(0),
@@ -128,6 +136,14 @@ impl ConversationRuntime for TestRuntime {
         Ok(modes::resolve("codex", mode))
     }
 
+    fn prepare(&self, _choice: Option<&Choice>) -> Result<(), RpcError> {
+        self.prepare_hook.as_ref().map_or(Ok(()), |prepare| prepare())
+    }
+
+    fn has_turn_capacity(&self) -> bool {
+        !self.at_capacity.load(Ordering::SeqCst)
+    }
+
     fn images_refusal(
         &self,
         _target: &ConversationTarget,
@@ -153,6 +169,9 @@ impl ConversationRuntime for TestRuntime {
         request: TurnRequest,
         sink: ReplySink,
     ) -> Result<Box<dyn TurnControl>, RuntimeFailure> {
+        if let Some(failure) = self.next_start_failure.lock().unwrap().take() {
+            return Err(failure);
+        }
         self.started.fetch_add(1, Ordering::SeqCst);
         self.seen.lock().unwrap().push(request.text.clone());
         self.received.lock().unwrap().push(request.images.clone());
@@ -203,6 +222,16 @@ fn api_with(
 ) -> (tempfile::TempDir, DaemonApi) {
     let directory = tempfile::tempdir().unwrap();
     let mut api = DaemonApi::new(directory.path()).unwrap();
+    install_runtime(&mut api, runtime, pinned, workstreams);
+    (directory, api)
+}
+
+fn install_runtime(
+    api: &mut DaemonApi,
+    runtime: Arc<TestRuntime>,
+    pinned: bool,
+    workstreams: Arc<dyn WorkstreamDirectory>,
+) {
     api.conversations = ConversationService::new(
         api.store.clone(),
         api.project_roots.clone(),
@@ -212,7 +241,147 @@ fn api_with(
         api.config.load.clone(),
         api.config.provider_limits.clone(),
     );
-    (directory, api)
+}
+
+pub(in crate::api) fn decisions_test_api() -> (tempfile::TempDir, DaemonApi) {
+    pinned(TestRuntime::new(Mode::Reply(vec!["ok".into()])))
+}
+
+pub(in crate::api) fn install_decision_test_runtime(api: &mut DaemonApi) {
+    install_runtime(
+        api,
+        TestRuntime::new(Mode::Reply(vec!["ok".into()])),
+        true,
+        Arc::new(NoWorkstreams),
+    );
+}
+
+fn raise_revision_question(api: &DaemonApi) {
+    use orchestrator_core::question::{QuestionRouting, QuestionStance};
+    use orchestrator_store::QuestionRaiser;
+
+    api.store
+        .begin_conversation_turn(
+            &ConversationTarget::Global,
+            "question-turn",
+            "Discuss storage",
+            "test-runtime",
+            "1.0.0",
+        )
+        .unwrap();
+    api.store
+        .finish_conversation_turn("question-turn", &TurnOutcome::Completed)
+        .unwrap();
+    api.store
+        .raise_question_detailed(
+            "storage-choice",
+            None,
+            Some("conversation:global"),
+            Some("question-turn"),
+            "Which database?",
+            &[],
+            None,
+            None,
+            QuestionRaiser::Orchestrator,
+            QuestionRouting::User,
+            QuestionStance::AlwaysAskUser,
+        )
+        .unwrap();
+}
+
+fn answer_revision_question(api: &DaemonApi) -> Result<Value, RpcError> {
+    api.dispatch(
+        "decisions.answer",
+        json!({"question_id": "storage-choice", "answer": "SQLite", "idempotency_key": "answer"}),
+    )
+}
+
+#[test]
+fn an_unlaunched_decision_retries_after_restart_without_reusing_its_turn() {
+    let mut runtime = TestRuntime::new(Mode::Reply(vec!["ok".into()]));
+    let cold = AtomicBool::new(true);
+    Arc::get_mut(&mut runtime).unwrap().prepare_hook = Some(Box::new(move || {
+        if cold.swap(false, Ordering::SeqCst) {
+            Err(RpcError::Conflict)
+        } else {
+            Ok(())
+        }
+    }));
+    runtime.at_capacity.store(true, Ordering::SeqCst);
+    *runtime.next_start_failure.lock().unwrap() = Some(RuntimeFailure::Busy);
+    let (directory, api) = pinned(runtime.clone());
+    raise_revision_question(&api);
+    answer_revision_question(&api).unwrap();
+    for _ in 0..2 {
+        api.conversations.deliver_question_revisions();
+    }
+    runtime.at_capacity.store(false, Ordering::SeqCst);
+    api.conversations.deliver_question_revisions(); // The first preparation fails.
+    api.conversations.deliver_question_revisions(); // Capacity disappears during launch.
+    assert!(runtime.seen.lock().unwrap().is_empty());
+    drop(api);
+
+    let ready = TestRuntime::new(Mode::Reply(vec!["ok".into()]));
+    let mut recovered = DaemonApi::new(directory.path()).unwrap();
+    install_runtime(&mut recovered, ready.clone(), true, Arc::new(NoWorkstreams));
+    recovered.conversations.deliver_question_revisions();
+    recovered.conversations.deliver_question_revisions();
+    assert_eq!(
+        *ready.seen.lock().unwrap(),
+        ["Decision for \"Which database?\": SQLite\nUse this answer instead of any earlier answer to this question."]
+    );
+    let page = recovered
+        .store
+        .conversation_page(&ConversationTarget::Global, 0, 50)
+        .unwrap();
+    let revisions: Vec<_> = page
+        .entries
+        .iter()
+        .filter(|entry| entry.kind == "user_message" && entry.body.contains("SQLite"))
+        .collect();
+    assert_eq!(revisions.len(), 2);
+    assert_ne!(revisions[0].turn_id, revisions[1].turn_id);
+}
+
+#[test]
+fn clearing_during_cold_decision_preparation_prevents_late_delivery() {
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    let (release, ready) = mpsc::channel();
+    let ready = Mutex::new(ready);
+    let (preparing, cold) = mpsc::channel();
+    let mut runtime = TestRuntime::new(Mode::Reply(vec!["ok".into()]));
+    Arc::get_mut(&mut runtime).unwrap().prepare_hook = Some(Box::new(move || {
+        preparing.send(()).unwrap();
+        ready.lock().unwrap().recv().unwrap();
+        Ok(())
+    }));
+    let (_directory, api) = pinned(runtime.clone());
+    raise_revision_question(&api);
+
+    std::thread::scope(|scope| {
+        let answer = scope.spawn(|| answer_revision_question(&api));
+        let prep = cold.recv_timeout(Duration::from_secs(5));
+        if prep.is_err() {
+            let _ = release.send(());
+        }
+        prep.unwrap();
+        let (cleared, result) = mpsc::channel();
+        let api = &api;
+        scope.spawn(move || {
+            let response = api.dispatch(
+                "conversations.clear",
+                json!({"target": global(), "idempotency_key": "clear"}),
+            );
+            let _ = cleared.send(response);
+        });
+        let clear = result.recv_timeout(Duration::from_secs(5));
+        release.send(()).unwrap();
+        assert_eq!(clear.unwrap().unwrap()["cleared"], true);
+        answer.join().unwrap().unwrap();
+    });
+    assert!(runtime.seen.lock().unwrap().is_empty());
 }
 
 fn pinned(runtime: Arc<TestRuntime>) -> (tempfile::TempDir, DaemonApi) {

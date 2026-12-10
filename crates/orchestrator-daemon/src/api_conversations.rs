@@ -475,6 +475,7 @@ impl DaemonApi {
             || {
                 let target = request.target.to_store();
                 self.conversations.require_target(&target)?;
+                let _delivery = self.conversations.lock_question_revisions();
                 // The user's own action is never blocked by a turn the user did not ask for.
                 let cancelled = self
                     .conversations
@@ -1036,7 +1037,7 @@ fn turn_json(turn: &ConversationTurn) -> Value {
 
 #[cfg(test)]
 #[path = "api_conversations_tests.rs"]
-mod tests;
+pub(super) mod tests;
 
 #[cfg(test)]
 #[path = "api_conversation_session_tests.rs"]

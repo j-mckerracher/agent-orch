@@ -62,7 +62,7 @@ export function ReviewQueue({ client, session, projectId }: { client: ReviewClie
   const [project, setProject] = useState<string | null>(projectId ?? null);
   const [type, setType] = useState<ItemType | null>(null);
   const holds = useHolds();
-  const questions = useQuestions();
+  const questions = useQuestions(true, { history: true });
   const pulls = usePulls();
   const waiting = useWaitingCount();
   const refreshList = useAction();
@@ -122,6 +122,7 @@ export function ReviewQueue({ client, session, projectId }: { client: ReviewClie
       buildQueue({
         proposals: proposalItems,
         questions: questions.items,
+        answeredQuestions: questions.answered,
         candidates: queue.status === "ready" ? queue.candidates : [],
         resolved,
         other: queue.status === "ready" ? queue.other : [],
@@ -130,7 +131,7 @@ export function ReviewQueue({ client, session, projectId }: { client: ReviewClie
         held: holds.held,
         projectOfTask: (taskId) => taskById.get(taskId)?.contract.project_id ?? null,
       }),
-    [proposalItems, questions.items, queue, resolved, pulls.rows, holds.items, holds.held, taskById],
+    [proposalItems, questions.items, questions.answered, queue, resolved, pulls.rows, holds.items, holds.held, taskById],
   );
 
   // The control a person used leaves the page once the daemon confirms. Focus then goes to the row if it is still
@@ -177,6 +178,7 @@ export function ReviewQueue({ client, session, projectId }: { client: ReviewClie
     start: (key) => {
       startedFrom.current = key;
     },
+    focusQueue: () => panelRef.current?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')?.focus(),
     open: (taskId) => router.navigate({ name: "global", view: "review", taskId }),
     taskTitle: (taskId) => {
       const task = taskById.get(taskId);
@@ -210,6 +212,7 @@ export function ReviewQueue({ client, session, projectId }: { client: ReviewClie
     queue.status === "error" ? `Pending decisions are unavailable (${queue.kind}): ${queue.message}. No data is shown instead; retry with Refresh.` : null,
     holds.unavailable !== null ? `Held decisions are not available: ${holds.unavailable}` : null,
     questions.unavailable !== null ? `Questions are not available: ${questions.unavailable}` : null,
+    questions.historyUnavailable !== null ? `Answered questions are not available: ${questions.historyUnavailable}` : null,
     pulls.unavailable !== null ? `Pull requests are not available: ${pulls.unavailable}` : null,
     decisions.status !== "ok" && decisions.status !== "loading" ? `Proposed actions are not available: ${decisions.reason}` : null,
   ].filter((text): text is string => text !== null);
