@@ -151,6 +151,7 @@ export function GitHubAccountSection({
 
   function openVerificationLink(event: MouseEvent<HTMLAnchorElement>, authorization: CloudGithubAuthorizationWire) {
     event.preventDefault();
+    const anchor = event.currentTarget;
     // Start clipboard write synchronously in the click handler so WebKit keeps user activation.
     const copyPromise = navigator.clipboard?.writeText
       ? navigator.clipboard.writeText(authorization.user_code).then(
@@ -163,7 +164,7 @@ export function GitHubAccountSection({
       () => false,
     );
     void Promise.all([copyPromise, openPromise]).then(([copied, opened]) => {
-      if (stopped.current) return;
+      if (!anchor.isConnected) return;
       if (copied && opened) {
         setLinkNotice({ kind: "copied", text: CODE_COPIED_TEXT });
       } else if (opened) {
@@ -291,9 +292,8 @@ export function GitHubAccountSection({
               </a>
             </p>
             <p className="muted">{LINK_COPY_HINT_TEXT}</p>
-            {linkNotice && (
-              <p role={linkNotice.kind === "copied" ? "status" : "alert"}>{linkNotice.text}</p>
-            )}
+            <div role="status">{linkNotice?.kind === "copied" && <p>{linkNotice.text}</p>}</div>
+            {linkNotice?.kind === "failed" && <p role="alert">{linkNotice.text}</p>}
             <Button variant="quiet" onClick={stopWaiting}>
               {STOP_WAITING_LABEL}
             </Button>

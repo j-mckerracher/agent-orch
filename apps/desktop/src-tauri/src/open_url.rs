@@ -4,7 +4,12 @@
 //! so the UI calls this command instead. Only `http` and `https` URLs with a
 //! host are accepted; every other scheme is refused before spawning a process.
 
-use std::process::{Command, Stdio};
+use std::process::Stdio;
+use std::time::Duration;
+use tokio::process::{Child, Command};
+
+const LAUNCH_WAIT: Duration = Duration::from_secs(5);
+const LAUNCH_ERR: &str = "Could not open the default browser.";
 
 pub fn parse_http_url(raw: &str) -> Result<tauri::Url, String> {
     let parsed = tauri::Url::parse(raw.trim())
@@ -16,13 +21,24 @@ pub fn parse_http_url(raw: &str) -> Result<tauri::Url, String> {
 }
 
 #[tauri::command]
-pub fn open_external_url(url: String) -> Result<(), String> {
+pub async fn open_external_url(url: String) -> Result<(), String> {
     let parsed = parse_http_url(&url)?;
-    launch_browser(parsed.as_str())
+    let mut child = spawn_browser(parsed.as_str())?;
+    match tokio::time::timeout(LAUNCH_WAIT, child.wait()).await {
+        Ok(Ok(status)) if status.success() => Ok(()),
+        Ok(Ok(_)) | Ok(Err(_)) => Err(LAUNCH_ERR.to_owned()),
+        // Some launchers (such as xdg-open) stay alive with the browser; reap in the background.
+        Err(_) => {
+            tauri::async_runtime::spawn(async move {
+                let _ = child.wait().await;
+            });
+            Ok(())
+        }
+    }
 }
 
 #[cfg(unix)]
-fn launch_browser(url: &str) -> Result<(), String> {
+fn spawn_browser(url: &str) -> Result<Child, String> {
     #[cfg(target_os = "macos")]
     let mut cmd = {
         let mut c = Command::new("/usr/bin/open");
@@ -36,13 +52,11 @@ fn launch_browser(url: &str) -> Result<(), String> {
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
-        .map(|_| ())
-        .map_err(|_| "Could not open the default browser.".to_owned())
+        .map_err(|_| LAUNCH_ERR.to_owned())
 }
 
 #[cfg(target_os = "windows")]
-fn launch_browser(url: &str) -> Result<(), String> {
-    use std::os::windows::process::CommandExt;
+fn spawn_browser(url: &str) -> Result<Child, String> {
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     Command::new("rundll32")
         .args(["url.dll,FileProtocolHandler", url])
@@ -51,8 +65,7 @@ fn launch_browser(url: &str) -> Result<(), String> {
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
-        .map(|_| ())
-        .map_err(|_| "Could not open the default browser.".to_owned())
+        .map_err(|_| LAUNCH_ERR.to_owned())
 }
 
 #[cfg(test)]

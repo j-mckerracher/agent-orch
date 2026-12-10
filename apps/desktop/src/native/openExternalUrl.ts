@@ -8,7 +8,7 @@ export async function openExternalUrl(url: string): Promise<void> {
     return;
   }
   if (typeof window !== "undefined") {
-    const opened = window.open(url, "_blank", "noopener,noreferrer");
-    if (opened === null) throw new Error("browser blocked opening the link");
+    // `noopener,noreferrer` returns null even when the tab opens, so do not treat null as failure.
+    window.open(url, "_blank", "noopener,noreferrer");
   }
 }

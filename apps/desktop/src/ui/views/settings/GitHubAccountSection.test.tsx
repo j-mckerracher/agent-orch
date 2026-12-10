@@ -204,4 +204,29 @@ describe("GitHub account card", () => {
     expect(await navigator.clipboard.readText()).toBe(AUTHORIZATION.user_code);
     expect((await screen.findByRole("alert")).textContent).toContain(OPEN_FAILED_TEXT);
   });
+
+  it("ignores a stale link click that settles after stopping and reconnecting", async () => {
+    const user = userEvent.setup();
+    let resolveOpen: (() => void) | null = null;
+    const openUrl = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveOpen = resolve;
+        }),
+    );
+    render(<GitHubAccountSection client={clientFor({ status: DISCONNECTED })} openUrl={openUrl} />);
+
+    await user.click(await screen.findByRole("button", { name: CONNECT_LABEL }));
+    await user.click(screen.getByRole("link", { name: AUTHORIZATION.verification_uri }));
+
+    await user.click(screen.getByRole("button", { name: STOP_WAITING_LABEL }));
+    await user.click(await screen.findByRole("button", { name: CONNECT_LABEL }));
+    expect(await screen.findByText(LINK_COPY_HINT_TEXT)).toBeTruthy();
+
+    resolveOpen!();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(screen.queryByText(CODE_COPIED_TEXT)).toBeNull();
+  });
 });
