@@ -5,6 +5,20 @@
 Release-please writes each release's section from the conventional commit subjects that reach `main`.
 Do not edit a generated section by hand. See [RELEASE.md](RELEASE.md#changelog).
 
+## [0.1.124](https://github.com/mc-innersource/motif-mcao/compare/v0.1.123...v0.1.124) (2026-12-10)
+
+
+### Features
+
+* **desktop:** DPES-1105 - Add bulk repository removal ([#2183](https://github.com/mc-innersource/motif-mcao/issues/2183)) ([86e6d05](https://github.com/mc-innersource/motif-mcao/commit/86e6d05e9323e460a0df5a565053e768917256b9))
+* **desktop:** DPES-1105 - Add bulk suspend, resume and archive to the Workstreams list ([#2181](https://github.com/mc-innersource/motif-mcao/issues/2181)) ([70e37c5](https://github.com/mc-innersource/motif-mcao/commit/70e37c562b21f7003993e04fde7b020712f3de4f))
+* **desktop:** DPES-940 - Enter picks the likely dialog choice and sends Review answers ([#2180](https://github.com/mc-innersource/motif-mcao/issues/2180)) ([f5873f4](https://github.com/mc-innersource/motif-mcao/commit/f5873f424ab2f6b8cf6d05d90fdd67bdb2d917fa))
+
+
+### Bug Fixes
+
+* **desktop:** DPES-1292 - Show cloud sign-in expired on GitHub card ([#2182](https://github.com/mc-innersource/motif-mcao/issues/2182)) ([e7fa8d0](https://github.com/mc-innersource/motif-mcao/commit/e7fa8d0c8f514293360455846318527235e6eee7))
+
 ## [0.1.123](https://github.com/mc-innersource/motif-mcao/compare/v0.1.122...v0.1.123) (2026-12-10)
 
 
