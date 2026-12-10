@@ -10,7 +10,10 @@
 //
 // CLI (invoked by run-gates.mjs when a gate carries `shard`):
 //   node scripts/ci/cargo-shard.mjs --pkg <name> --kind <unit|test|other-tests|store-lib|store-int> \
-//     [--target <name>] [--shard <i/n>] [--exclude <name>]
+//     [--target <name>] [--shard <i/n>] [--exclude <name>] [--keep-going]
+//
+// `--keep-going` runs every chunk of a sharded binary after one fails and returns the first failing code, so a
+// report (the Linux trial) lists every failing test. The gates leave it off and stop at the first failing chunk.
 import { spawnSync } from "node:child_process";
 import { readdirSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -216,11 +219,14 @@ function cli(argv) {
     if (mine.length === 0) {
       throw new Error(`shard ${index}/${total} of ${pkg}${target ? ` ${target}` : ""} matched 0 of ${all.length} tests`);
     }
+    let firstFailure = 0;
     for (const chunk of chunkTestArgs(mine)) {
       const code = runCargo(["test", "--locked", "-p", pkg, ...targetFlag, "--", "--exact", ...chunk]);
-      if (code !== 0) return code;
+      if (code === 0) continue;
+      if (!argv.includes("--keep-going")) return code;
+      firstFailure ||= code;
     }
-    return 0;
+    return firstFailure;
   }
 
   throw new Error(`unknown --kind '${kind}'`);
