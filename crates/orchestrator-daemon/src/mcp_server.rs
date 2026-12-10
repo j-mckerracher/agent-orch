@@ -1047,6 +1047,11 @@ impl Turn<'_> {
                     "title": field(&redact_text(&ws.title), 120),
                     // What the workstream is for, so Global can tell which one routed work fits.
                     "summary": field(&redact_text(&ws.summary), 280),
+                    "repositories": ws
+                        .repositories
+                        .iter()
+                        .map(|id| project_label(id))
+                        .collect::<Vec<_>>(),
                     "state": tag(&ws.state),
                     "revision": ws.revision,
                 })
@@ -1914,7 +1919,7 @@ fn tools() -> Value {
         },
         {
             "name": "workstreams_list",
-            "description": "List workstreams with their title, summary, state and revision. Global conversation only. Read-only.",
+            "description": "List workstreams with their title, summary, declared repositories, state and revision. Global conversation only. Read-only.",
             "inputSchema": {"type": "object", "properties": {}, "additionalProperties": false}
         },
         {

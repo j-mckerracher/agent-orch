@@ -14,7 +14,12 @@ use super::workstreams::{ReviseObjectiveParams, UpdateParams};
 use super::*;
 use orchestrator_agents::modes::{self, ModeRequest};
 
-const CREATE: &str = r#"{"kind": "workstream.create", "ref": "w1", "title": "Alpha"}"#;
+fn create_action() -> String {
+    format!(
+        r#"{{"kind": "workstream.create", "ref": "w1", "title": "Alpha", "repositories": ["{}"]}}"#,
+        project_code(ALPHA)
+    )
+}
 const PLAN: &str = r#"{"kind": "objective.add", "workstream_ref": "w1", "title": "Plan"}"#;
 const BETA: &str = "/private/canary-root/beta";
 
@@ -100,7 +105,8 @@ pub(super) fn create_workstream(api: &DaemonApi, title: &str, key: &str) -> Stri
 #[test]
 fn approve_executes_each_kind_once_and_records_the_result() {
     let (_directory, api) = new_api();
-    let ids = propose(&api, "t1", &format!("{CREATE}, {PLAN}"));
+    register_project(&api, ALPHA);
+    let ids = propose(&api, "t1", &format!("{}, {PLAN}", create_action()));
 
     let created = resolve(&api, &ids[0], "approve", "k-create").unwrap();
     assert_eq!(created["proposal"]["state"], "executed", "{created}");
@@ -178,7 +184,8 @@ fn an_approved_update_and_revision_run_once_and_name_the_action_as_actor() {
 #[test]
 fn the_same_key_twice_returns_the_same_result_and_writes_once() {
     let (_directory, api) = new_api();
-    let ids = propose(&api, "t1", CREATE);
+    register_project(&api, ALPHA);
+    let ids = propose(&api, "t1", &create_action());
     let first = resolve(&api, &ids[0], "approve", "k-1").unwrap();
     let second = resolve(&api, &ids[0], "approve", "k-1").unwrap();
     assert_eq!(first, second);
@@ -188,7 +195,8 @@ fn the_same_key_twice_returns_the_same_result_and_writes_once() {
 #[test]
 fn a_second_key_for_the_same_proposal_gets_proposal_not_pending() {
     let (_directory, api) = new_api();
-    let ids = propose(&api, "t1", CREATE);
+    register_project(&api, ALPHA);
+    let ids = propose(&api, "t1", &create_action());
     resolve(&api, &ids[0], "approve", "k-1").unwrap();
     let refused = resolve(&api, &ids[0], "approve", "k-2").unwrap_err();
     assert_eq!(refused, RpcError::ProposalNotPending);
@@ -198,7 +206,7 @@ fn a_second_key_for_the_same_proposal_gets_proposal_not_pending() {
 #[test]
 fn reject_then_approve_gets_proposal_not_pending() {
     let (_directory, api) = new_api();
-    let ids = propose(&api, "t1", CREATE);
+    let ids = propose(&api, "t1", &create_action());
     resolve(&api, &ids[0], "reject", "k-1").unwrap();
     assert_eq!(proposal(&api, &ids[0]).state, ProposalState::Rejected);
     let refused = resolve(&api, &ids[0], "approve", "k-2").unwrap_err();
@@ -209,7 +217,7 @@ fn reject_then_approve_gets_proposal_not_pending() {
 #[test]
 fn approve_after_clear_gets_proposal_not_found_and_so_does_its_replay() {
     let (_directory, api) = new_api();
-    let ids = propose(&api, "t1", CREATE);
+    let ids = propose(&api, "t1", &create_action());
     // The desktop holds the digest it showed; the clear removes the proposal.
     let digest = proposal(&api, &ids[0]).digest;
     call(
@@ -237,7 +245,7 @@ fn approve_after_clear_gets_proposal_not_found_and_so_does_its_replay() {
 #[test]
 fn the_approval_allowlist_refuses_an_agent_actor() {
     let (_directory, api) = new_api();
-    let ids = propose(&api, "t1", CREATE);
+    let ids = propose(&api, "t1", &create_action());
     let digest = proposal(&api, &ids[0]).digest;
     let refused = api
         .resolve_as(
@@ -253,7 +261,8 @@ fn the_approval_allowlist_refuses_an_agent_actor() {
 #[test]
 fn a_digest_that_does_not_match_refuses_and_changes_nothing() {
     let (_directory, api) = new_api();
-    let ids = propose(&api, "t1", CREATE);
+    register_project(&api, ALPHA);
+    let ids = propose(&api, "t1", &create_action());
     let refused = call(
         &api,
         "actions.resolve",
@@ -272,7 +281,7 @@ fn a_digest_that_does_not_match_refuses_and_changes_nothing() {
 #[test]
 fn a_missing_digest_is_a_bad_request() {
     let (_directory, api) = new_api();
-    let ids = propose(&api, "t1", CREATE);
+    let ids = propose(&api, "t1", &create_action());
     let refused = call(
         &api,
         "actions.resolve",
@@ -286,7 +295,7 @@ fn a_missing_digest_is_a_bad_request() {
 #[test]
 fn unknown_proposal_bad_decision_and_bad_key_are_refused_without_writes() {
     let (_directory, api) = new_api();
-    let ids = propose(&api, "t1", CREATE);
+    let ids = propose(&api, "t1", &create_action());
     let missing = call(
         &api,
         "actions.resolve",
@@ -335,7 +344,7 @@ fn a_stale_revision_fails_the_card_with_stale_revision() {
 #[test]
 fn a_dependent_approved_before_its_parent_executed_gets_proposal_invalid() {
     let (_directory, api) = new_api();
-    let ids = propose(&api, "t1", &format!("{CREATE}, {PLAN}"));
+    let ids = propose(&api, "t1", &format!("{}, {PLAN}", create_action()));
     let refused = resolve(&api, &ids[1], "approve", "k-1").unwrap_err();
     assert_eq!(refused, RpcError::ProposalInvalid);
     assert_eq!(proposal(&api, &ids[1]).state, ProposalState::Pending);
@@ -345,7 +354,7 @@ fn a_dependent_approved_before_its_parent_executed_gets_proposal_invalid() {
 #[test]
 fn a_rejected_parent_fails_its_dependent_with_dependency_not_executed() {
     let (_directory, api) = new_api();
-    let ids = propose(&api, "t1", &format!("{CREATE}, {PLAN}"));
+    let ids = propose(&api, "t1", &format!("{}, {PLAN}", create_action()));
     resolve(&api, &ids[0], "reject", "k-1").unwrap();
     let dependent = proposal(&api, &ids[1]);
     assert_eq!(dependent.state, ProposalState::Failed);
@@ -361,7 +370,8 @@ fn a_restart_between_approve_and_execute_completes_once() {
     let directory = tempfile::tempdir().unwrap();
     let ids = {
         let api = DaemonApi::new(directory.path()).unwrap();
-        let ids = propose(&api, "t1", &format!("{CREATE}, {PLAN}"));
+        register_project(&api, ALPHA);
+        let ids = propose(&api, "t1", &format!("{}, {PLAN}", create_action()));
         // The process stops after the approval commits and before anything runs.
         api.store.approve_action_proposal(&ids[0], "user").unwrap();
         ids
@@ -379,9 +389,11 @@ fn a_restart_between_approve_and_execute_completes_once() {
 #[test]
 fn a_pending_proposal_stays_listed_past_the_settled_cap() {
     let (_directory, api) = new_api();
-    let old = propose(&api, "t0", CREATE)[0].clone();
+    let old = propose(&api, "t0", &create_action())[0].clone();
     for turn in 1..=110 {
-        let settled = format!(r#"{{"kind": "workstream.create", "title": "Settled {turn}"}}"#);
+        let settled = format!(
+            r#"{{"kind": "workstream.create", "title": "Settled {turn}", "repositories": ["p-3fa9c1d2"]}}"#
+        );
         let id = propose(&api, &format!("t{turn}"), &settled)[0].clone();
         api.store.reject_action_proposal(&id, "user").unwrap();
     }
@@ -521,7 +533,8 @@ fn an_update_and_a_revise_whose_effect_committed_are_found_not_rerun_at_startup(
 #[test]
 fn a_proposal_on_a_full_turn_waits_for_approval_and_then_executes() {
     let (_directory, api) = new_api();
-    let ids = propose_at(&api, "t-full", PermissionLevel::Full, CREATE);
+    register_project(&api, ALPHA);
+    let ids = propose_at(&api, "t-full", PermissionLevel::Full, &create_action());
     assert_eq!(proposal(&api, &ids[0]).state, ProposalState::Pending);
     assert!(api.store.list_workstreams(None).unwrap().is_empty());
     resolve(&api, &ids[0], "approve", "k-full").unwrap();

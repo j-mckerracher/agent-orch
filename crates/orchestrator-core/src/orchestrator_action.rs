@@ -538,8 +538,9 @@ pub struct CreateWorkstream {
     pub title: String,
     #[serde(default)]
     pub summary: String,
-    /// The `p-xxxxxxxx` codes of the repositories the workstream declares. Left out of the
-    /// canonical form when empty, so a stored digest stays valid.
+    /// The `p-xxxxxxxx` codes of the repositories the workstream declares. At least one code is
+    /// required on every parsed `workstream.create`; left out of the canonical form when empty so
+    /// legacy stored digests stay valid.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub repositories: Vec<String>,
     /// The workstream this one is a sub-workstream of. Only a top-level workstream's conversation
@@ -2104,10 +2105,11 @@ fn check_repository_change(
     }
 }
 
-/// The repositories a `workstream.create` declares: project codes, none repeated, and at most
-/// [`MAX_REPOSITORIES`].
+/// The repositories a `workstream.create` declares: at least one project code, none repeated, and
+/// at most [`MAX_REPOSITORIES`]. Workstreams are organized by repository or group of repositories,
+/// so an orchestrator never creates a repository-less workstream.
 fn check_repositories(codes: &[String]) -> Result<(), BlockError> {
-    if codes.len() > MAX_REPOSITORIES {
+    if codes.is_empty() || codes.len() > MAX_REPOSITORIES {
         return Err(BlockError::InvalidField("repositories"));
     }
     let mut seen = std::collections::BTreeSet::new();
@@ -2766,7 +2768,7 @@ mod tests {
     use crate::task_envelope::{chat_task_envelope, task_proposal};
     use serde_json::json;
 
-    const CREATE: &str = r#"{"kind":"workstream.create","ref":"a","title":"Post-MVP work","summary":"Work after the MVP."}"#;
+    const CREATE: &str = r#"{"kind":"workstream.create","ref":"a","title":"Post-MVP work","summary":"Work after the MVP.","repositories":["p-3fa9c1d2"]}"#;
     const ADD_REF: &str = r#"{"kind":"objective.add","workstream_ref":"a","title":"Plan post-MVP scope","gates":["Scope list approved"]}"#;
     const PROPOSE: &str = r#"{"kind":"task.propose","project":"p-3fa9c1d2","objective":"Add unit tests for the retry module.","agent":"codex"}"#;
     const PROPOSE_LOCAL: &str = r#"{"kind":"task.propose","execution_target":"local","project":"p-3fa9c1d2","objective":"Add unit tests for the retry module.","agent":"codex"}"#;
@@ -3512,7 +3514,7 @@ mod tests {
         assert_eq!(parsed.parent(2), Some(0));
         // A create that names no parent is filled in with the conversation's workstream, and one
         // that names another workstream is refused.
-        let bare = r#"{"kind":"workstream.create","title":"Export fixes"}"#;
+        let bare = r#"{"kind":"workstream.create","title":"Export fixes","repositories":["p-3fa9c1d2"]}"#;
         let filled = parse_block(&block(bare), scope)
             .unwrap()
             .with_create_parent("ws-1");
@@ -3595,7 +3597,7 @@ mod tests {
         let canonical = parsed.actions()[0].canonical(None);
         assert_eq!(
             canonical.json,
-            r#"{"kind":"workstream.create","summary":"Work after the MVP.","title":"Post-MVP work"}"#
+            r#"{"kind":"workstream.create","repositories":["p-3fa9c1d2"],"summary":"Work after the MVP.","title":"Post-MVP work"}"#
         );
         assert_eq!(canonical.subject, "post-mvp work");
     }
@@ -3606,14 +3608,16 @@ mod tests {
             let parsed = parse(&block(text)).expect("valid block");
             parsed.actions()[0].canonical(None).digest
         };
-        let bare = digest_of(r#"{"kind":"workstream.create","title":"Post-MVP work"}"#);
+        let bare = digest_of(
+            r#"{"kind":"workstream.create","title":"Post-MVP work","repositories":["p-3fa9c1d2"]}"#,
+        );
         let explicit = digest_of(
-            r#"{"kind":"workstream.create","ref":"zz","title":"Post-MVP work","summary":""}"#,
+            r#"{"kind":"workstream.create","ref":"zz","title":"Post-MVP work","summary":"","repositories":["p-3fa9c1d2"]}"#,
         );
         assert_eq!(bare, explicit);
         assert_ne!(
             bare,
-            digest_of(r#"{"kind":"workstream.create","title":"Other"}"#)
+            digest_of(r#"{"kind":"workstream.create","title":"Other","repositories":["p-3fa9c1d2"]}"#)
         );
 
         let parsed = parse(&block(&format!("{CREATE},{ADD_REF}"))).expect("valid block");
@@ -4446,7 +4450,7 @@ mod tests {
             );
         }
         // A create under another workstream is refused, and the task that names it goes with it.
-        let foreign_create = r#"{"kind":"workstream.create","ref":"a","title":"Post-MVP work","parent_workstream_id":"ws-2"}"#;
+        let foreign_create = r#"{"kind":"workstream.create","ref":"a","title":"Post-MVP work","repositories":["p-3fa9c1d2"],"parent_workstream_id":"ws-2"}"#;
         let cascade = parse_block(
             &block(&format!(
                 "{foreign_create},{}",
@@ -5546,7 +5550,7 @@ mod tests {
 
     #[test]
     fn a_knowledge_set_by_ref_joins_the_workstream_created_earlier_in_the_block() {
-        let create = json!({"kind": "workstream.create", "ref": "a", "title": "Docs"}).to_string();
+        let create = json!({"kind": "workstream.create", "ref": "a", "title": "Docs", "repositories": ["p-3fa9c1d2"]}).to_string();
         let set = json!({"kind": "knowledge.set", "workstream_ref": "a", "key": "k",
             "title": "t", "summary": "s", "body": "b"})
         .to_string();
@@ -5745,7 +5749,7 @@ mod tests {
     fn scope_is_checked_per_action_in_a_workstream() {
         let objective_add = r#"{"kind":"objective.add","workstream_id":"ws-1","title":"Plan","gates":["Scope approved"]}"#;
         let foreign_create =
-            r#"{"kind":"workstream.create","title":"Post-MVP work","parent_workstream_id":"ws-2"}"#;
+            r#"{"kind":"workstream.create","title":"Post-MVP work","repositories":["p-3fa9c1d2"],"parent_workstream_id":"ws-2"}"#;
         let parsed = parse_block(
             &block(&format!("{foreign_create},{objective_add}")),
             BlockScope::Workstream("ws-1"),
@@ -6072,7 +6076,8 @@ mod tests {
             named.canonical(None).json,
             r#"{"kind":"workstream.create","repositories":["p-3fa9c1d2","p-00000001"],"summary":"","title":"Alpha"}"#
         );
-        let plain = action(r#"{"kind":"workstream.create","title":"Alpha"}"#);
+        let plain: Action =
+            serde_json::from_str(r#"{"kind":"workstream.create","title":"Alpha"}"#).unwrap();
         assert_eq!(
             plain.canonical(None).json,
             r#"{"kind":"workstream.create","summary":"","title":"Alpha"}"#
@@ -6088,6 +6093,7 @@ mod tests {
         };
         assert!(parse(&block(&create(r#"["p-3fa9c1d2","p-00000001"]"#))).is_ok());
         for bad in [
+            r#"[]"#,
             r#"["/Users/me/repo"]"#,
             r#"["p-3fa9c1d"]"#,
             r#"["P-3FA9C1D2"]"#,
@@ -6099,6 +6105,11 @@ mod tests {
                 "{bad}"
             );
         }
+        assert_eq!(
+            parse(&block(r#"{"kind":"workstream.create","title":"Alpha"}"#)),
+            Err(BlockError::InvalidField("repositories")),
+            "missing repositories must be rejected"
+        );
         let list = |count: usize| {
             let items: Vec<String> = (0..count).map(|n| format!("\"p-{n:08x}\"")).collect();
             format!("[{}]", items.join(","))

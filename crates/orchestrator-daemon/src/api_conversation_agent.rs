@@ -1862,8 +1862,10 @@ macro_rules! instructions {
             "App concepts:\n",
             "- A repository is a local repository the user registered. It has a mode: local-only (the ",
             "default) reviews a ref; direct-pr and no-mistakes aim for a pull request the user opens.\n",
-            "- A workstream is an initiative across repositories, with a summary and objectives. A ",
-            "request for a \"sub-orchestrator\" means a workstream.\n",
+            "- A workstream owns one repository or a group of repositories, with a summary and ",
+            "objectives. Organize workstreams by repository or group of repositories, never by a ",
+            "ticket, epic, or batch of requested work. A request for a \"sub-orchestrator\" means ",
+            "a workstream.\n",
             "- An objective is a goal in a workstream. It has acceptance gates: checks that ",
             "must pass before the objective is met.\n",
             "- A task is one unit of work an agent does in a repository.\n",
@@ -1906,12 +1908,14 @@ say an action happened until a later snapshot shows it. A workstream acts only i
 itself; only a top-level one splits off sub-workstreams, and a sub-workstream \
 asks its parent to split sideways. In the global conversation, name a \
 workstream_id in task.propose only if the user names that workstream; otherwise omit it and the \
-task joins Global tasks. With no clear repository, use the one marked home. For \
-a sub-orchestrator, propose workstream.create now; it needs no registered repository. In the global \
-conversation, route work only to workstreams, never to a repository: coordinator.route to a \
-workstream the work fits, or else workstream.create with a ref, repositories (the p-xxxxxxxx codes \
-the work needs, so its coordinator acts in them without approval cards) and coordinator.route with \
-that workstream_ref in the same block.",
+    task joins Global tasks. With no clear repository, use the one marked home. For \
+    a sub-orchestrator, propose workstream.create for its repository or group of repositories with \
+    their p-xxxxxxxx codes. In the global conversation, route work only to workstreams, never to a \
+    repository: coordinator.route to a workstream whose repositories cover it, or else \
+    workstream.create for those repositories (with a ref and their p-xxxxxxxx codes) and \
+    coordinator.route with that workstream_ref in the same block. Never create a workstream for a \
+    ticket, backlog, or batch of work; if the repositories are not known yet, propose a task to \
+    find them out first.",
     r#"
 
 Action block: kinds the app state lists under Run at once happen right away; the rest wait for the user's approval.
@@ -1919,8 +1923,8 @@ Action block: kinds the app state lists under Run at once happen right away; the
 {
 "mcao_actions": 1,
 "actions": [
-{ "kind": "workstream.create", "ref": "a", "title": "Docs", "why": "Groups the docs work." },
-{ "kind": "objective.add", "workstream_ref": "a", "title": "Plan scope", "gates": ["Scope list approved"], "why": "Sets the docs goal." }
+{ "kind": "workstream.create", "ref": "a", "title": "Platform", "repositories": ["p-3fa9c1d2"], "why": "Creates a workstream for the platform repo." },
+{ "kind": "objective.add", "workstream_ref": "a", "title": "Plan scope", "gates": ["Scope list approved"], "why": "Sets the platform goal." }
 ]
 }
 ```
@@ -1930,7 +1934,7 @@ pr.stop_watch (task_id, pr_number) stops babysitting one open pull request when 
 Every task.propose names execution_target: "local" or "cloud". A proposal without one is refused. A cloud proposal names agent "pi"; it is refused unless its repository allows cloud tasks.
 memory.set also takes document brief (where this conversation stands; reuse its key to replace it) and document commitment (a promise not yet kept; set its text to done once kept).
 knowledge.set (workstream_id, workstream_ref or project p-xxxxxxxx; key, title, summary, body; document reference or instructions) and knowledge.remove (same owner; key) edit knowledge. Repositories allow reference only, and a workstream only declared repositories. Instructions set and remove wait for approval; knowledge never changes gates, bounds, grants or settings.
-Kinds: workstream.create (title, summary, repositories: p-xxxxxxxx codes, ref; in a workstream: its sub-workstream, at most 8, repositories it declares); workstream.transfer_work (target_workstream_id or _ref, objective_ids, task_ids: unstarted; top-level only); workstream.update (workstream_id, expected_revision, title, summary, state); workstream.add_repository (workstream_id, project: a repository's p-xxxxxxxx code, expected_revision); workstream.remove_repository (workstream_id, project, expected_revision); objective.add (workstream_id or workstream_ref, title, description, gates); objective.revise (objective_id, expected_revision, title, description, add_gates); task.propose (project, title, objective, agent, task_kind, delivery, workstream_id or workstream_ref, objective_id, model, effort, permission, dependencies, parent_id, max_retries, max_repairs); task.cancel, task.retry (task_id); workstream.link_task (workstream_id, task_id, objective_id); task.revise (task_id, added_intent); delivery.merge (task_id, pr_number, head_sha: full 40-hex commit); decision.hold (task_id, until as YYYY-MM-DD); decision.ask (question, options: strings or {label, description}, recommended: 0-based index, task_id: optional, key) for a choice only the user may make, as the Question stance line says; decision.answer (question_id, answer, reason); decision.escalate (question_id, reason); task.message (task_id, text; a waiting task only); memory.set (document: shared, local or learnings; key; text: one line); project.remove (project); project.register (path: a git repository's absolute folder; the user approves it; global only); task.archive (task_id; a finished task); task.discard (task_id; the user's word); memory.remove (document, key); workstream.unlink_task (workstream_id, task_id); workstream.prioritize (workstream_id); coordinator.route (workstream_id or workstream_ref, work; global, or a top-level workstream to its own sub-workstream); coordinator.report (verb answer, caveat or blocked; note; request; key; coordinator only). When your reply waits on a decision only the user may make (the Question stance line says which), emit decision.ask with options (and recommended) instead of only asking in prose; omit task_id for a conversation-level decision. memory.set reuses a listed key to update it in place. Preferences hold only what the user asked for; learnings hold facts you checked. Outside the global conversation shared preferences are read-only: tell the user instead. expected_revision is the app state's rev. A ref names workstream.create in this block. task.propose project: Repositories list's p-xxxxxxxx code; title: short summary of at most 5 words for the Agents list and header; agent: omit for Settings, else codex, claude-code or github-copilot. model, effort and permission need that explicit agent; take model ids from the Models lines in app state. permission is restricted, auto (default), extended or full; Codex has no Extended; Extended and Full wait for the user. dependencies are existing task ids. max_retries and max_repairs are 0 to 10. task_kind is Implement or Investigate; delivery is ReportOnly, LocalReview (default; ReportOnly for Investigate) or PullRequest (only in a pull-request repository with its setting on). At most 10 actions. Unknown kinds or fields reject the block."#
+Kinds: workstream.create (title, summary, repositories: one or more p-xxxxxxxx codes, ref; in a workstream: its sub-workstream, at most 8, repositories it declares); workstream.transfer_work (target_workstream_id or _ref, objective_ids, task_ids: unstarted; top-level only); workstream.update (workstream_id, expected_revision, title, summary, state); workstream.add_repository (workstream_id, project: a repository's p-xxxxxxxx code, expected_revision); workstream.remove_repository (workstream_id, project, expected_revision); objective.add (workstream_id or workstream_ref, title, description, gates); objective.revise (objective_id, expected_revision, title, description, add_gates); task.propose (project, title, objective, agent, task_kind, delivery, workstream_id or workstream_ref, objective_id, model, effort, permission, dependencies, parent_id, max_retries, max_repairs); task.cancel, task.retry (task_id); workstream.link_task (workstream_id, task_id, objective_id); task.revise (task_id, added_intent); delivery.merge (task_id, pr_number, head_sha: full 40-hex commit); decision.hold (task_id, until as YYYY-MM-DD); decision.ask (question, options: strings or {label, description}, recommended: 0-based index, task_id: optional, key) for a choice only the user may make, as the Question stance line says; decision.answer (question_id, answer, reason); decision.escalate (question_id, reason); task.message (task_id, text; a waiting task only); memory.set (document: shared, local or learnings; key; text: one line); project.remove (project); project.register (path: a git repository's absolute folder; the user approves it; global only); task.archive (task_id; a finished task); task.discard (task_id; the user's word); memory.remove (document, key); workstream.unlink_task (workstream_id, task_id); workstream.prioritize (workstream_id); coordinator.route (workstream_id or workstream_ref, work; global, or a top-level workstream to its own sub-workstream); coordinator.report (verb answer, caveat or blocked; note; request; key; coordinator only). When your reply waits on a decision only the user may make (the Question stance line says which), emit decision.ask with options (and recommended) instead of only asking in prose; omit task_id for a conversation-level decision. memory.set reuses a listed key to update it in place. Preferences hold only what the user asked for; learnings hold facts you checked. Outside the global conversation shared preferences are read-only: tell the user instead. expected_revision is the app state's rev. A ref names workstream.create in this block. task.propose project: Repositories list's p-xxxxxxxx code; title: short summary of at most 5 words for the Agents list and header; agent: omit for Settings, else codex, claude-code or github-copilot. model, effort and permission need that explicit agent; take model ids from the Models lines in app state. permission is restricted, auto (default), extended or full; Codex has no Extended; Extended and Full wait for the user. dependencies are existing task ids. max_retries and max_repairs are 0 to 10. task_kind is Implement or Investigate; delivery is ReportOnly, LocalReview (default; ReportOnly for Investigate) or PullRequest (only in a pull-request repository with its setting on). At most 10 actions. Unknown kinds or fields reject the block."#
 );
 
 /// The sentence of rule 2 that says how to act, and the sentence that replaces it for a turn
@@ -1955,9 +1959,10 @@ pub(crate) static INSTRUCTIONS_WITH_ACTION_TOOL: LazyLock<String> =
 /// The preamble cap. DPES-1105 set 3 KiB; DPES-1108 phase 4 raised it to 4 KiB when
 /// `task.message` no longer fit; DPES-1105 part 3b raised it to 6 KiB for the new action kinds
 /// (see docs/design/firstmate-behavior-decisions.md); DPES-1105 review cards raised it to 7 KiB
-/// for the per-action why; DPES-1294 raised it to 7.5 KiB for `pr.stop_watch`. The prompt budget
-/// below still holds every agent's command line.
-pub(crate) const MAX_INSTRUCTIONS_BYTES: usize = 7 * 1024 + 512;
+/// for the per-action why; DPES-1294 raised it to 7.5 KiB for `pr.stop_watch`; DPES-940 raised it
+/// to 8 KiB for repository-based workstream rules. The prompt budget below still holds every
+/// agent's command line.
+pub(crate) const MAX_INSTRUCTIONS_BYTES: usize = 8 * 1024;
 const _: () = assert!(INSTRUCTIONS.len() <= MAX_INSTRUCTIONS_BYTES);
 const _: () = assert!(INSTRUCTIONS_WITH_ACTIONS.len() <= MAX_INSTRUCTIONS_BYTES);
 
@@ -5173,6 +5178,21 @@ except the user's preferences listed there",
     #[test]
     fn the_actions_instructions_forbid_scanning_root_and_home() {
         assert_forbids_root_and_home_scans(INSTRUCTIONS_WITH_ACTIONS);
+    }
+
+    #[test]
+    fn the_instructions_require_repository_based_workstreams() {
+        for preamble in [INSTRUCTIONS, INSTRUCTIONS_WITH_ACTIONS] {
+            assert!(
+                preamble.contains("Organize workstreams by repository or group of repositories, never by a ticket, epic, or batch of requested work."),
+                "{preamble}"
+            );
+        }
+        assert!(!INSTRUCTIONS_WITH_ACTIONS.contains("it needs no registered repository"));
+        assert!(INSTRUCTIONS_WITH_ACTIONS
+            .contains("Never create a workstream for a ticket, backlog, or batch of work"));
+        assert!(INSTRUCTIONS_WITH_ACTIONS
+            .contains("if the repositories are not known yet, propose a task to find them out first"));
     }
 
     /// No orchestrator-facing text keeps the old wording (DPES-1288): a repository is never

@@ -727,8 +727,12 @@ fn a_restricted_user_turn_routes_to_an_active_workstream_on_its_own() {
 #[test]
 fn a_block_that_creates_a_workstream_and_routes_to_it_runs_end_to_end() {
     let (_directory, api) = new_api();
-    let block = r#"{"kind": "workstream.create", "ref": "a", "title": "Exports"}, {"kind": "coordinator.route", "workstream_ref": "a", "work": "Fix the nightly export."}"#;
-    let ids = global_user_turn_at(&api, "g1", PermissionLevel::Restricted, block);
+    register_project(&api);
+    let code = project_code(PROJECT);
+    let block = format!(
+        r#"{{"kind": "workstream.create", "ref": "a", "title": "Exports", "repositories": ["{code}"]}}, {{"kind": "coordinator.route", "workstream_ref": "a", "work": "Fix the nightly export."}}"#
+    );
+    let ids = global_user_turn_at(&api, "g1", PermissionLevel::Restricted, &block);
     assert_eq!(
         api.run_autonomous("g1", &ids, crate::executor::unix_now_ms()),
         2

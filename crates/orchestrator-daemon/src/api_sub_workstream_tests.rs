@@ -691,7 +691,7 @@ fn a_sub_workstream_cannot_split_and_each_refused_action_writes_one_depth_cap_hi
     let reply = format!(
         "Splitting.\n{}",
         held(
-            r#"{"kind": "workstream.create", "ref": "a", "title": "Deeper"},
+            r#"{"kind": "workstream.create", "ref": "a", "title": "Deeper", "repositories": ["p-3fa9c1d2"]},
                {"kind": "workstream.transfer_work", "target_workstream_ref": "a", "task_ids": ["task-1"]},
                {"kind": "coordinator.route", "workstream_ref": "a", "work": "Deeper work."},
                {"kind": "workstream.update", "workstream_id": "kid", "expected_revision": 1, "title": "Renamed"}"#
@@ -736,7 +736,7 @@ fn a_sub_workstream_cannot_split_and_each_refused_action_writes_one_depth_cap_hi
 fn a_top_level_reply_that_splits_stores_the_card_with_its_parent_filled_in() {
     let reply = format!(
         "Splitting.\n{}",
-        held(r#"{"kind": "workstream.create", "title": "Export fixes"}"#)
+        held(r#"{"kind": "workstream.create", "title": "Export fixes", "repositories": ["p-3fa9c1d2"]}"#)
     );
     let (_directory, api) = api_replying(&reply);
     top_declaring_alpha(&api, "ws-top");

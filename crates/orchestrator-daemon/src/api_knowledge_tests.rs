@@ -593,8 +593,10 @@ fn a_knowledge_remove_waits_for_the_users_word() {
 #[test]
 fn a_knowledge_set_by_ref_writes_into_the_workstream_its_block_creates() {
     let (_directory, api) = new_api();
+    super::actions_task_tests::register_project(&api, super::actions_task_tests::ALPHA);
+    let code = super::actions::project_code(super::actions_task_tests::ALPHA);
     let block = format!(
-        r#"{{"kind": "workstream.create", "ref": "w", "title": "Docs"}}, {}"#,
+        r#"{{"kind": "workstream.create", "ref": "w", "title": "Docs", "repositories": ["{code}"]}}, {}"#,
         action_set_by_ref("w", "pr-size", "Under 400 lines.")
     );
     let ids = propose(&api, "user-1", &block);

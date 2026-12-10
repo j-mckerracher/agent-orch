@@ -112,7 +112,10 @@ fn propose_task(code: &str, objective: &str, delivery: &str) -> String {
 }
 
 fn workstream(title: &str) -> String {
-    format!(r#"{{"kind": "workstream.create", "title": "{title}"}}"#)
+    format!(
+        r#"{{"kind": "workstream.create", "title": "{title}", "repositories": ["{}"]}}"#,
+        project_code(ALPHA)
+    )
 }
 
 fn autonomy_off(api: &DaemonApi) {
@@ -127,7 +130,7 @@ fn autonomy_off(api: &DaemonApi) {
 /// The block of the autonomous-path tests: a workstream, its objective and a task for it.
 fn workstream_objective_and_task(code: &str) -> String {
     format!(
-        r#"{{"kind": "workstream.create", "ref": "w", "title": "Docs"}}, {{"kind": "objective.add", "workstream_ref": "w", "title": "Plan"}}, {}"#,
+        r#"{{"kind": "workstream.create", "ref": "w", "title": "Docs", "repositories": ["{code}"]}}, {{"kind": "objective.add", "workstream_ref": "w", "title": "Plan"}}, {}"#,
         propose_task(code, "Write the docs.", "LocalReview")
     )
 }
@@ -508,6 +511,7 @@ fn the_switch_off_leaves_every_card_pending_and_turning_it_on_runs_no_old_card()
 #[test]
 fn a_turn_runs_at_most_the_cap_and_the_rest_stay_cards() {
     let (_directory, api) = new_api();
+    register_project(&api, ALPHA);
     let actions: Vec<String> = (0..=MAX_AUTONOMOUS_PER_TURN)
         .map(|index| workstream(&format!("Initiative {index}")))
         .collect();
@@ -757,6 +761,7 @@ fn settings_carry_the_autonomy_switch_on_by_default() {
 #[test]
 fn an_autonomous_approval_writes_a_decision_as_the_agent() {
     let (_directory, api) = new_api();
+    register_project(&api, ALPHA);
     let ids = turn(&api, "user-1", Opened::User, &workstream("Docs"));
     assert_eq!(run(&api, "user-1", &ids), 1);
     let decisions = api.store.recent_decisions("global", None, 10).unwrap();
@@ -1401,6 +1406,7 @@ fn always_decide_snapshot_describes_review_and_refusal_even_when_paused() {
 fn always_decide_preserves_user_word_prerequisites_in_each_refusal_path() {
     for path in ["disabled", "paused", "web", "cap", "sweep"] {
         let (_directory, api) = new_api();
+        register_project(&api, ALPHA);
         always_decide(&api);
         api.store
             .update_orchestrator_settings(&orchestrator_store::SettingsPatch {
@@ -1416,7 +1422,10 @@ fn always_decide_preserves_user_word_prerequisites_in_each_refusal_path() {
         } else {
             Vec::new()
         };
-        actions.push(r#"{"kind":"workstream.create","ref":"w","title":"Docs"}"#.into());
+        actions.push(format!(
+            r#"{{"kind":"workstream.create","ref":"w","title":"Docs","repositories":["{}"]}}"#,
+            project_code(ALPHA)
+        ));
         actions.push(r#"{"kind":"knowledge.set","workstream_ref":"w","document":"instructions","key":"rules","title":"Rules","summary":"Rules.","body":"Follow the rules."}"#.into());
         let ids = turn(&api, "prerequisites", Opened::User, &actions.join(", "));
         let parent = &ids[ids.len() - 2];
@@ -2068,6 +2077,7 @@ fn wired(api: DaemonApi) -> Arc<DaemonApi> {
 #[test]
 fn an_in_turn_action_runs_at_the_call_and_the_turns_block_never_runs_it_again() {
     let (_directory, api) = new_api();
+    register_project(&api, ALPHA);
     let api = wired(api);
     begin_turn_at(&api, "turn-run", Opened::User, PermissionLevel::Restricted);
     let first = in_turn(&api, "turn-run", &workstream("Made in turn"));
@@ -2136,6 +2146,13 @@ fn an_invalid_in_turn_action_is_refused_with_its_reason() {
         blank.reason.as_deref(),
         Some("action 0 workstream.create: invalid_field:title")
     );
+    let no_repos = in_turn(&api, "turn-bad", r#"{"kind":"workstream.create","title":"DPES-92"}"#);
+    assert_eq!(no_repos.outcome, "refused");
+    assert_eq!(no_repos.proposal_id, None);
+    assert_eq!(
+        no_repos.reason.as_deref(),
+        Some("action 0 workstream.create: invalid_field:repositories")
+    );
     let unknown = in_turn(&api, "turn-bad", r#"{"kind":"no.such.kind"}"#);
     assert_eq!(unknown.outcome, "refused");
     assert_eq!(unknown.reason.as_deref(), Some("malformed"));
@@ -2146,6 +2163,7 @@ fn an_invalid_in_turn_action_is_refused_with_its_reason() {
 #[test]
 fn the_turn_cap_counts_in_turn_calls_and_the_turns_block_together() {
     let (_directory, api) = new_api();
+    register_project(&api, ALPHA);
     let api = wired(api);
     always_decide(&api);
     begin_turn_at(&api, "turn-cap", Opened::User, PermissionLevel::Restricted);

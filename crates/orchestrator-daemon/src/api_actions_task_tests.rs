@@ -23,7 +23,12 @@ use super::*;
 /// look for the path text.
 pub(super) const ALPHA: &str = "/private/canary-root/alpha";
 const OBJECTIVE: &str = "Add unit tests for the retry module.";
-const CREATE: &str = r#"{"kind": "workstream.create", "ref": "w1", "title": "Alpha"}"#;
+fn create_action() -> String {
+    format!(
+        r#"{{"kind": "workstream.create", "ref": "w1", "title": "Alpha", "repositories": ["{}"]}}"#,
+        project_code(ALPHA)
+    )
+}
 
 pub(super) fn register_project(api: &DaemonApi, id: &str) {
     api.store
@@ -804,7 +809,8 @@ fn approving_task_propose_with_a_workstream_links_the_task() {
         &api,
         "t2",
         &format!(
-            "{CREATE}, {}",
+            "{}, {}",
+            create_action(),
             task_block(&code, "Wire the third part.", r#", "workstream_ref": "w1""#)
         ),
     );
@@ -1590,7 +1596,7 @@ fn no_task_action_stores_or_returns_a_path_or_environment_text() {
 fn actions_pending_lists_global_and_workstream_proposals_pending_only() {
     let (_directory, api) = new_api();
     let workstream = create_workstream(&api, "Ship M7", "w-1");
-    let global = propose(&api, "t1", CREATE)[0].clone();
+    let global = propose(&api, "t1", &create_action())[0].clone();
     let scoped = propose_in(
         &api,
         &ConversationTarget::Workstream(workstream.clone()),
@@ -1604,7 +1610,7 @@ fn actions_pending_lists_global_and_workstream_proposals_pending_only() {
     let rejected = propose(
         &api,
         "t3",
-        r#"{"kind": "workstream.create", "title": "Gamma"}"#,
+        r#"{"kind": "workstream.create", "title": "Gamma", "repositories": ["p-3fa9c1d2"]}"#,
     )[0]
     .clone();
     resolve(&api, &rejected, "reject", "k-1").unwrap();
@@ -1646,7 +1652,7 @@ fn actions_pending_stops_at_one_page_and_says_more() {
     for (index, target) in targets.iter().enumerate() {
         for turn in 0..20 {
             let create =
-                format!(r#"{{"kind": "workstream.create", "title": "Pending {index} {turn}"}}"#);
+                format!(r#"{{"kind": "workstream.create", "title": "Pending {index} {turn}", "repositories": ["p-3fa9c1d2"]}}"#);
             ids.extend(propose_in(
                 &api,
                 target,

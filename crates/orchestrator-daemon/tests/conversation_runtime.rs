@@ -1975,10 +1975,33 @@ fn each_codex_turn_runs_in_its_own_directory_that_is_removed_after_it() {
 }
 
 /// A valid block: one workstream titled `title`, and an objective under it by ref.
+fn seed_project_code() -> String {
+    use sha2::Digest;
+    let hash = sha2::Sha256::digest(b"seed-project");
+    format!(
+        "p-{:02x}{:02x}{:02x}{:02x}",
+        hash[0], hash[1], hash[2], hash[3]
+    )
+}
+
+fn seed_project(layout: &Layout) {
+    let store = store_after_stop(layout);
+    if store.get_project("seed-project").is_err() {
+        store
+            .register_project(&Project {
+                id: "seed-project".into(),
+                root_path: layout.repo.to_string_lossy().into_owned(),
+                settings: json!({}),
+            })
+            .unwrap();
+    }
+}
+
 fn block_titled(title: &str) -> String {
+    let code = seed_project_code();
     format!(
         "```mcao-actions\n{{\"mcao_actions\":1,\"actions\":[\
-{{\"kind\":\"workstream.create\",\"ref\":\"a\",\"title\":\"{title}\"}},\
+{{\"kind\":\"workstream.create\",\"ref\":\"a\",\"title\":\"{title}\",\"repositories\":[\"{code}\"]}},\
 {{\"kind\":\"objective.add\",\"workstream_ref\":\"a\",\"title\":\"Plan {title}\"}}]}}\n```\n"
     )
 }
@@ -2071,7 +2094,7 @@ fn a_block_split_across_claude_fragments_parses_after_the_turn() {
     // The fence is split between two fragments: "``" then "`mcao-actions".
     let reply_file = script(
         &layout,
-        "Proposal below.\n``---split---`mcao-actions\n{\"mcao_actions\":1,\"actions\":[{\"kind\":\"workstream.create\",\"title\":\"Split block\"}]}\n```\n",
+        "Proposal below.\n``---split---`mcao-actions\n{\"mcao_actions\":1,\"actions\":[{\"kind\":\"workstream.create\",\"title\":\"Split block\",\"repositories\":[\"p-3fa9c1d2\"]}]}\n```\n",
     );
     let daemon = start_proposal_only(
         &layout,
@@ -2318,6 +2341,7 @@ fn the_same_request_twice_gives_one_pending_proposal() {
 #[test]
 fn every_level_gets_its_cards_and_only_an_auto_merge_card_is_refused() {
     let layout = Layout::new();
+    seed_project(&layout);
     let log = layout.data.join("agent.log");
     let reply_file = script(&layout, "");
     let daemon = start_proposal_only(
@@ -2588,6 +2612,7 @@ fn resolve(chat: &mut Chat, id: &str, decision: &str, key: &str) -> Value {
 #[test]
 fn an_approved_card_creates_the_workstream_once_and_the_next_snapshot_says_so() {
     let layout = Layout::new();
+    seed_project(&layout);
     let reply_file = script(
         &layout,
         &format!("Two steps.\n{}", block_titled("Approved work")),
@@ -2664,6 +2689,7 @@ fn a_user_turn_runs_its_autonomous_cards_and_leaves_a_revise_for_the_user_at(
     permission: Option<&str>,
 ) {
     let layout = Layout::new();
+    seed_project(&layout);
     let block = block_titled("Autonomous work").replace(
         "]}\n```",
         ",{\"kind\":\"task.revise\",\"task_id\":\"task-1\",\"added_intent\":\"More.\"}]}\n```",
@@ -2761,6 +2787,7 @@ fn a_user_turn_that_fetched_the_web_leaves_its_autonomous_cards_pending() {
 #[test]
 fn a_full_user_turn_runs_its_autonomous_cards_and_leaves_a_user_word_card_pending() {
     let layout = Layout::new();
+    seed_project(&layout);
     let block = block_titled("Full work").replace(
         "]}\n```",
         ",{\"kind\":\"task.revise\",\"task_id\":\"task-1\",\"added_intent\":\"More.\"}]}\n```",
@@ -2855,6 +2882,7 @@ fn a_merge_card_from_a_full_turn_is_stored_failed_and_never_approvable() {
 #[test]
 fn a_restart_between_approve_and_execute_completes_once() {
     let layout = Layout::new();
+    seed_project(&layout);
     let reply_file = script(
         &layout,
         &format!("Two steps.\n{}", block_titled("Restart work")),
