@@ -103,10 +103,11 @@ workspace tests, the desktop UI tests and the real-daemon e2e on macOS. It does 
 `main` after the merge, at the latest in the nightly run.
 
 **The merge queue runs every job.** A pull request joins the queue when it is approved and green, and `ci` runs on the
-`merge_group` event: a full run on the merge result. The pull request lands only if `gates (windows)` and
-`gates (macos)` pass there, so a pull request's skipped tests still run before `main` moves. This needs a ruleset on the
-default branch with the `merge_queue` rule and those two checks required. Until that ruleset is active, a merge does not
-wait for the full run, and the push to `main` is the first full run.
+`merge_group` event: a full run on the merge result. The group's changes (its base to its head) go through the same
+assignment-profile rules, so a docs-only group runs only the harness. Any other group runs every job. The pull request
+lands only if `gates (windows)` and `gates (macos)` pass there, so a pull request's skipped tests still run before `main`
+moves. This needs a ruleset on the default branch with the `merge_queue` rule and those two checks required. Until that
+ruleset is active, a merge does not wait for the full run, and the push to `main` is the first full run.
 
 These pull requests run every selected job before they reach the queue, like a push to `main` (a full run):
 

@@ -160,13 +160,15 @@ export const USAGE_SMOKE = { enabled: true };
 const ALL = { engine: true, tauri: true, desktop: true, package: true, smoke: true };
 const NONE = { engine: false, tauri: false, desktop: false, package: false, smoke: false };
 
-// A pull request whose changes the assignment-profile policy classifies as docs-only selects no group. Any other change,
-// and any change the policy cannot classify, selects every group. A follow-up push with a known delta selects only the
-// groups that delta reaches, when the change set itself is classified; every other pull request selects every group.
-// A full run never narrows to the delta: the last green run may have been a pull-request-only run, so a label added
-// after it must still cover what the earlier pushes changed.
+// A pull request or merge-queue group whose changes the assignment-profile policy classifies as docs-only selects no
+// group. Any other change, and any change the policy cannot classify, selects every group. A follow-up push with a known
+// delta selects only the groups that delta reaches, when the change set itself is classified; every other pull request
+// selects every group. A full run never narrows to the delta: the last green run may have been a pull-request-only run,
+// so a label added after it must still cover what the earlier pushes changed.
 export function selectGroups({ eventName, changedFiles, eventAction, deltaFiles, baselineChangedFiles, full = false }) {
-  if (eventName !== "pull_request") return { ...ALL, reason: `${eventName || "this event"} runs every Windows gate` };
+  if (eventName !== "pull_request" && eventName !== "merge_group") {
+    return { ...ALL, reason: `${eventName || "this event"} runs every Windows gate` };
+  }
   const { profile, reason } = classifyChangedPaths(changedFiles);
   if (profile === "docs-only") return { ...NONE, reason };
   const baselineWasDocsOnly = Array.isArray(baselineChangedFiles)
@@ -302,7 +304,10 @@ async function cli(argv) {
       : undefined;
     const picked = selectGroups({
       eventName,
-      changedFiles: pullRequest ? changedFilesFromGit() : null,
+      // A merge-queue group is the queue's base plus the queued pull requests: its changes are base..head.
+      changedFiles: pullRequest
+        ? changedFilesFromGit()
+        : eventName === "merge_group" ? changedFilesFromGit(process.cwd(), baseSha, optionalValue(rest, "--head-sha")) : null,
       eventAction,
       deltaFiles: delta.files,
       baselineChangedFiles,
