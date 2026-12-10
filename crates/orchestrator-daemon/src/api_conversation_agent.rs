@@ -5466,9 +5466,9 @@ except the user's preferences listed there",
         assert!(INSTRUCTIONS_WITH_ACTIONS.contains("Selected chat model"));
         assert!(INSTRUCTIONS_WITH_ACTIONS.contains(
             "route work only to workstreams, never to a repository: coordinator.route to a \
-workstream the work fits, or else workstream.create with a ref, repositories (the p-xxxxxxxx codes \
-the work needs, so its coordinator acts in them without approval cards) and coordinator.route with \
-that workstream_ref in the same block."
+workstream whose repositories cover it, or else workstream.create for those repositories \
+(with a ref and their p-xxxxxxxx codes) and coordinator.route with that workstream_ref in \
+the same block."
         ));
         assert!(INSTRUCTIONS_WITH_ACTIONS
             .contains("coordinator.route (workstream_id or workstream_ref, work; global, or a top-level workstream to its own sub-workstream)"));

@@ -2982,6 +2982,7 @@ fn a_token_only_session_cannot_resolve_an_action() {
 #[test]
 fn a_token_only_session_cannot_replay_an_approved_key() {
     let layout = Layout::new();
+    seed_project(&layout);
     let reply_file = script(
         &layout,
         &format!("Held.\n{}", block_titled("Replayed work")),

@@ -211,7 +211,7 @@ fn a_turn_keeps_the_recorded_pull_requests_of_the_tasks_its_block_names() {
                    {"kind": "task.retry", "task_id": "task-aaaa0002"},
                    {"kind": "task.cancel", "task_id": "task-aaaa0003"},
                    {"kind": "task.cancel", "task_id": "task-aaaa0001"},
-                   {"kind": "workstream.create", "title": "Docs"}"#,
+                   {"kind": "workstream.create", "title": "Docs", "repositories": ["p-3fa9c1d2"]}"#,
             ),
         )
         .unwrap()
