@@ -13,6 +13,12 @@ export const CONNECT_LABEL = "Connect GitHub account";
 export const DISCONNECT_LABEL = "Disconnect";
 export const WAITING_TEXT = "Waiting for approval on GitHub…";
 export const ENTER_CODE_TEXT = "Open GitHub, enter this code, and approve MCAO's access to your account.";
+export const LINK_COPY_HINT_TEXT = "Clicking the link copies the code to your clipboard and opens GitHub in your browser.";
+export const CODE_COPIED_TEXT = "Code copied to clipboard.";
+export const COPY_FAILED_TEXT = "Opened GitHub, but could not copy the code to your clipboard. Copy it above.";
+export const OPEN_FAILED_TEXT = "Code copied to clipboard, but your browser could not be opened. Open the address above manually.";
+export const COPY_AND_OPEN_FAILED_TEXT =
+  "Could not copy the code or open your browser. Copy the code and open the address above manually.";
 export const STOP_WAITING_LABEL = "Stop waiting";
 export const DISCONNECTED_TEXT = "GitHub account disconnected.";
 export const CONNECTED_OUTCOME_TEXT = "GitHub account connected.";

@@ -16,6 +16,7 @@
 mod bridge;
 mod launch;
 mod notifications;
+mod open_url;
 mod quit;
 mod updates;
 mod window_geometry;
@@ -30,6 +31,7 @@ use serde_json::Value;
 use tauri::ipc::Channel;
 use tauri::{AppHandle, Manager, RunEvent, State, WebviewWindow, Window, WindowEvent};
 use updates::{desktop_update_check, desktop_update_install};
+use open_url::open_external_url;
 
 /// Opens an authenticated daemon connection for the calling window. Frames
 /// arrive on `on_frame` as `{kind: "message", message}` and one final
@@ -169,7 +171,8 @@ pub fn run() {
             decision_notifications_set,
             decision_notifications_notice,
             desktop_update_check,
-            desktop_update_install
+            desktop_update_install,
+            open_external_url
         ])
         .on_window_event(|window, event| match event {
             WindowEvent::Destroyed => window.state::<Bridge>().close_window(window.label()),
