@@ -122,6 +122,11 @@ jobs:
         run: |
           read -ra build_args <<< "$LEG_BUILD"
           CARGO_TARGET_DIR="$RUNNER_TEMP/target" cargo test --locked --no-run "${build_args[@]}"
+          # Daemon tests such as `conversation_runtime` run the example binaries (`examples/fake_agent`). A plain
+          # `cargo test` builds them; a target filter such as `--test *` does not.
+          if [[ " $LEG_BUILD " == *" -p orchestrator-daemon "* ]]; then
+            CARGO_TARGET_DIR="$RUNNER_TEMP/target" cargo build --locked -p orchestrator-daemon --examples
+          fi
 
       - name: Tests
         env:
