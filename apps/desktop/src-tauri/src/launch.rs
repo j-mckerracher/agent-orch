@@ -6,6 +6,7 @@
 //! not its arguments, its environment or a file, all of which another process
 //! of the same user can read.
 
+use std::ffi::OsString;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -19,6 +20,21 @@ const DAEMON_TOKEN: &str = "daemon.token";
 const DAEMON_LOG_ROTATED: &str = "daemon.log.1";
 /// Largest `daemon.log` carried into a new launch; a bigger one becomes `daemon.log.1`.
 pub const DAEMON_LOG_MAX_BYTES: u64 = 4 * 1024 * 1024;
+
+/// Dev cloud settings the desktop app gives the daemon for each variable the environment
+/// leaves unset. An app opened from the Dock or the Start menu inherits no shell environment.
+const DEV_CLOUD_DEFAULTS: [(&str, &str); 4] = [
+    (
+        "AGENT_ORCH_CLOUD_ORIGIN",
+        "https://mcao-cloud-control-vhsnosd6zq-uc.a.run.app",
+    ),
+    (
+        "AGENT_ORCH_CLOUD_BUCKET",
+        "mcao-cloud-artifacts-dpe-platform-d",
+    ),
+    ("AGENT_ORCH_CLOUD_TARGET", "motif"),
+    ("AGENT_ORCH_CLOUD_TOOLCHAIN_PROFILE", "standard"),
+];
 
 /// Resolves the data directory the same way the daemon does, plus an
 /// `AGENT_ORCH_DATA_DIR` override. The host always passes the resolved path to
@@ -88,11 +104,22 @@ fn daemon_command(program: &Path, data_dir: &Path, stdout: Stdio, stderr: Stdio)
         .stdin(Stdio::piped())
         .stdout(stdout)
         .stderr(stderr);
+    apply_dev_cloud_defaults(&mut command, |key| std::env::var_os(key));
     // The daemon can be launched from inside an agent's environment. Its inherited
     // marker would let a cleanup of that agent's process tree match the daemon.
     command.env_remove("MCAO_RUN");
     detach(&mut command);
     command
+}
+
+/// Presence decides. An empty value is still set, so the daemon gets it exactly as the
+/// user wrote it.
+fn apply_dev_cloud_defaults(command: &mut Command, current: impl Fn(&str) -> Option<OsString>) {
+    for (key, value) in DEV_CLOUD_DEFAULTS {
+        if current(key).is_none() {
+            command.env(key, value);
+        }
+    }
 }
 
 /// Writes the secret to the child's stdin and closes the pipe, which is the end
@@ -210,10 +237,12 @@ mod tests {
             .collect();
         assert_eq!(args, ["--data-dir", "data", "--approver-stdin"]);
         assert!(args.iter().all(|arg| !arg.contains(&wire)));
-        let envs: Vec<_> = command.get_envs().collect();
         assert!(
-            envs.iter().all(|(_, value)| value.is_none()),
-            "the launch sets no variable, it only removes one: {envs:?}"
+            command
+                .get_envs()
+                .filter_map(|(_, value)| value)
+                .all(|value| !value.to_string_lossy().contains(&wire)),
+            "the launch passes the approver secret in no variable"
         );
     }
 
@@ -231,6 +260,61 @@ mod tests {
                 .any(|(key, value)| *key == "MCAO_RUN" && value.is_none()),
             "the daemon must not inherit an agent run marker: {envs:?}"
         );
+    }
+
+    fn only_set(key: &'static str, value: &'static str) -> impl Fn(&str) -> Option<OsString> {
+        move |name| (name == key).then(|| OsString::from(value))
+    }
+
+    fn set_by_command(command: &Command, key: &str) -> Option<String> {
+        command
+            .get_envs()
+            .find(|(name, _)| *name == key)
+            .and_then(|(_, value)| value)
+            .map(|value| value.to_string_lossy().into_owned())
+    }
+
+    #[test]
+    fn an_unset_cloud_variable_gets_the_dev_stack_default() {
+        let mut command = Command::new("orchestrator-daemon");
+        apply_dev_cloud_defaults(&mut command, |_| None);
+        for (key, value) in [
+            (
+                "AGENT_ORCH_CLOUD_ORIGIN",
+                "https://mcao-cloud-control-vhsnosd6zq-uc.a.run.app",
+            ),
+            (
+                "AGENT_ORCH_CLOUD_BUCKET",
+                "mcao-cloud-artifacts-dpe-platform-d",
+            ),
+            ("AGENT_ORCH_CLOUD_TARGET", "motif"),
+            ("AGENT_ORCH_CLOUD_TOOLCHAIN_PROFILE", "standard"),
+        ] {
+            assert_eq!(
+                set_by_command(&command, key).as_deref(),
+                Some(value),
+                "{key}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_explicit_cloud_variable_is_inherited_while_the_others_get_defaults() {
+        let mut command = Command::new("orchestrator-daemon");
+        let explicit = only_set("AGENT_ORCH_CLOUD_ORIGIN", "https://elsewhere.example");
+        apply_dev_cloud_defaults(&mut command, explicit);
+        assert_eq!(set_by_command(&command, "AGENT_ORCH_CLOUD_ORIGIN"), None);
+        assert_eq!(
+            set_by_command(&command, "AGENT_ORCH_CLOUD_BUCKET").as_deref(),
+            Some("mcao-cloud-artifacts-dpe-platform-d")
+        );
+    }
+
+    #[test]
+    fn an_empty_cloud_variable_is_inherited_rather_than_replaced() {
+        let mut command = Command::new("orchestrator-daemon");
+        apply_dev_cloud_defaults(&mut command, only_set("AGENT_ORCH_CLOUD_ORIGIN", ""));
+        assert_eq!(set_by_command(&command, "AGENT_ORCH_CLOUD_ORIGIN"), None);
     }
 
     #[test]

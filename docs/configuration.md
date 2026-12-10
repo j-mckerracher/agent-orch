@@ -87,6 +87,8 @@ When `gh` is missing, not signed in, or lacks access, Review & Decisions shows t
 
 The `cloud.*` daemon methods talk to one motif-mcao-cloud service. They are user-only, so only the desktop app can call them, and they are refused until the daemon is configured. In the app, the **Cloud runs** panel on the **Agents** page submits a run, shows a run's status and log, and cancels a run. It lists only the runs submitted or opened by id in the current session.
 
+The desktop app sets `AGENT_ORCH_CLOUD_ORIGIN`, `AGENT_ORCH_CLOUD_BUCKET`, `AGENT_ORCH_CLOUD_TARGET` and `AGENT_ORCH_CLOUD_TOOLCHAIN_PROFILE` for the daemon when the environment leaves them unset, so you do not need to set them. The defaults point at the development cloud service, and the toolchain profile defaults to `standard`. A value you set replaces the default, and an empty value reads as unset, so `AGENT_ORCH_CLOUD_ORIGIN=""` turns the cloud off. The daemon reads these when it starts. A daemon that is already running keeps the values it started with, so to apply a change, quit the app and relaunch it. See [How variables reach the daemon](#how-variables-reach-the-daemon) for how a background daemon exits.
+
 | Variable | Meaning |
 | --- | --- |
 | `AGENT_ORCH_CLOUD_ORIGIN` | The control API origin: `https://` and a host, with no path. Unset refuses every `cloud.*` call. |
