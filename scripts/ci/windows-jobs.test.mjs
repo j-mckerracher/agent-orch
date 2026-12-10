@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { gatesFor } from "./gates.mjs";
@@ -198,11 +200,44 @@ test("a pull request runs only the pull-request jobs unless it is labeled, the r
   const pr = (labels, branch = "feat/DPES-1_x") => fullRun({ eventName: "pull_request", labels, branch }).full;
   assert.equal(fullRun({ eventName: "push", labels: null }).full, true, "a push to main runs every job");
   assert.equal(fullRun({ eventName: "schedule", labels: null }).full, true, "the nightly run runs every job");
+  assert.equal(fullRun({ eventName: "merge_group", labels: null }).full, true, "the merge queue runs every job");
+  const group = (changedFiles) => pick(selectGroups({ eventName: "merge_group", changedFiles }));
+  assert.deepEqual(group(["docs/cli.md"]), NONE, "a docs-only merge group runs only the harness");
+  assert.deepEqual(group(["crates/orchestrator-daemon/src/main.rs"]), ALL);
+  assert.deepEqual(group(null), ALL, "a merge group whose changes cannot be read runs every group");
   assert.equal(pr([]), false);
   assert.equal(pr(["something-else"]), false);
   assert.equal(pr([FULL_LABEL]), true);
   assert.equal(pr(null), true, "unreadable labels must not drop coverage");
   assert.equal(pr([], "release-please--branches--main"), true, "the release pull request is the release gate");
+});
+
+// The queue's group is classified from git between its base and head, in the checkout the `changes` job makes.
+test("the select command classifies a merge group by its base..head diff", () => {
+  const cli = fileURLToPath(new URL("./windows-jobs.mjs", import.meta.url));
+  const repo = mkdtempSync(join(tmpdir(), "merge-group-"));
+  const git = (...args) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...args], { cwd: repo, encoding: "utf8" }).trim();
+  const commit = (file) => {
+    mkdirSync(dirname(join(repo, file)), { recursive: true });
+    writeFileSync(join(repo, file), file);
+    git("add", file);
+    git("commit", "-q", "-m", file);
+    return git("rev-parse", "HEAD");
+  };
+  try {
+    git("init", "-q");
+    const base = commit("README.md");
+    const docs = commit("docs/cli.md");
+    const code = commit("crates/orchestrator-daemon/src/main.rs");
+    const select = (head) => execFileSync(process.execPath, [cli, "select", "--event", "merge_group", "--base-sha", base, "--head-sha", head], {
+      cwd: repo, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"],
+    });
+    assert.match(select(docs), /^engine=false$/m, "docs only");
+    assert.match(select(docs), /^macos=\[\]$/m);
+    assert.match(select(code), /^engine=true$/m, "a code change in the group");
+  } finally {
+    rmSync(repo, { recursive: true, force: true });
+  }
 });
 
 // A green pull-request-only run is the baseline of the next push. Adding the label and pushing a docs fix must still

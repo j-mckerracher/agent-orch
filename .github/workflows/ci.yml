@@ -6,12 +6,15 @@ name: ci
 # assignment-profile policy (scripts/ci/assignment-profile.mjs, applied by scripts/ci/windows-jobs.mjs); a follow-up
 # push runs only the groups its own delta reaches (scripts/ci/pr-delta.mjs), and every other event runs all of them.
 # Most tests run after merge: a pull request runs only the jobs marked `pr` in windows-jobs.mjs (builds, lints, the
-# Windows-only and macOS-only gates). The rest carry `needs.changes.outputs.full == 'true'` and run on the push to main,
-# nightly, manual runs, the release pull request and a pull request labeled `ci:full`.
+# Windows-only and macOS-only gates). The rest carry `needs.changes.outputs.full == 'true'` and run in the merge queue,
+# on the push to main, nightly, manual runs, the release pull request and a pull request labeled `ci:full`.
 # `gates (windows)` is the one verdict over all of them. See docs/release-ci.md.
 
 on:
   pull_request:
+  # The merge queue runs every job on the merge result before it lands, so a pull request that skipped the bulk of the
+  # tests is still tested before main moves. It needs the merge_queue rule on main (docs/release-ci.md).
+  merge_group:
   push:
     branches: [main]
   # Nightly on the default branch: every Windows job runs, including the installer, whatever changed.
@@ -57,8 +60,9 @@ jobs:
         env:
           EVENT_NAME: ${{ github.event_name }}
           EVENT_ACTION: ${{ github.event.action }}
-          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          # A merge-queue group has no pull request: its base and head classify its changes the same way.
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
           PR_BRANCH: ${{ github.head_ref }}
           REPO: ${{ github.repository }}

@@ -19,14 +19,14 @@
 //
 // Only a pull request is classified by its changed files: a docs-only change runs no group, and any other change runs
 // every group. A follow-up push (`synchronize`) runs the groups that its delta since the last green run reaches instead
-// (scripts/ci/pr-delta.mjs). Every other event (a push to main, a manual run, a release call) runs every Windows gate.
+// (scripts/ci/pr-delta.mjs). Every other event (the merge queue, a push to main, a manual run) runs every Windows gate.
 // The harness job always runs. A job that is not selected is skipped, and the aggregator accepts a skipped job only when
 // its group was not selected; a selected job must succeed.
 //
 // Most tests run after merge (DPES-1370). A pull request runs only the `pr` Windows jobs and `pr` macOS legs: the builds,
-// lints and Windows-only checks, and the macOS-only gates. The other jobs run on the push to main, nightly and manual
-// runs. A pull request with FULL_LABEL, the release pull request, and a pull request whose labels cannot be read run
-// every selected job (`full`).
+// lints and Windows-only checks, and the macOS-only gates. The other jobs run in the merge queue, on the push to main,
+// nightly and on manual runs. A pull request with FULL_LABEL, the release pull request, and a pull request whose labels
+// cannot be read run every selected job (`full`).
 import { execFileSync } from "node:child_process";
 import { appendFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
@@ -160,13 +160,15 @@ export const USAGE_SMOKE = { enabled: true };
 const ALL = { engine: true, tauri: true, desktop: true, package: true, smoke: true };
 const NONE = { engine: false, tauri: false, desktop: false, package: false, smoke: false };
 
-// A pull request whose changes the assignment-profile policy classifies as docs-only selects no group. Any other change,
-// and any change the policy cannot classify, selects every group. A follow-up push with a known delta selects only the
-// groups that delta reaches, when the change set itself is classified; every other pull request selects every group.
-// A full run never narrows to the delta: the last green run may have been a pull-request-only run, so a label added
-// after it must still cover what the earlier pushes changed.
+// A pull request or merge-queue group whose changes the assignment-profile policy classifies as docs-only selects no
+// group. Any other change, and any change the policy cannot classify, selects every group. A follow-up push with a known
+// delta selects only the groups that delta reaches, when the change set itself is classified; every other pull request
+// selects every group. A full run never narrows to the delta: the last green run may have been a pull-request-only run,
+// so a label added after it must still cover what the earlier pushes changed.
 export function selectGroups({ eventName, changedFiles, eventAction, deltaFiles, baselineChangedFiles, full = false }) {
-  if (eventName !== "pull_request") return { ...ALL, reason: `${eventName || "this event"} runs every Windows gate` };
+  if (eventName !== "pull_request" && eventName !== "merge_group") {
+    return { ...ALL, reason: `${eventName || "this event"} runs every Windows gate` };
+  }
   const { profile, reason } = classifyChangedPaths(changedFiles);
   if (profile === "docs-only") return { ...NONE, reason };
   const baselineWasDocsOnly = Array.isArray(baselineChangedFiles)
@@ -302,7 +304,10 @@ async function cli(argv) {
       : undefined;
     const picked = selectGroups({
       eventName,
-      changedFiles: pullRequest ? changedFilesFromGit() : null,
+      // A merge-queue group is the queue's base plus the queued pull requests: its changes are base..head.
+      changedFiles: pullRequest
+        ? changedFilesFromGit()
+        : eventName === "merge_group" ? changedFilesFromGit(process.cwd(), baseSha, optionalValue(rest, "--head-sha")) : null,
       eventAction,
       deltaFiles: delta.files,
       baselineChangedFiles,

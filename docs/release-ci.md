@@ -9,7 +9,7 @@ Versioning and the steps to release are in [RELEASE.md](RELEASE.md).
 
 | File | Runs on | Triggers | What it does |
 | --- | --- | --- | --- |
-| `.github/workflows/ci.yml` | `macos-15`, `windows-2025` | pull request, push to `main`, nightly, manual | Sets `core.autocrlf=false` and `core.longpaths=true`, then runs every native gate once with `CI=true`, its own target directory and an isolated test temp directory. The Windows gates run as parallel jobs that a pull request's changed files select (see [Windows jobs](#windows-jobs-and-what-a-pull-request-runs)). |
+| `.github/workflows/ci.yml` | `macos-15`, `windows-2025` | pull request, merge queue, push to `main`, nightly, manual | Sets `core.autocrlf=false` and `core.longpaths=true`, then runs every native gate once with `CI=true`, its own target directory and an isolated test temp directory. The Windows gates run as parallel jobs that a pull request's changed files select (see [Windows jobs](#windows-jobs-and-what-a-pull-request-runs)). |
 | `.github/workflows/linux-trial.yml` | `ubuntu-24.04` | nightly, manual, a pull request that edits it | A trial, not a gate: runs the Rust workspace's tests on Linux in eleven legs. The `orchestrator-daemon` unit tests run as 8 shards through `scripts/ci/cargo-shard.mjs --keep-going`, the way the macOS and Windows legs run them. The daemon integration tests, `orchestrator-store` and the rest of the workspace run under `cargo test --locked --no-fail-fast`. The pinned treehouse is checked against its upstream `checksums.txt`. It shows whether the portable tests that the Windows and macOS legs repeat could move to Linux. A leg whose tests do not build fails. A failing test does not fail the job: the job summary lists the failed tests and the job emits a warning. No branch protection rule requires it. |
 | `.github/workflows/audit.yml` | `ubuntu-24.04` | changes to manifests, lockfiles, `deny.toml` or the pinned sidecars, on a pull request and on a push to `main`; daily; manual | `cargo deny` for both manifests, `cargo audit` for both lockfiles, `npm audit --omit=dev --audit-level=high` for the shipped desktop tree (the dev tree is audited as a warning). `cargo-deny` and `cargo-audit` binaries are cached by `actions/cache`, keyed on their pinned versions, so a cache hit skips the `cargo install`. |
 | `.github/workflows/release.yml` | `macos-15`, `windows-2025`; `publish` on `ubuntu-latest` | tag `v*`; manual; dispatched by `release-please.yml` | Builds the macOS app and the Windows NSIS installer; it does not re-run `ci.yml` or `audit.yml`, because the release pull request's checks are the gate. Signs when secrets are present. Uploads each build's artifacts. For a `v*` tag with `publish` set (or a tag push), the `publish` job publishes the GitHub release (see [Publishing a release](#publishing-a-release)). |
@@ -92,7 +92,7 @@ The rules are the assignment-profile policy's (`docs/assignment-profile-policy-v
 To cut CI spend (DPES-1370), a pull request that is not docs-only runs only the jobs marked `pr` in
 `scripts/ci/windows-jobs.mjs`:
 
-| Before merge (every pull request) | After merge only (push to `main`, nightly, manual run) |
+| Before merge (every pull request) | In the merge queue, then after merge (push to `main`, nightly, manual run) |
 | --- | --- |
 | Windows: `harness`, `engine-build` (daemon, CLI and eval builds, `clippy-scoped`, `windows-transport-tests`, `p12-windows-checks`), `tauri-build` (Tauri build and clippy) | Windows: daemon tests (19 shards), store tests (7 shards), engine tests (a) and (b), tauri tests, desktop (vitest), desktop package (NSIS installer) |
 | macOS: `workspace-1`, `workspace-2`, `desktop-ui`, `desktop-e2e`, `desktop-package` | macOS: `daemon-unit-*`, `daemon-conv`, `daemon-int`, `store-*`, `crates`, `tauri` |
@@ -102,7 +102,14 @@ workspace tests, the desktop UI tests and the real-daemon e2e on macOS. It does 
 `orchestrator-store` or `orchestrator-ipc` suites or the Tauri tests on any platform. A regression in those shows up on
 `main` after the merge, at the latest in the nightly run.
 
-These pull requests run every selected job, like a push to `main` (a full run):
+**The merge queue runs every job.** A pull request joins the queue when it is approved and green, and `ci` runs on the
+`merge_group` event: a full run on the merge result. The group's changes (its base to its head) go through the same
+assignment-profile rules, so a docs-only group runs only the harness. Any other group runs every job. The pull request
+lands only if `gates (windows)` and `gates (macos)` pass there, so a pull request's skipped tests still run before `main`
+moves. This needs a ruleset on the default branch with the `merge_queue` rule and those two checks required. Until that
+ruleset is active, a merge does not wait for the full run, and the push to `main` is the first full run.
+
+These pull requests run every selected job before they reach the queue, like a push to `main` (a full run):
 
 - One labeled `ci:full`. Add the label, then re-run `ci` or push. The selection reads the labels live, and a full run
   chooses its groups from the whole change set, not only what the latest push changed.
