@@ -1065,6 +1065,11 @@ async fn monitor_agent(
             Ok(Some(AgentEvent::ProtocolError { message })) => {
                 eprintln!("Codex protocol error: {message}")
             }
+            Ok(Some(AgentEvent::ProviderCertificateError)) => {
+                supervision_error =
+                    Some("could not verify the model provider's TLS certificate".to_owned());
+                break;
+            }
             Ok(None) => {
                 supervision_error =
                     Some("agent event stream ended without a process exit event".to_string());

@@ -1629,6 +1629,100 @@ fn conversations_steer_interrupts_active_turn_and_starts_followup() {
     );
 }
 
+fn fake_omp_child(dir: &std::path::Path) -> std::path::PathBuf {
+    let source = dir.join("fake_omp_child.rs");
+    let program = dir.join(format!("fake_omp_child{}", std::env::consts::EXE_SUFFIX));
+    std::fs::write(
+        &source,
+        include_str!("../../orchestrator-agents/tests/fixtures/omp/fake_omp_child.rs"),
+    )
+    .unwrap();
+    assert!(std::process::Command::new("rustc")
+        .args(["--edition=2021", "-o"])
+        .arg(&program)
+        .arg(&source)
+        .status()
+        .unwrap()
+        .success());
+    program
+}
+
+#[test]
+fn omp_certificate_error_stops_the_child_and_records_a_failed_turn() {
+    use super::super::conversation_agent::{pump, Ends, PumpState, Run, OMP};
+    use orchestrator_agents::{
+        AgentHandle, AgentLaunchRequest, InteractiveAgentHandle, OmpAdapter,
+    };
+    use std::time::Duration;
+
+    let child_dir = tempfile::tempdir().unwrap();
+    let program = fake_omp_child(child_dir.path());
+    std::fs::write(
+        child_dir.path().join("script.jsonl"),
+        json!({
+            "type": "message_end",
+            "message": {
+                "role": "assistant",
+                "stopReason": "error",
+                "errorMessage": "TLS certificate verification failed for provider.example"
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let runtime = TestRuntime::omp(Mode::Hold);
+    let (_dir, api) = pinned(runtime.clone());
+    send(&api, global(), "Check the queue", "omp-certificate").unwrap();
+
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async {
+            let mut handle = OmpAdapter::with_program(&program)
+                .spawn_interactive(AgentLaunchRequest {
+                    program,
+                    args: Vec::new(),
+                    working_dir: child_dir.path().to_owned(),
+                    git_guard: orchestrator_runtime::GitGuard::None,
+                })
+                .await
+                .unwrap();
+            handle.send_turn("Check the queue", &[]).await.unwrap();
+            let (_tx, mut commands) = tokio::sync::mpsc::channel(1);
+            pump(
+                &mut handle,
+                Run {
+                    agent: OMP,
+                    ends: Ends::AtTurnEnd,
+                    timeout: Duration::from_secs(2),
+                    cancelled: &AtomicBool::new(false),
+                    commands: &mut commands,
+                    steers: None,
+                    own_tools: None,
+                },
+                &runtime.sink(),
+                &mut PumpState::new(),
+            )
+            .await;
+            let exit = tokio::time::timeout(Duration::from_secs(5), handle.wait())
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(matches!(exit, AgentExit::Cancelled { .. }));
+        });
+
+    let page = get(&api, global(), 0);
+    assert_eq!(kinds(&page), ["user_message", "turn_failed"]);
+    assert_eq!(page["turn"]["state"], "failed");
+    assert_eq!(page["turn"]["error_code"], "runtime_provider_certificate");
+    assert_eq!(
+        page["entries"][1]["error_code"],
+        "runtime_provider_certificate"
+    );
+    assert_eq!(page["entries"][1]["body"], "");
+}
+
 #[test]
 fn conversations_steer_delivers_natively_and_records_the_message() {
     use super::super::conversation_agent::{pump, Ends, PumpState, Run, OMP};
@@ -1653,22 +1747,7 @@ fn conversations_steer_delivers_natively_and_records_the_message() {
         use std::time::Duration;
 
         let child_dir = tempfile::tempdir().unwrap();
-        let source = child_dir.path().join("fake_omp_child.rs");
-        let program = child_dir
-            .path()
-            .join(format!("fake_omp_child{}", std::env::consts::EXE_SUFFIX));
-        std::fs::write(
-            &source,
-            include_str!("../../orchestrator-agents/tests/fixtures/omp/fake_omp_child.rs"),
-        )
-        .unwrap();
-        assert!(std::process::Command::new("rustc")
-            .args(["--edition=2021", "-o"])
-            .arg(&program)
-            .arg(&source)
-            .status()
-            .unwrap()
-            .success());
+        let program = fake_omp_child(child_dir.path());
         let runtime = TestRuntime::omp(Mode::Hold);
         let (_dir, api) = pinned(runtime.clone());
         let first = send(&api, global(), "initial", "omp-rpc-1").unwrap();

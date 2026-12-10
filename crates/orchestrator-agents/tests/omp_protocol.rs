@@ -100,6 +100,56 @@ async fn non_terminal_agent_end_does_not_finish_turn_and_prompt_result_false_doe
 }
 
 #[tokio::test]
+async fn distinguishes_provider_certificate_errors_before_the_agent_finishes() {
+    let dir = tempfile::tempdir().expect("dir");
+    let mut message = json!({
+        "role": "assistant",
+        "stopReason": "stop",
+        "errorMessage": "TLS certificate verification failed for provider.example"
+    });
+    let successful_message = json!({"type": "message_end", "message": message});
+    message["stopReason"] = json!("error");
+    let failed_message = json!({"type": "message_end", "message": message});
+    std::fs::write(
+        dir.path().join("script.jsonl"),
+        format!(
+            "{successful_message}\n{}\n---\n{failed_message}\n{}",
+            json!({"type": "agent_end", "isTerminal": true}),
+            json!({"type": "agent_end", "isTerminal": false}),
+        ),
+    )
+    .unwrap();
+
+    let mut handle = OmpAdapter::with_program(FAKE_OMP.1.clone())
+        .spawn_interactive(AgentLaunchRequest {
+            program: FAKE_OMP.1.clone(),
+            args: Vec::new(),
+            working_dir: dir.path().to_path_buf(),
+            git_guard: orchestrator_runtime::GitGuard::None,
+        })
+        .await
+        .expect("spawn");
+
+    assert!(matches!(
+        handle.next_event().await.unwrap(),
+        Some(AgentEvent::SessionStarted { .. })
+    ));
+    handle.send_turn("Reply normally", &[]).await.unwrap();
+    assert_eq!(
+        handle.next_event().await.unwrap(),
+        Some(AgentEvent::TurnFinished {
+            outcome: TurnOutcome::Success
+        })
+    );
+    handle.send_turn("Check the queue", &[]).await.unwrap();
+    assert_eq!(
+        handle.next_event().await.unwrap(),
+        Some(AgentEvent::ProviderCertificateError)
+    );
+    handle.cancel().await.unwrap();
+}
+
+#[tokio::test]
 async fn rpc_ui_auto_cancels_non_confirm_dialogs_and_surfaces_confirm() {
     let dir = tempfile::tempdir().expect("dir");
     let turn1 = [

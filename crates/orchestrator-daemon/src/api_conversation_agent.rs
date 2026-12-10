@@ -2871,6 +2871,12 @@ async fn apply(
             flush_thinking(&mut state.joined, out, &mut state.thinking_open);
             return Some(Ended::Exited);
         }
+        AgentEvent::ProviderCertificateError => {
+            let _ = handle.cancel().await;
+            drain(handle, out, state);
+            out.fail(RuntimeFailure::ProviderCertificate);
+            return Some(Ended::Stopped);
+        }
         AgentEvent::ProtocolError { message } => {
             let _ = handle.cancel().await;
             drain(handle, out, state);

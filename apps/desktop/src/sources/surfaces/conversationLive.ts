@@ -157,6 +157,8 @@ const FAILURE_TEXT: Record<string, string> = {
   runtime_failed: "The orchestrator runtime failed. The reply is incomplete or missing.",
   runtime_provider_limit:
     "The orchestrator's agent refused the turn: its usage or spending limit is reached. Raise the limit or choose another agent in Settings. No reply was produced.",
+  runtime_provider_certificate:
+    "The orchestrator could not verify the model provider's TLS certificate. Check the certificate trust settings for MCAO or choose another model.",
   runtime_timeout: "The orchestrator took too long to answer and was stopped. The reply is incomplete or missing.",
   runtime_busy: "The orchestrator is already answering other conversations. Try again in a moment.",
   reply_too_large: "The reply was larger than the daemon allows and was dropped.",

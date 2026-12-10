@@ -559,6 +559,19 @@ impl OmpHandle {
             if let Some(report) = omp_message_end_usage(object) {
                 self.usage.push(report);
             }
+            if self.mode == OmpMode::RpcUi
+                && self.turn_open
+                && object.get("message").is_some_and(|message| {
+                    message["role"].as_str() == Some("assistant")
+                        && message["stopReason"].as_str() == Some("error")
+                        && message["errorMessage"].as_str().is_some_and(|error| {
+                            error.starts_with("TLS certificate verification failed for ")
+                        })
+                })
+            {
+                self.queued_events
+                    .push_back(AgentEvent::ProviderCertificateError);
+            }
             return Ok(None);
         }
 

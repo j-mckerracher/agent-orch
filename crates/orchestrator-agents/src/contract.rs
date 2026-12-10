@@ -109,6 +109,7 @@ pub enum AgentEvent {
     ProtocolError {
         message: String,
     },
+    ProviderCertificateError,
     /// One raw stderr line. Diagnostic only: never a turn outcome, and not
     /// agent liveness or usage.
     StderrLine {

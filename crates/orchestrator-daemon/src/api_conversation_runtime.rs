@@ -221,6 +221,7 @@ pub(crate) enum RuntimeFailure {
     /// The agent's provider refused the turn for a spend, usage, rate or quota limit.
     /// The agent's own text decides it (DPES-1106); only the code is stored.
     ProviderLimit,
+    ProviderCertificate,
     Timeout,
     Busy,
     /// The catalog refused the message's choice; the reason sets the code.
@@ -245,6 +246,7 @@ impl RuntimeFailure {
             Self::RuntimeChanged => "runtime_changed",
             Self::Failed => "runtime_failed",
             Self::ProviderLimit => "runtime_provider_limit",
+            Self::ProviderCertificate => "runtime_provider_certificate",
             Self::Timeout => "runtime_timeout",
             Self::Busy => "runtime_busy",
             Self::Refused(reason) => refusal_code(*reason),

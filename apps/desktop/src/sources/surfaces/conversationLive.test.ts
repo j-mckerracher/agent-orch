@@ -280,6 +280,13 @@ describe("mapEntries", () => {
     );
   });
 
+  it("explains a provider certificate failure and how to recover", () => {
+    const entries = mapEntries([wire(1, "t1", "user_message", "hi"), wire(2, "t1", "turn_failed", "", "runtime_provider_certificate")]);
+    expect(entries[1]!.text).toBe(
+      "The orchestrator could not verify the model provider's TLS certificate. Check the certificate trust settings for MCAO or choose another model.",
+    );
+  });
+
   it("says the agent took no images, and offers the way out", () => {
     const entries = mapEntries([wire(1, "t1", "user_message", "hi"), wire(2, "t1", "turn_failed", "", "images_unsupported")]);
     expect(entries[1]).toMatchObject({ kind: "status", role: "system", errorCode: "images_unsupported" });

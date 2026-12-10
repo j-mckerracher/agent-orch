@@ -22,6 +22,7 @@ The message shows a failure reason. These are the common ones:
 | --- | --- |
 | Orchestrator runtime unavailable | No agent CLI could be launched. Install one, or set `AGENT_ORCH_*_PROGRAM` ([Configuration](configuration.md#agent-programs)). |
 | The chosen agent is not signed in | Sign in to the CLI. For Copilot, run `copilot login`. |
+| The orchestrator could not verify the model provider's TLS certificate | If your network inspects TLS, use the approved CA bundle for the process that launches MCAO. For OMP, set `NODE_EXTRA_CA_CERTS` to that bundle before launching MCAO, or choose a different model. Keep TLS verification enabled. |
 | The orchestrator took too long to answer | Raise `AGENT_ORCH_CONVERSATION_TIMEOUT_MS`. |
 | The orchestrator runtime is not pinned to a version | Add the version to `AGENT_ORCH_CONVERSATION_PINS`. |
 | This permission level is not available for chat | Choose another level. Extended is not available for chat. |
