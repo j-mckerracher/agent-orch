@@ -288,7 +288,7 @@ impl SqliteStore {
     pub fn get_approval(&self, id: &str) -> Result<Approval, ApprovalError> {
         validate_approval_id(id)?;
         let id = id.to_owned();
-        approval_call(self, move |pool| async move {
+        approval_call_read(self, move |pool| async move {
             let row = sqlx::query(
                 "SELECT id, task_id, action, status, granted_by FROM approvals WHERE id = ?",
             )
@@ -304,7 +304,7 @@ impl SqliteStore {
     }
     /// Lists all approvals that still await an allowlisted decision.
     pub fn pending_approvals(&self) -> Result<Vec<Approval>, ApprovalError> {
-        approval_call(self, move |pool| async move {
+        approval_call_read(self, move |pool| async move {
             let rows = sqlx::query(
                 "SELECT id, task_id, action, status, granted_by FROM approvals \
                  WHERE status = 'requested' ORDER BY id",
@@ -326,7 +326,7 @@ impl SqliteStore {
     pub fn approval_events(&self, id: &str) -> Result<Vec<ApprovalEvent>, ApprovalError> {
         validate_approval_id(id)?;
         let id = id.to_owned();
-        approval_call(self, move |pool| async move {
+        approval_call_read(self, move |pool| async move {
             let exists = sqlx::query_scalar::<_, i64>(
                 "SELECT EXISTS (SELECT 1 FROM approvals WHERE id = ?)",
             )
@@ -373,6 +373,20 @@ where
 {
     store
         .call(move |pool| async move { Ok(operation(pool).await) })
+        .map_err(persistence)?
+}
+
+fn approval_call_read<T, F, Fut>(
+    store: &SqliteStore,
+    operation: F,
+) -> Result<T, ApprovalError>
+where
+    T: Send + 'static,
+    F: FnOnce(SqlitePool) -> Fut + Send + 'static,
+    Fut: Future<Output = Result<T, ApprovalError>> + Send + 'static,
+{
+    store
+        .call_read(move |pool| async move { Ok(operation(pool).await) })
         .map_err(persistence)?
 }
 

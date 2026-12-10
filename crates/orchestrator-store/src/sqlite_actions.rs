@@ -273,7 +273,7 @@ impl SqliteStore {
     ) -> Result<Vec<ActionProposal>, StoreError> {
         let scope = target.id();
         let limit = i64::try_from(limit).unwrap_or(i64::MAX);
-        self.call(move |pool| async move {
+        self.call_read(move |pool| async move {
             let rows = sqlx::query(concat!(
                 "SELECT ",
                 proposal_columns!(),
@@ -302,7 +302,7 @@ impl SqliteStore {
         let scope = target.id();
         let state = state.as_str().to_owned();
         let limit = i64::try_from(limit).unwrap_or(i64::MAX);
-        self.call(move |pool| async move {
+        self.call_read(move |pool| async move {
             let rows = sqlx::query(concat!(
                 "SELECT ",
                 proposal_columns!(),
@@ -329,7 +329,7 @@ impl SqliteStore {
     ) -> Result<Vec<RoutedTask>, StoreError> {
         let workstream_id = workstream_id.to_owned();
         let limit = i64::try_from(limit).unwrap_or(i64::MAX);
-        self.call(move |pool| async move {
+        self.call_read(move |pool| async move {
             let rows = sqlx::query(
                 "SELECT p.result_ref, p.updated_at FROM action_proposals p \
                  JOIN workstream_tasks w ON w.task_id = p.result_ref AND w.workstream_id = ? \
@@ -359,7 +359,7 @@ impl SqliteStore {
         limit: usize,
     ) -> Result<Vec<ActionProposal>, StoreError> {
         let limit = i64::try_from(limit).unwrap_or(i64::MAX);
-        self.call(move |pool| async move {
+        self.call_read(move |pool| async move {
             let rows = sqlx::query(concat!(
                 "SELECT ",
                 proposal_columns!(),
@@ -378,7 +378,7 @@ impl SqliteStore {
     /// One proposal by id, or `None` when no such proposal exists.
     pub fn action_proposal(&self, id: &str) -> Result<Option<ActionProposal>, StoreError> {
         let id = id.to_owned();
-        self.call(move |pool| async move {
+        self.call_read(move |pool| async move {
             sqlx::query(concat!(
                 "SELECT ",
                 proposal_columns!(),
@@ -395,7 +395,7 @@ impl SqliteStore {
     /// Every state change of one proposal, oldest first.
     pub fn action_proposal_events(&self, id: &str) -> Result<Vec<ProposalEvent>, StoreError> {
         let id = id.to_owned();
-        self.call(move |pool| async move {
+        self.call_read(move |pool| async move {
             let rows = sqlx::query(
                 "SELECT sequence, proposal_id, scope, from_state, to_state, actor, digest, \
                  error_code, result_ref, created_at \
@@ -419,7 +419,7 @@ impl SqliteStore {
         limit: usize,
     ) -> Result<Vec<(ActionProposal, i64)>, StoreError> {
         let limit = i64::try_from(limit).unwrap_or(i64::MAX);
-        self.call(move |pool| async move {
+        self.call_read(move |pool| async move {
             let mut connection = pool.acquire().await?;
             let created = sqlx::query(
                 "SELECT proposal_id, sequence FROM action_proposal_events \
@@ -459,7 +459,7 @@ impl SqliteStore {
     /// has not been approved.
     pub fn proposal_approver(&self, id: &str) -> Result<Option<String>, StoreError> {
         let id = id.to_owned();
-        self.call(move |pool| async move {
+        self.call_read(move |pool| async move {
             let actor: Option<String> = sqlx::query_scalar(
                 "SELECT actor FROM action_proposal_events \
                  WHERE proposal_id = ? AND to_state = 'approved' ORDER BY sequence DESC LIMIT 1",
@@ -476,7 +476,7 @@ impl SqliteStore {
     /// block share one cap (DPES-1360).
     pub fn turn_autonomous_approvals(&self, turn_id: &str) -> Result<usize, StoreError> {
         let turn_id = turn_id.to_owned();
-        self.call(move |pool| async move {
+        self.call_read(move |pool| async move {
             let approved: i64 = sqlx::query_scalar(
                 "SELECT COUNT(DISTINCT e.proposal_id) FROM action_proposal_events e \
                  JOIN action_proposals p ON p.id = e.proposal_id \
@@ -507,7 +507,7 @@ impl SqliteStore {
     /// Approved proposals, in the order they were stored. Startup reconcile executes
     /// these; a pending proposal is never returned.
     pub fn approved_action_proposals(&self) -> Result<Vec<ActionProposal>, StoreError> {
-        self.call(move |pool| async move {
+        self.call_read(move |pool| async move {
             let rows = sqlx::query(concat!(
                 "SELECT ",
                 proposal_columns!(),

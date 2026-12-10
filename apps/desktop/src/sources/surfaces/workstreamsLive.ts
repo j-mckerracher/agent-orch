@@ -171,6 +171,7 @@ export function createLiveWorkstreams(
       throw new DaemonError("invalid-params", "Fixture ids are never sent to the daemon.");
     }
     const key = keys.keyFor(scope, JSON.stringify(fingerprint));
+    inFlight = null;
     try {
       const result = await send(key);
       keys.settle(scope, null);
@@ -178,12 +179,18 @@ export function createLiveWorkstreams(
     } catch (error) {
       keys.settle(scope, asDaemonError(error));
       throw error;
+    } finally {
+      inFlight = null;
     }
   }
 
-  return {
-    workstreams: () =>
-      guarded(provenance, now, async () => {
+  // Simultaneous callers share one read; a call arriving after a mutation or later mid-flight queues one trailing read.
+  let inFlight: { promise: Promise<SurfaceResult<Workstream[]>>; startedAt: number } | null = null;
+  let trailing: Promise<SurfaceResult<Workstream[]>> | null = null;
+  const runRead = (): Promise<SurfaceResult<Workstream[]>> => {
+    const entry = {
+      startedAt: now(),
+      promise: guarded(provenance, now, async () => {
         const api = connection.api();
         const list = await api.workstreamsList();
         const details = await Promise.allSettled(list.map((item) => api.workstreamsGet(item.id)));
@@ -203,7 +210,29 @@ export function createLiveWorkstreams(
             ? workstreamOf(item, detail.value, tasks, nowMs)
             : unreadWorkstream(item, asDaemonError(detail.reason));
         });
+      }).finally(() => {
+        if (inFlight === entry) inFlight = null;
       }),
+    };
+    inFlight = entry;
+    return entry.promise;
+  };
+  return {
+    workstreams: () => {
+      if (!inFlight) return runRead();
+      if (now() - inFlight.startedAt < 50) return inFlight.promise;
+      trailing ??= inFlight.promise.then(
+        () => {
+          trailing = null;
+          return runRead();
+        },
+        () => {
+          trailing = null;
+          return runRead();
+        },
+      );
+      return trailing;
+    },
 
     create: (title, summary, repositories) =>
       mutate("ws:create", [title, summary, repositories], [...(repositories ?? [])], async (key) => {

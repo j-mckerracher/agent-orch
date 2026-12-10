@@ -96,7 +96,7 @@ impl SqliteStore {
     }
     /// Returns the current global event cursor, or zero for an empty journal.
     pub fn latest_event_sequence(&self) -> Result<i64, StoreError> {
-        self.call(|pool| async move {
+        self.call_read(|pool| async move {
             Ok(sqlx::query_scalar::<_, i64>(
                 "SELECT COALESCE(MAX(sequence), 0) FROM durable_events",
             )
@@ -109,7 +109,7 @@ impl SqliteStore {
     /// the database and changes when the database file is replaced, so a resume
     /// cursor issued by another journal can be detected.
     pub fn store_epoch(&self) -> Result<String, StoreError> {
-        self.call(|pool| async move {
+        self.call_read(|pool| async move {
             Ok(
                 sqlx::query_scalar::<_, String>("SELECT epoch FROM store_identity WHERE id = 1")
                     .fetch_one(&pool)

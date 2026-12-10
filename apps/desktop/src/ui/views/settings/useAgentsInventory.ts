@@ -23,7 +23,7 @@ export function useAgentsInventory(): { live: boolean; inventory: Load<Inventory
         return { state: "error", message: `${presentError(failed).reason} (${failed.kind}: ${failed.message})` };
       }
     },
-    `agents-inventory:${live}:${nonce}`,
+    `agents-inventory:${live}#${nonce}`,
     sources.agents.provenance,
   );
   return { live, inventory: asLoad(source, (list) => list), reload: () => setNonce((n) => n + 1) };

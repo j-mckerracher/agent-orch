@@ -71,7 +71,7 @@ export function useTaskActions(row: WorkRow, live: boolean): { items: MenuItem[]
         void write(stop, "Forcing the task to start", async () => {
           const result = await data.forceStartTask(row.id);
           if (!result.ok) throw result.error;
-          void data.watchTask(row.id);
+          void data.reloadTask(row.id);
           return "The daemon accepted the force start. The task leaves the queue when it launches.";
         }),
     });
@@ -87,12 +87,12 @@ export function useTaskActions(row: WorkRow, live: boolean): { items: MenuItem[]
           "Reassigning the task",
           async () => {
             await retry(ref);
-            void data.watchTask(row.id);
+            void data.reloadTask(row.id);
             void data.refreshAll();
             return "The request for a new attempt was accepted by the daemon.";
           },
           () => {
-            void data.watchTask(row.id);
+            void data.reloadTask(row.id);
             void data.refreshAll();
           },
         ),

@@ -192,7 +192,7 @@ function DefaultsForm({ model, saved }: { model: SettingsModel; saved: DispatchD
   const id = useId();
   const [reloads, setReloads] = useState(0);
   const [coldRetries, setColdRetries] = useState(0);
-  const catalog = useSurface(() => surfaces.models.catalog(), `dispatch-models:${reloads}`, surfaces.models.provenance, {
+  const catalog = useSurface(() => surfaces.models.catalog(), `dispatch-models#${reloads}`, surfaces.models.provenance, {
     reloadOn: coldRetries,
   });
   const [typed, setTyped] = useState<DispatchDefaults | null>(null);

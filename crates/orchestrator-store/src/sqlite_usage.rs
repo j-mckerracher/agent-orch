@@ -475,7 +475,7 @@ impl SqliteStore {
     /// Estimated receipts are left out: they are not a provider report.
     pub fn usage_receipts_for_task(&self, task_id: &str) -> Result<Vec<UsageReceipt>, StoreError> {
         let task_id = task_id.to_owned();
-        self.call(move |pool| async move {
+        self.call_read(move |pool| async move {
             let rows = sqlx::query(
                 "SELECT session_id, receipt_key, window_start_ms, window_end_ms, reported_at_ms, input_tokens, cache_read_tokens, cache_write_tokens, output_tokens, reasoning_tokens, cost_nanos, currency, model, api_calls, first_prompt_tokens, peak_prompt_tokens FROM usage_receipts WHERE task_id = ? AND source = 'provider_reported' ORDER BY reported_at_ms, sequence",
             )
@@ -532,7 +532,7 @@ impl SqliteStore {
         }
         let start = to_i64(start_ms)?;
         let end = to_i64(end_ms)?;
-        self.call(move |pool| async move {
+        self.call_read(move |pool| async move {
             let started = sqlx::query(
                 "SELECT s.adapter AS adapter, s.task_id AS task_id, s.id AS session_id FROM sessions s JOIN durable_events e ON e.task_id = s.task_id AND e.session_id = s.id AND e.kind = 'session.created' WHERE CAST(strftime('%s', e.created_at) AS INTEGER) * 1000 >= ? AND CAST(strftime('%s', e.created_at) AS INTEGER) * 1000 < ?",
             )

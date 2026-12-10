@@ -161,6 +161,7 @@ export function TaskDetail({ projectId, taskId, questionId }: { projectId: strin
 
   useEffect(() => {
     void data.watchTask(taskId);
+    return () => data.unwatchTask(taskId);
   }, [data, taskId]);
 
   const detail = taskDetails[taskId] ?? { status: "idle" as const, data: null, error: null };
@@ -179,7 +180,7 @@ export function TaskDetail({ projectId, taskId, questionId }: { projectId: strin
         connected={gate.connected}
         isEmpty={() => false}
         emptyText=""
-        onRetry={() => void data.watchTask(taskId)}
+        onRetry={() => void data.reloadTask(taskId)}
       >
         {(record) => <TaskView projectId={projectId} taskId={taskId} questionId={questionId} record={record} />}
       </LoadableRegion>
@@ -222,6 +223,7 @@ function TaskView({ projectId, taskId, questionId, record }: { projectId: string
     if (sessionId === null) return;
     void data.watchSession(taskId, sessionId);
     void data.loadTimeline(taskId, sessionId, "reset");
+    return () => data.unwatchSession(taskId, sessionId);
   }, [data, taskId, sessionId]);
 
   const timeline = sessionId ? timelines[timelineKey(taskId, sessionId)] : undefined;
@@ -237,13 +239,13 @@ function TaskView({ projectId, taskId, questionId, record }: { projectId: string
       } catch (error) {
         const failure = asDaemonError(error);
         if (failure.committed) {
-          void data.watchTask(taskId);
+          void data.reloadTask(taskId);
           void data.refreshAll();
           return { kind: "committed", text: failureText("Retrying the task", failure) };
         }
         return { kind: "failed", text: failureText("Retrying the task", failure) };
       }
-      void data.watchTask(taskId);
+      void data.reloadTask(taskId);
       void data.refreshAll();
       return { kind: "saved", text: "The retry request was accepted by the daemon." };
     });
@@ -280,12 +282,12 @@ function TaskView({ projectId, taskId, questionId, record }: { projectId: string
       const result = await data.cancelTask(taskId);
       if (!result.ok) {
         if (result.error.committed) {
-          void data.watchTask(taskId);
+          void data.reloadTask(taskId);
           return { kind: "committed", text: failureText("Canceling the task", result.error) };
         }
         return { kind: "failed", text: failureText("Canceling the task", result.error) };
       }
-      void data.watchTask(taskId);
+      void data.reloadTask(taskId);
       return {
         kind: "saved",
         text: `Cancel request acknowledged; the daemon now records the task as ${stateLabel(result.value.state)}. This is not proof that any process has stopped.`,

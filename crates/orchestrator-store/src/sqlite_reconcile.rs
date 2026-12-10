@@ -16,7 +16,7 @@ use crate::{SqliteStore, StoreError};
 impl SqliteStore {
     /// Lists every persisted workspace in stable task and insertion order (`rowid`).
     pub fn list_workspaces(&self) -> Result<Vec<Workspace>, StoreError> {
-        self.call(|pool| async move {
+        self.call_read(|pool| async move {
             let rows = sqlx::query(
                 "SELECT id, task_id, path, branch, base_commit FROM workspaces \
                  ORDER BY task_id, rowid",
@@ -70,7 +70,7 @@ impl SqliteStore {
         task_id: &str,
     ) -> Result<Vec<(String, ModelSelection)>, StoreError> {
         let task_id = task_id.to_owned();
-        self.call(move |pool| async move {
+        self.call_read(move |pool| async move {
             let rows: Vec<(String, Option<String>, Option<String>)> = sqlx::query_as(
                 "SELECT id, launch_model, launch_effort FROM sessions WHERE task_id = ?",
             )

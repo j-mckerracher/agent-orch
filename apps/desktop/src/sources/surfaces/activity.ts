@@ -344,20 +344,49 @@ function taskListSnapshotOf(reading: Extract<Reading, { source: "tasks.list" }>)
   };
 }
 
+async function readActivity(connection: ConnectionManager, now: () => number): Promise<SurfaceResult<ActivitySnapshot>> {
+  let provenance = EMPTY_PROVENANCE;
+  try {
+    const reading = await read(connection);
+    if (reading.source === "failure") return failure(reading.error, reading.provenance, now);
+    provenance = reading.source === "tasks.list" ? TASK_LIST_PROVENANCE : PROVENANCE;
+    const at = observation(now());
+    return okResult(provenance, snapshotOf(reading, at), at);
+  } catch (error) {
+    return failure(error, provenance, now);
+  }
+}
+
 export function createDerivedActivity(connection: ConnectionManager, now: () => number): ActivitySource {
+  // Simultaneous callers share one read; a call arriving later mid-flight queues one trailing read so state changes are not missed.
+  let inFlight: { promise: Promise<SurfaceResult<ActivitySnapshot>>; startedAt: number } | null = null;
+  let trailing: Promise<SurfaceResult<ActivitySnapshot>> | null = null;
+  const runRead = (): Promise<SurfaceResult<ActivitySnapshot>> => {
+    const entry = {
+      startedAt: now(),
+      promise: readActivity(connection, now).finally(() => {
+        if (inFlight === entry) inFlight = null;
+      }),
+    };
+    inFlight = entry;
+    return entry.promise;
+  };
   return {
     provenance: PROVENANCE,
-    async activity() {
-      let provenance = EMPTY_PROVENANCE;
-      try {
-        const reading = await read(connection);
-        if (reading.source === "failure") return failure(reading.error, reading.provenance, now);
-        provenance = reading.source === "tasks.list" ? TASK_LIST_PROVENANCE : PROVENANCE;
-        const at = observation(now());
-        return okResult(provenance, snapshotOf(reading, at), at);
-      } catch (error) {
-        return failure(error, provenance, now);
-      }
+    activity() {
+      if (!inFlight) return runRead();
+      if (now() - inFlight.startedAt < 50) return inFlight.promise;
+      trailing ??= inFlight.promise.then(
+        () => {
+          trailing = null;
+          return runRead();
+        },
+        () => {
+          trailing = null;
+          return runRead();
+        },
+      );
+      return trailing;
     },
     simulatePauseDispatch: () => Promise.reject(fixtureOnly("pause of dispatch")),
     simulateStop: () => Promise.reject(fixtureOnly("stop")),

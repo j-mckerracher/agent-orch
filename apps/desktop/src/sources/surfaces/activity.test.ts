@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { ALL_CAPABILITIES } from "../../daemon/types";
 import { FakeDaemon, mkApproval, mkTask } from "../../test/fakeDaemon";
 import { fakeQueueSnapshot, DEFAULT_QUEUE_SETTINGS } from "../../test/queueSnapshot";
+import { createDerivedActivity } from "./activity";
 import { ALPHA, BETA, connect } from "./testkit";
 import type { ActivitySnapshot } from "./types";
 
@@ -423,6 +424,35 @@ describe("live D11 activity adapter", () => {
       expect(result).toMatchObject({ provenance: { kind: "daemon", methods: [] } });
       expect(fake.callsTo("queue.snapshot")).toHaveLength(0);
     });
+  });
+
+  it("shares one snapshot read between concurrent calls, then reads again once it settles", async () => {
+    const fake = new FakeDaemon();
+    const connected = await connect(fake);
+    stops.push(connected.stop);
+    const source = connected.surfaces.activity;
+    const [first, second] = await Promise.all([source.activity(), source.activity()]);
+    expect(second).toBe(first);
+    expect(fake.callsTo("queue.snapshot")).toHaveLength(1);
+    await source.activity();
+    expect(fake.callsTo("queue.snapshot")).toHaveLength(2);
+  });
+
+  it("queues one trailing read when a later call arrives mid-flight after the coalesce window", async () => {
+    const fake = new FakeDaemon();
+    let clock = 1_000;
+    const connected = await connect(fake);
+    stops.push(connected.stop);
+    const source = createDerivedActivity(connected.connection, () => clock);
+    fake.delayNext("queue.snapshot", 40);
+    const first = source.activity();
+    clock += 100;
+    const second = source.activity();
+    const third = source.activity();
+    const [r1, r2, r3] = await Promise.all([first, second, third]);
+    expect(r2).not.toBe(r1);
+    expect(r3).toBe(r2);
+    expect(fake.callsTo("queue.snapshot")).toHaveLength(2);
   });
 
   it("rejects the fixture-only simulate calls", async () => {

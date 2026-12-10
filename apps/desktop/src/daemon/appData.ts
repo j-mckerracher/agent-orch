@@ -174,7 +174,7 @@ export class AppData extends Store<AppDataSnapshot> {
   private timer: ReturnType<typeof setTimeout> | null = null;
   private proposalsTimer: ReturnType<typeof setInterval> | null = null;
   private readonly detach: Array<() => void> = [];
-  private readonly watched = new Map<string, () => Promise<void>>();
+  private readonly watched = new Map<string, { reload: () => Promise<void>; holders: number }>();
   private readonly timelineLoads = new Map<string, number>();
   private readonly outputLoads = new Map<string, number>();
   private proposalsLoads = 0;
@@ -246,7 +246,7 @@ export class AppData extends Store<AppDataSnapshot> {
           this.loadProposals(),
           this.loadHolds(),
           this.loadQuestions(),
-          ...[...this.watched.values()].map((reload) => reload()),
+          ...[...this.watched.values()].map(({ reload }) => reload()),
         ]);
       } while (this.dirty);
     } finally {
@@ -350,23 +350,48 @@ export class AppData extends Store<AppDataSnapshot> {
     }
   }
 
-  /** Loads `tasks.get` and `sessions.list` for a task and keeps them fresh. */
-  watchTask(taskId: string): Promise<void> {
-    const reload = () =>
-      Promise.all([
-        this.loadKeyed("taskDetails", taskId, (api) => api.tasksGet(taskId)),
-        this.loadKeyed("taskSessions", taskId, (api) => api.sessionsList(taskId)),
-      ]).then(() => undefined);
-    this.watched.set(`task:${taskId}`, reload);
-    return reload();
+  /** Loads `tasks.get` and `sessions.list` for a task once without registering a refresh holder. */
+  reloadTask(taskId: string): Promise<void> {
+    return Promise.all([
+      this.loadKeyed("taskDetails", taskId, (api) => api.tasksGet(taskId)),
+      this.loadKeyed("taskSessions", taskId, (api) => api.sessionsList(taskId)),
+    ]).then(() => undefined);
   }
 
-  /** Loads `sessions.get` for a recorded session and keeps it fresh. */
+  /** Loads `tasks.get` and `sessions.list` for a task and keeps them fresh until every watch of it is released. */
+  watchTask(taskId: string): Promise<void> {
+    return this.watch(`task:${taskId}`, () => this.reloadTask(taskId));
+  }
+
+  /** Releases one `watchTask`; the task stops reloading once no watch of it remains. */
+  unwatchTask(taskId: string): void {
+    this.unwatch(`task:${taskId}`);
+  }
+
+  /** Loads `sessions.get` for a recorded session and keeps it fresh until every watch of it is released. */
   watchSession(taskId: string, sessionId: string): Promise<void> {
     const key = timelineKey(taskId, sessionId);
     const reload = () => this.loadKeyed("sessionDetails", key, (api) => api.sessionsGet(taskId, sessionId));
-    this.watched.set(`session:${key}`, reload);
+    return this.watch(`session:${key}`, reload);
+  }
+
+  /** Releases one `watchSession`; the session stops reloading once no watch of it remains. */
+  unwatchSession(taskId: string, sessionId: string): void {
+    this.unwatch(`session:${timelineKey(taskId, sessionId)}`);
+  }
+
+  private watch(id: string, reload: () => Promise<void>): Promise<void> {
+    const entry = this.watched.get(id);
+    if (entry) entry.holders += 1;
+    else this.watched.set(id, { reload, holders: 1 });
     return reload();
+  }
+
+  private unwatch(id: string): void {
+    const entry = this.watched.get(id);
+    if (!entry) return;
+    entry.holders -= 1;
+    if (entry.holders === 0) this.watched.delete(id);
   }
 
   private async loadKeyed<N extends KeyedName>(

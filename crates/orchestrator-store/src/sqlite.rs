@@ -2,9 +2,10 @@
 //!
 //! `SqliteStore::new` opens one SQLx pool connection, configures WAL, foreign
 //! keys, and a five-second busy timeout, then applies embedded migrations.
-//! Synchronous store calls run on one Tokio worker per handle. SQLite process
-//! transactions do not establish a power-loss durability guarantee.
-//! Updated: 2026-11-07T22:33:30-07:00.
+//! Write calls run on one Tokio worker per handle. Read-only calls run on a separate
+//! read-only WAL pool, so they never queue behind writes and can overlap them. SQLite
+//! process transactions do not establish a power-loss durability guarantee.
+//! Updated: 2026-12-10T08:46:39-08:00.
 
 use std::future::Future;
 use std::path::Path;
@@ -27,14 +28,18 @@ type DbJob = Box<dyn FnOnce(&tokio::runtime::Runtime, &SqlitePool) + Send + 'sta
 /// Register each task's project and any parent or dependency tasks before
 /// creating that task. Foreign keys reject missing references.
 ///
-/// Calls on one handle run in order on its worker thread. Separate handles use
-/// separate SQLite connections and rely on SQLite's busy timeout to serialize
-/// writers. Dropping the last handle closes its pool and joins its worker.
+/// Write calls on one handle run in order on its worker thread. Read-only calls run
+/// concurrently on the handle's read-only pool. Separate handles use separate SQLite
+/// connections and rely on SQLite's busy timeout to serialize writers. Dropping the
+/// last handle closes its pools and joins its worker.
 ///
-/// Updated: 2026-11-07T22:33:30-07:00.
+/// Updated: 2026-12-10T08:46:39-08:00.
 pub struct SqliteStore {
     sender: Option<SyncSender<DbJob>>,
     worker: Option<JoinHandle<()>>,
+    /// Runs read-only queries on `read_pool`. `drop` takes it to shut it down without blocking.
+    read_runtime: Option<tokio::runtime::Runtime>,
+    read_pool: SqlitePool,
     /// Where the next request-row sweep resumes (`release_finished_cloud_requests`). Kept in memory: after a restart
     /// the sweep starts from the first row.
     pub(crate) cloud_sweep_cursor: AtomicI64,
@@ -65,6 +70,10 @@ impl SqliteStore {
         let (sender, receiver) = mpsc::sync_channel(0);
         let (ready_sender, ready_receiver) = mpsc::sync_channel(1);
         let sidecars = [sidecar_path(&path, "-wal"), sidecar_path(&path, "-shm")];
+        let read_options = SqliteConnectOptions::new()
+            .filename(&path)
+            .read_only(true)
+            .busy_timeout(Duration::from_secs(5));
         let worker = thread::Builder::new()
             .name("orchestrator-sqlite".to_owned())
             .spawn(move || run_worker(path, receiver, ready_sender))?;
@@ -77,9 +86,30 @@ impl SqliteStore {
                 for sidecar in &sidecars {
                     orchestrator_private_fs::restrict_to_owner(sidecar)?;
                 }
+                let read_runtime = tokio::runtime::Builder::new_multi_thread()
+                    .worker_threads(2)
+                    .thread_name("orchestrator-sqlite-read")
+                    .enable_all()
+                    .build()?;
+                let connect = async move {
+                    SqlitePoolOptions::new()
+                        .max_connections(4)
+                        .connect_with(read_options)
+                        .await
+                        .map_err(StoreError::Database)
+                };
+                let read_pool = match run_on_read_runtime(&read_runtime, connect) {
+                    Ok(pool) => pool,
+                    Err(error) => {
+                        read_runtime.shutdown_background();
+                        return Err(error);
+                    }
+                };
                 Ok(Self {
                     sender: Some(sender),
                     worker: Some(worker),
+                    read_runtime: Some(read_runtime),
+                    read_pool,
                     cloud_sweep_cursor: AtomicI64::new(0),
                     cloud_sweep_pass_end: AtomicI64::new(0),
                 })
@@ -114,10 +144,33 @@ impl SqliteStore {
             .recv()
             .map_err(|_| StoreError::WorkerStopped)?
     }
+
+    /// Runs one read-only operation on the read pool. Reads run concurrently in WAL mode and
+    /// never queue behind the write worker.
+    pub(crate) fn call_read<T, F, Fut>(&self, operation: F) -> Result<T, StoreError>
+    where
+        T: Send + 'static,
+        F: FnOnce(SqlitePool) -> Fut + Send + 'static,
+        Fut: Future<Output = Result<T, StoreError>> + Send + 'static,
+    {
+        let runtime = self
+            .read_runtime
+            .as_ref()
+            .ok_or(StoreError::WorkerStopped)?;
+        run_on_read_runtime(runtime, operation(self.read_pool.clone()))
+    }
 }
 
 impl Drop for SqliteStore {
     fn drop(&mut self) {
+        if let Some(runtime) = self.read_runtime.take() {
+            let pool = self.read_pool.clone();
+            let _ = run_on_read_runtime(&runtime, async move {
+                pool.close().await;
+                Ok(())
+            });
+            runtime.shutdown_background();
+        }
         drop(self.sender.take());
         if let Some(worker) = self.worker.take() {
             let _ = worker.join();
@@ -129,6 +182,26 @@ fn sidecar_path(path: &Path, suffix: &str) -> std::path::PathBuf {
     let mut name = path.as_os_str().to_owned();
     name.push(suffix);
     name.into()
+}
+
+/// Runs `future` on the read runtime and waits for its result. The wait is a channel receive,
+/// not `block_on`: callers can already be inside a Tokio runtime (the CLI runs its commands
+/// under `block_on`), and `block_on` panics there.
+fn run_on_read_runtime<T, Fut>(
+    runtime: &tokio::runtime::Runtime,
+    future: Fut,
+) -> Result<T, StoreError>
+where
+    T: Send + 'static,
+    Fut: Future<Output = Result<T, StoreError>> + Send + 'static,
+{
+    let (response_sender, response_receiver) = mpsc::sync_channel(1);
+    runtime.spawn(async move {
+        let _ = response_sender.send(future.await);
+    });
+    response_receiver
+        .recv()
+        .map_err(|_| StoreError::WorkerStopped)?
 }
 
 /// An exclusive, cross-process lock on a sidecar file, serializing the opening
@@ -262,6 +335,7 @@ fn run_worker(
 mod tests {
     use super::*;
     use sqlx::Row;
+    use std::sync::Arc;
 
     fn migration_versions(store: &SqliteStore) -> Result<Vec<i64>, StoreError> {
         store.call(|pool| async move {
@@ -373,5 +447,85 @@ mod tests {
             assert_eq!(mode(file), 0o600, "{}", file.display());
         }
         drop((store, reopened));
+    }
+
+    #[test]
+    fn call_read_does_not_block_behind_write_worker() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Arc::new(SqliteStore::new(&directory.path().join("store.sqlite")).unwrap());
+        let (entered_sender, entered_receiver) = mpsc::channel();
+        let (release_sender, release_receiver) = mpsc::channel::<()>();
+        let writer = {
+            let store = Arc::clone(&store);
+            thread::spawn(move || {
+                store.call(move |_pool| async move {
+                    entered_sender.send(()).unwrap();
+                    release_receiver.recv().unwrap();
+                    Ok(())
+                })
+            })
+        };
+        entered_receiver.recv().unwrap();
+        let (read_sender, read_receiver) = mpsc::channel();
+        let reader = {
+            let store = Arc::clone(&store);
+            thread::spawn(move || {
+                let value = store.call_read(|pool| async move {
+                    Ok(sqlx::query_scalar::<_, i64>("SELECT 1")
+                        .fetch_one(&pool)
+                        .await?)
+                });
+                let _ = read_sender.send(value);
+            })
+        };
+        let value = read_receiver
+            .recv_timeout(Duration::from_secs(10))
+            .expect("call_read waited behind the held write worker")
+            .unwrap();
+        assert_eq!(value, 1);
+        release_sender.send(()).unwrap();
+        writer.join().unwrap().unwrap();
+        reader.join().unwrap();
+    }
+
+    #[test]
+    fn call_read_rejects_writes() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = SqliteStore::new(&directory.path().join("store.sqlite")).unwrap();
+        let result = store.call_read(|pool| async move {
+            sqlx::query("CREATE TABLE read_only_probe (id INTEGER)")
+                .execute(&pool)
+                .await?;
+            Ok(())
+        });
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn call_read_observes_committed_write() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = SqliteStore::new(&directory.path().join("store.sqlite")).unwrap();
+        store
+            .call(|pool| async move {
+                sqlx::query("CREATE TABLE read_probe (value TEXT NOT NULL)")
+                    .execute(&pool)
+                    .await?;
+                sqlx::query("INSERT INTO read_probe (value) VALUES (?)")
+                    .bind("committed")
+                    .execute(&pool)
+                    .await?;
+                Ok(())
+            })
+            .unwrap();
+        let value = store
+            .call_read(|pool| async move {
+                Ok(
+                    sqlx::query_scalar::<_, String>("SELECT value FROM read_probe")
+                        .fetch_one(&pool)
+                        .await?,
+                )
+            })
+            .unwrap();
+        assert_eq!(value, "committed");
     }
 }

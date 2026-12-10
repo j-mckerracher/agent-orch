@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import type { AppData } from "../daemon/appData";
 import type { ConnectionManager, ConnectionSnapshot } from "../daemon/connection";
 import type { Store } from "../daemon/store";
@@ -75,6 +75,45 @@ export function useGate(): Gate {
   }, [snapshot, bridgeBound]);
 }
 
+/** Answers kept per connection for the next mount. Past this many, the oldest is dropped. */
+const MAX_CACHED = 200;
+
+interface CacheBucket {
+  surfaces: Map<string, SurfaceResult<unknown>>;
+  sources: Map<string, SourceResult<unknown>>;
+  values: Map<string, unknown>;
+}
+
+// Keyed by connection: one connection never sees another's answers, and a dropped connection frees its cache.
+const caches = new WeakMap<ConnectionManager, CacheBucket>();
+
+function cacheOf(connection: ConnectionManager): CacheBucket {
+  let cache = caches.get(connection);
+  if (!cache) {
+    cache = { surfaces: new Map(), sources: new Map(), values: new Map() };
+    caches.set(connection, cache);
+  }
+  return cache;
+}
+
+/** Makes `value` the newest entry under `key`. An undefined value only drops the key. */
+function remember<V>(entries: Map<string, V>, key: string, value: V | undefined): void {
+  entries.delete(key);
+  if (value === undefined) return;
+  entries.set(key, value);
+  if (entries.size > MAX_CACHED) entries.delete(entries.keys().next().value!);
+}
+
+/** The value a hook kept under `key` on this connection, if any. */
+export function getCachedValue<T>(connection: ConnectionManager, key: string): T | undefined {
+  return cacheOf(connection).values.get(key) as T | undefined;
+}
+
+/** Keeps `value` under `key` on this connection, so a later mount can show it before its own read answers. */
+export function setCachedValue<T>(connection: ConnectionManager, key: string, value: T): void {
+  remember(cacheOf(connection).values, key, value);
+}
+
 export type SourceState<T> = { state: "loading" } | SourceResult<T>;
 
 /**
@@ -93,24 +132,33 @@ export function useSource<T>(
     provenance?.kind === "daemon"
       ? `${key}@${snapshot.generation}:${snapshot.status}:${snapshot.history.reason ?? ""}`
       : key;
+  const cacheBase = key.replace(/#\d+$/, "");
+  const cacheKey =
+    provenance?.kind === "daemon"
+      ? `${cacheBase}@${snapshot.generation}:${snapshot.status}:${snapshot.history.reason ?? ""}`
+      : cacheBase;
+  const mountKey = useRef(fullKey);
   const [result, setResult] = useState<{ key: string; value: SourceResult<T> } | null>(null);
   useEffect(() => {
     let live = true;
-    load().then(
-      (value) => live && setResult({ key: fullKey, value }),
-      (error: unknown) =>
-        live &&
-        setResult({
-          key: fullKey,
-          value: { state: "error", message: error instanceof Error ? error.message : "source failed" },
-        }),
+    const settle = (value: SourceResult<T>) => {
+      if (!live) return;
+      remember(cacheOf(connection).sources, cacheKey, value.state === "ready" ? value : undefined);
+      setResult({ key: fullKey, value });
+    };
+    load().then(settle, (error: unknown) =>
+      settle({ state: "error", message: error instanceof Error ? error.message : "source failed" }),
     );
     return () => {
       live = false;
     };
     // The loader closes over `key`; re-running on key is the contract.
   }, [fullKey]);
-  return result && result.key === fullKey ? result.value : { state: "loading" };
+  if (result && result.key === fullKey) return result.value;
+  if (fullKey === mountKey.current) {
+    return (cacheOf(connection).sources.get(cacheKey) as SourceResult<T> | undefined) ?? { state: "loading" };
+  }
+  return { state: "loading" };
 }
 
 export type SurfaceState<T> = { status: "loading" } | SurfaceResult<T>;
@@ -141,6 +189,8 @@ function msUntilLocalMidnight(): number {
  * arrives, a slower earlier answer never overwrites a later one, and every timer and
  * listener is released on unmount or when the key changes. Change `key` only when the
  * previous answer no longer applies; use `refresh.reloadOn` to re-load without a loading state.
+ *
+ * A remount on the same connection shows the last ok answer at once while it reads again. A failed read drops it.
  */
 export function useSurface<T>(
   load: (signal: AbortSignal) => Promise<SurfaceResult<T>>,
@@ -154,6 +204,13 @@ export function useSurface<T>(
     provenance.kind === "daemon"
       ? `${key}@${snapshot.generation}:${snapshot.status}:${snapshot.history.reason ?? ""}`
       : key;
+  // Strip trailing `#nonce` reload counters so post-mutation reads overwrite the base cache entry instead of leaving `#0` stale on remount.
+  const cacheBase = key.replace(/#\d+$/, "");
+  const cacheKey =
+    provenance.kind === "daemon"
+      ? `${cacheBase}@${snapshot.generation}:${snapshot.status}:${snapshot.history.reason ?? ""}`
+      : cacheBase;
+  const mountKey = useRef(fullKey);
   const [result, setResult] = useState<{ key: string; value: SurfaceResult<T> } | null>(null);
   const { pollMs, onFocus, atLocalMidnight, reloadOn } = refresh ?? {};
   useEffect(() => {
@@ -165,8 +222,11 @@ export function useSurface<T>(
       const controller = new AbortController();
       active = controller;
       const seq = ++latest;
-      const apply = (value: SurfaceResult<T>) =>
-        live && !controller.signal.aborted && seq === latest && setResult({ key: fullKey, value });
+      const apply = (value: SurfaceResult<T>) => {
+        if (!live || controller.signal.aborted || seq !== latest) return;
+        remember(cacheOf(connection).surfaces, cacheKey, value.status === "ok" ? value : undefined);
+        setResult({ key: fullKey, value });
+      };
       load(controller.signal).then(
         apply,
         (error: unknown) => {
@@ -214,5 +274,9 @@ export function useSurface<T>(
     };
     // The loader closes over `key`; re-running on key is the contract.
   }, [fullKey, pollMs, onFocus, atLocalMidnight, reloadOn]);
-  return result && result.key === fullKey ? result.value : { status: "loading" };
+  if (result && result.key === fullKey) return result.value;
+  if (fullKey === mountKey.current) {
+    return (cacheOf(connection).surfaces.get(cacheKey) as SurfaceResult<T> | undefined) ?? { status: "loading" };
+  }
+  return { status: "loading" };
 }

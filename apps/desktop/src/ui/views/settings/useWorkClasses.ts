@@ -3,7 +3,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { asDaemonError } from "../../../daemon/errors";
 import { notOk } from "../../../sources/surfaces/result";
 import type { SurfaceResult, WorkClass, WorkClassesSnapshot } from "../../../sources/surfaces/types";
-import { useGate, useServices } from "../../services";
+import { getCachedValue, setCachedValue, useGate, useServices } from "../../services";
 import { saveFailureText } from "./settingsModel";
 import { refusalText } from "./workClassesModel";
 import type { SaveResult } from "./useSettings";
@@ -33,11 +33,16 @@ function settle(previous: WorkClassesLoad, next: SurfaceResult<WorkClassesSnapsh
 }
 
 export function useWorkClasses(): WorkClassesModel {
-  const { surfaces } = useServices();
+  const { connection: connectionManager, surfaces } = useServices();
   const { connection } = useGate();
   const source = surfaces.settings;
   const live = source.provenance.kind === "daemon";
-  const [load, setLoad] = useState<WorkClassesLoad>({ status: "loading" });
+  const cacheKey = `workClasses@${connection.generation}:${connection.status}`;
+  const [load, setLoad] = useState<WorkClassesLoad>(() => {
+    if (!live) return { status: "loading" };
+    const cached = getCachedValue<WorkClassesSnapshot>(connectionManager, cacheKey);
+    return cached ? { status: "ready", snapshot: cached, refreshFailed: false } : { status: "loading" };
+  });
   const [saving, setSaving] = useState(false);
   // Only the newest answer is applied: a slow read never overwrites a later read or a save reply.
   const latest = useRef(0);
@@ -46,13 +51,14 @@ export function useWorkClasses(): WorkClassesModel {
   const read = useCallback(() => {
     const seq = ++latest.current;
     const apply = (next: SurfaceResult<WorkClassesSnapshot>) => {
-      if (seq === latest.current) setLoad((previous) => settle(previous, next));
+      if (seq !== latest.current) return;
+      if (live && next.status === "ok") setCachedValue(connectionManager, cacheKey, next.data);
+      setLoad((previous) => settle(previous, next));
     };
     return source.workClasses().then(apply, (error: unknown) =>
       apply(notOk(source.provenance, "unavailable", error instanceof Error ? error.message : "work classes read failed")),
     );
-  }, [source]);
-
+  }, [source, live, connectionManager, cacheKey]);
   // Read now and again after every reconnect. There is no polling: the section reads again through Retry.
   useEffect(() => {
     read();
@@ -71,6 +77,7 @@ export function useWorkClasses(): WorkClassesModel {
         if (receipt.kind === "fixture") return { kind: "fixture" };
         if (receipt.kind === "refused") return { kind: "failed", message: refusalText(receipt.refusal) };
         latest.current += 1;
+        if (live) setCachedValue(connectionManager, cacheKey, receipt.snapshot);
         setLoad({ status: "ready", snapshot: receipt.snapshot, refreshFailed: false });
         return { kind: "saved" };
       } catch (error) {
@@ -80,7 +87,7 @@ export function useWorkClasses(): WorkClassesModel {
         setSaving(false);
       }
     },
-    [source],
+    [source, live, connectionManager, cacheKey],
   );
 
   return { live, load, saving, reload: read, save };

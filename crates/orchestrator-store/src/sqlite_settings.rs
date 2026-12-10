@@ -459,7 +459,7 @@ impl SqliteStore {
     /// base interval 600 s, minimum 60 s, caps 6 and 40, no token budget, wall time 120
     /// minutes. A row whose intervals do not form a valid policy is reported as damaged.
     pub fn orchestrator_settings(&self) -> Result<OrchestratorSettings, StoreError> {
-        self.call(|pool| async move {
+        self.call_read(|pool| async move {
             let mut connection = pool.acquire().await?;
             read_settings(&mut connection).await
         })
@@ -748,7 +748,7 @@ impl SqliteStore {
 
     /// The away window columns (migration 0048).
     pub fn away_windows(&self) -> Result<AwayWindows, StoreError> {
-        self.call(|pool| async move {
+        self.call_read(|pool| async move {
             let mut connection = pool.acquire().await?;
             read_away(&mut connection).await
         })

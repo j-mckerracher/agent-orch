@@ -14,6 +14,9 @@ export type ApprovalQueue =
 
 const LOADING: ApprovalQueue = { status: "loading" };
 
+/** The last ready queue per review session. The session outlives the screen, so a revisit shows it at once. */
+const listed = new WeakMap<ReviewSession, Extract<ApprovalQueue, { status: "ready" }>>();
+
 /**
  * `refreshKey` changes when the shell's own lists change, so the queue is read again with them. `refresh` reads again
  * and resolves when the read ends; it rejects with the daemon's error, and the queue keeps showing that error too.
@@ -21,7 +24,7 @@ const LOADING: ApprovalQueue = { status: "loading" };
  */
 export function useApprovalQueue(client: ReviewClient, session: ReviewSession, refreshKey: string) {
   const { resolved, unsettled } = useSyncExternalStore(session.subscribe, session.state);
-  const [queue, setQueue] = useState<ApprovalQueue>(LOADING);
+  const [queue, setQueue] = useState<ApprovalQueue>(() => listed.get(session) ?? LOADING);
   const [reading, setReading] = useState(true);
   // Only the newest read may set the queue, so an older answer that arrives late is dropped.
   const reads = useRef(0);
@@ -32,20 +35,25 @@ export function useApprovalQueue(client: ReviewClient, session: ReviewSession, r
     try {
       const all = await client.call<Approval[]>("approvals.list", {});
       if (current === reads.current) {
-        setQueue({
+        const ready: Extract<ApprovalQueue, { status: "ready" }> = {
           status: "ready",
           candidates: all.filter((a) => a.action.kind.type === "delivery"),
           other: all.filter((a) => a.action.kind.type !== "delivery"),
-        });
+        };
+        listed.set(session, ready);
+        setQueue(ready);
       }
     } catch (error) {
       const e: DaemonError = asDaemonError(error);
-      if (current === reads.current) setQueue({ status: "error", kind: e.kind, message: e.message });
+      if (current === reads.current) {
+        listed.delete(session);
+        setQueue({ status: "error", kind: e.kind, message: e.message });
+      }
       throw e;
     } finally {
       if (current === reads.current) setReading(false);
     }
-  }, [client]);
+  }, [client, session]);
 
   useEffect(() => {
     read().catch(() => undefined);

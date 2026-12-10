@@ -232,6 +232,16 @@ impl SqliteStore {
         self.call(move |pool| async move { Ok(operation(pool).await) })?
     }
 
+    /// Runs one read-only workstream operation on the read pool.
+    pub(crate) fn wcall_read<T, F, Fut>(&self, operation: F) -> WResult<T>
+    where
+        T: Send + 'static,
+        F: FnOnce(SqlitePool) -> Fut + Send + 'static,
+        Fut: Future<Output = WResult<T>> + Send + 'static,
+    {
+        self.call_read(move |pool| async move { Ok(operation(pool).await) })?
+    }
+
     /// Creates a workstream at its initial revision.
     pub fn create_workstream(&self, workstream: &Workstream, actor: &str) -> WResult<Workstream> {
         workstream.validate()?;
@@ -272,7 +282,7 @@ impl SqliteStore {
     /// How often `workstream_id` refused a sub-workstream, by cap, and when it last did.
     pub fn workstream_cap_hit_counts(&self, workstream_id: &str) -> WResult<CapHitCounts> {
         let workstream_id = workstream_id.to_owned();
-        self.wcall(move |pool| async move {
+        self.wcall_read(move |pool| async move {
             let rows: Vec<(String, i64, i64)> = sqlx::query_as(
                 "SELECT cap_kind, COUNT(*), MAX(recorded_at_ms) FROM workstream_cap_hits \
                  WHERE workstream_id = ? GROUP BY cap_kind",
@@ -287,7 +297,7 @@ impl SqliteStore {
     /// How often any workstream refused a sub-workstream since `since_ms`, by cap.
     pub fn workstream_cap_hits_since(&self, since_ms: u64) -> WResult<CapHitCounts> {
         let since = i64::try_from(since_ms).unwrap_or(i64::MAX);
-        self.wcall(move |pool| async move {
+        self.wcall_read(move |pool| async move {
             let rows: Vec<(String, i64, i64)> = sqlx::query_as(
                 "SELECT cap_kind, COUNT(*), MAX(recorded_at_ms) FROM workstream_cap_hits \
                  WHERE recorded_at_ms >= ? GROUP BY cap_kind",
@@ -317,7 +327,7 @@ impl SqliteStore {
     /// come from one revision even while another writer commits.
     pub fn get_workstream(&self, id: &str) -> WResult<Workstream> {
         let id = id.to_owned();
-        self.wcall(move |pool| async move {
+        self.wcall_read(move |pool| async move {
             let mut transaction = pool.begin().await?;
             let workstream = load_workstream(&mut transaction, &id).await?;
             Ok(workstream)
@@ -328,7 +338,7 @@ impl SqliteStore {
     /// state. A new workstream goes last; [`Self::prioritize_workstream`]
     /// moves one to the top.
     pub fn list_workstreams(&self, state: Option<WorkstreamState>) -> WResult<Vec<Workstream>> {
-        self.wcall(move |pool| async move {
+        self.wcall_read(move |pool| async move {
             let mut transaction = pool.begin().await?;
             let rows = sqlx::query(
                 "SELECT id, title, summary, state, revision, parent_id FROM workstreams \
@@ -364,7 +374,7 @@ impl SqliteStore {
     /// The sub-workstreams of `parent_id` in priority order: all of them, or only those not archived.
     fn child_workstreams(&self, parent_id: &str, active_only: bool) -> WResult<Vec<Workstream>> {
         let parent_id = parent_id.to_owned();
-        self.wcall(move |pool| async move {
+        self.wcall_read(move |pool| async move {
             let mut transaction = pool.begin().await?;
             load_workstream(&mut transaction, &parent_id).await?;
             let rows = sqlx::query(
@@ -749,7 +759,7 @@ impl SqliteStore {
     /// Loads one objective.
     pub fn get_objective(&self, id: &str) -> WResult<Objective> {
         let id = id.to_owned();
-        self.wcall(move |pool| async move {
+        self.wcall_read(move |pool| async move {
             let mut connection = pool.acquire().await?;
             load_objective(&mut connection, &id).await
         })
@@ -758,7 +768,7 @@ impl SqliteStore {
     /// Lists one workstream's objectives in creation order.
     pub fn list_objectives(&self, workstream_id: &str) -> WResult<Vec<Objective>> {
         let workstream_id = workstream_id.to_owned();
-        self.wcall(move |pool| async move {
+        self.wcall_read(move |pool| async move {
             let mut connection = pool.acquire().await?;
             load_workstream(&mut connection, &workstream_id).await?;
             let rows = sqlx::query(OBJECTIVE_SELECT_BY_WORKSTREAM)
@@ -899,7 +909,7 @@ impl SqliteStore {
     /// Lists a workstream's linked tasks with their owning project and state.
     pub fn list_workstream_tasks(&self, workstream_id: &str) -> WResult<Vec<WorkstreamTask>> {
         let workstream_id = workstream_id.to_owned();
-        self.wcall(move |pool| async move {
+        self.wcall_read(move |pool| async move {
             let mut connection = pool.acquire().await?;
             load_workstream(&mut connection, &workstream_id).await?;
             let rows = sqlx::query(LINK_SELECT_BY_WORKSTREAM)
@@ -918,7 +928,7 @@ impl SqliteStore {
         workstream: Option<&str>,
     ) -> WResult<HashMap<String, Vec<String>>> {
         let workstream = workstream.map(str::to_owned);
-        self.wcall(move |pool| async move {
+        self.wcall_read(move |pool| async move {
             let rows: Vec<(String, String)> = sqlx::query_as(
                 "SELECT DISTINCT l.workstream_id, t.project_id FROM workstream_tasks l \
                  JOIN tasks t ON t.id = l.task_id \
@@ -948,8 +958,9 @@ impl SqliteStore {
     ) -> WResult<WorkstreamTasks> {
         let workstream_id = workstream_id.to_owned();
         let limit = i64::try_from(limit).unwrap_or(i64::MAX);
-        self.wcall(move |pool| async move {
-            let counts = task_counts(&pool, &workstream_id).await?;
+        self.wcall_read(move |pool| async move {
+            let mut transaction = pool.begin().await?;
+            let counts = task_counts(&mut *transaction, &workstream_id).await?;
             let mut newest = Vec::new();
             let sql = format!(
                 "SELECT t.id, t.project_id, t.state, \
@@ -967,13 +978,14 @@ impl SqliteStore {
                  ORDER BY t.state IN {OPEN_TASK_STATES} DESC, t.rowid DESC LIMIT ?"
             );
             for row in sqlx::query(sqlx::AssertSqlSafe(sql))
-            .bind(&workstream_id)
-            .bind(limit)
-            .fetch_all(&pool)
-            .await?
+                .bind(&workstream_id)
+                .bind(limit)
+                .fetch_all(&mut *transaction)
+                .await?
             {
                 newest.push(open_task_from_row(&row)?);
             }
+            transaction.commit().await?;
             Ok(WorkstreamTasks { counts, newest })
         })
     }
@@ -982,13 +994,16 @@ impl SqliteStore {
     /// does, without reading any task row. An unknown workstream is empty.
     pub fn workstream_task_counts(&self, workstream_id: &str) -> WResult<Vec<(TaskState, usize)>> {
         let workstream_id = workstream_id.to_owned();
-        self.wcall(move |pool| async move { task_counts(&pool, &workstream_id).await })
+        self.wcall_read(move |pool| async move {
+            let mut connection = pool.acquire().await?;
+            task_counts(&mut connection, &workstream_id).await
+        })
     }
 
     /// Finds the workstream a task serves, if any.
     pub fn workstream_task_link(&self, task_id: &str) -> WResult<Option<WorkstreamTask>> {
         let task_id = task_id.to_owned();
-        self.wcall(move |pool| async move {
+        self.wcall_read(move |pool| async move {
             let mut connection = pool.acquire().await?;
             load_link(&mut connection, &task_id).await
         })
@@ -999,7 +1014,7 @@ impl SqliteStore {
     pub fn tasks_in_suspended_workstreams(
         &self,
     ) -> Result<std::collections::BTreeSet<String>, StoreError> {
-        self.call(|pool| async move {
+        self.call_read(|pool| async move {
             let ids = sqlx::query_scalar::<_, String>(
                 "SELECT l.task_id FROM workstream_tasks l \
                  JOIN workstreams w ON w.id = l.workstream_id \
@@ -1018,7 +1033,7 @@ impl SqliteStore {
     /// under the work-pause gate, which workstream state and link writes also hold.
     pub fn task_in_suspended_workstream(&self, task_id: &str) -> Result<bool, StoreError> {
         let task_id = task_id.to_owned();
-        self.call(move |pool| async move {
+        self.call_read(move |pool| async move {
             Ok(sqlx::query_scalar::<_, i64>(
                 "SELECT EXISTS (SELECT 1 FROM workstream_tasks l \
                  JOIN workstreams w ON w.id = l.workstream_id \
@@ -1039,7 +1054,7 @@ impl SqliteStore {
         entity_id: &str,
     ) -> WResult<Vec<WorkstreamRevision>> {
         let (entity_kind, entity_id) = (entity_kind.to_owned(), entity_id.to_owned());
-        self.wcall(move |pool| async move {
+        self.wcall_read(move |pool| async move {
             let rows = sqlx::query(
                 "SELECT revision, snapshot_json, actor, created_at FROM workstream_revisions \
                  WHERE entity_kind = ? AND entity_id = ? ORDER BY revision",
@@ -1068,7 +1083,7 @@ impl SqliteStore {
     /// repositories, and the conversation proposals' last change. A mutation moves at least one
     /// field, so two equal digests show that none of these rows changed.
     pub fn snapshot_digest(&self) -> WResult<SnapshotDigest> {
-        self.wcall(move |pool| async move {
+        self.wcall_read(move |pool| async move {
             let row = sqlx::query(
                 "SELECT \
                  (SELECT COUNT(*) FROM workstreams) AS workstreams, \
@@ -1264,7 +1279,10 @@ async fn declared_repositories(
 
 /// The linked tasks of `workstream_id` that are not archived, counted by state in state order. Reads
 /// no task row.
-async fn task_counts(pool: &SqlitePool, workstream_id: &str) -> WResult<Vec<(TaskState, usize)>> {
+async fn task_counts(
+    connection: &mut SqliteConnection,
+    workstream_id: &str,
+) -> WResult<Vec<(TaskState, usize)>> {
     let mut counts = Vec::new();
     for row in sqlx::query(
         "SELECT t.state AS state, COUNT(*) AS n FROM workstream_tasks l \
@@ -1272,7 +1290,7 @@ async fn task_counts(pool: &SqlitePool, workstream_id: &str) -> WResult<Vec<(Tas
          GROUP BY t.state",
     )
     .bind(workstream_id)
-    .fetch_all(pool)
+    .fetch_all(connection)
     .await?
     {
         let state: TaskState = serde_json::from_str(&row.try_get::<String, _>("state")?)?;

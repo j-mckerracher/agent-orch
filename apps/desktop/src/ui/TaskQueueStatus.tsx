@@ -65,7 +65,7 @@ export function TaskQueueStatus({ taskId, agent, recordPlacement }: { taskId: st
           pending={activity.status === "loading"}
           onClick={() => {
             setRevision((value) => value + 1);
-            void data.watchTask(taskId);
+            void data.reloadTask(taskId);
           }}
         >
           Refresh queue status

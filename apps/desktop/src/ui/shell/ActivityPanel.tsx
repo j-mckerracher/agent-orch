@@ -48,7 +48,7 @@ import type {
 } from "../../sources/surfaces/types";
 import { heldSets } from "../../sources/surfaces/holds";
 import { basename, canCancel, decisionCountText, openQuestions, pendingDecisionCount, pendingProposals, stateLabel } from "../format";
-import { useGate, useServices, useStore, useSurface } from "../services";
+import { getCachedValue, setCachedValue, useGate, useServices, useStore, useSurface } from "../services";
 import { Badge, Button, Disclosure, Pill, type Tone } from "../theme";
 import { ActionStatus, type Action, type Outcome } from "../action";
 import { failureText } from "../widgets";
@@ -66,28 +66,47 @@ type Loaded<T> = { status: "loading" } | SurfaceResult<T>;
 /**
  * Loads a surface and re-runs when `deps` change. Unlike `useSurface`, the previous answer
  * stays visible until the next one resolves, so an event-driven refresh does not flash
- * "loading". A rejected load becomes `unavailable` with the source's own provenance.
+ * "loading". A rejected load becomes `unavailable` with the source's own provenance. The last
+ * ok answer under `cacheKey` on this connection seeds the first render, so a revisit shows it at once.
  */
-function useRefreshing<T>(load: () => Promise<SurfaceResult<T>>, provenance: Provenance, deps: readonly unknown[]): Loaded<T> {
-  const [result, setResult] = useState<Loaded<T>>({ status: "loading" });
+const ACTIVITY_POLL_MS = 15_000;
+
+function useRefreshing<T>(
+  load: () => Promise<SurfaceResult<T>>,
+  provenance: Provenance,
+  deps: readonly unknown[],
+  cacheKey: string,
+  pollMs?: number,
+): Loaded<T> {
+  const { connection } = useServices();
+  const [result, setResult] = useState<Loaded<T>>(() => {
+    const cached = getCachedValue<Loaded<T>>(connection, cacheKey);
+    return cached?.status === "ok" ? cached : { status: "loading" };
+  });
   useEffect(() => {
     let live = true;
-    load().then(
-      (value) => live && setResult(value),
-      (error: unknown) => {
-        if (!live) return;
+    const settle = (value: Loaded<T>) => {
+      if (!live) return;
+      setCachedValue(connection, cacheKey, value);
+      setResult(value);
+    };
+    const run = () => {
+      load().then(settle, (error: unknown) => {
         const observedAtMs = Date.now();
-        setResult({
+        settle({
           status: "unavailable",
           reason: error instanceof Error ? error.message : "source failed",
           provenance,
           observedAt: new Date(observedAtMs).toISOString(),
           ageMs: 0,
         });
-      },
-    );
+      });
+    };
+    run();
+    const timer = pollMs ? setInterval(() => document.visibilityState !== "hidden" && run(), pollMs) : undefined;
     return () => {
       live = false;
+      clearInterval(timer);
     };
     // `load` closes over the source; `deps` is the re-run contract.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -339,13 +358,22 @@ export function ActivityPanel() {
   const source = surfaces.activity;
   const fixture = source.provenance.kind === "fixture";
   const connectionDeps = [connection.generation, connection.status, connection.history.reason] as const;
-  const activity = useRefreshing(() => source.activity(), source.provenance, [
-    source,
-    ...connectionDeps,
-    appData.tasks.data,
-    appData.approvals.data,
-  ]);
-  const usage = useRefreshing(() => surfaces.usage.usage(), surfaces.usage.provenance, [surfaces.usage, ...connectionDeps]);
+  const tasksSig = (appData.tasks.data ?? []).map((t) => `${t.contract.id}=${t.state}`).join(" ");
+  const approvalsSig = (appData.approvals.data ?? []).map((a) => a.id).join(" ");
+  const cacheSuffix = `@${connection.generation}:${connection.status}`;
+  const activity = useRefreshing(
+    () => source.activity(),
+    source.provenance,
+    [source, ...connectionDeps, tasksSig, approvalsSig],
+    `workspace-activity${cacheSuffix}`,
+    fixture ? undefined : ACTIVITY_POLL_MS,
+  );
+  const usage = useRefreshing(
+    () => surfaces.usage.usage(),
+    surfaces.usage.provenance,
+    [surfaces.usage, ...connectionDeps],
+    `workspace-usage${cacheSuffix}`,
+  );
   const settingsSource = surfaces.settings;
   const settingsLive = settingsSource.provenance.kind === "daemon";
   const settingsSupported = !settingsLive || gate.can("settings");

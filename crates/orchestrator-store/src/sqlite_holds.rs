@@ -278,7 +278,7 @@ impl SqliteStore {
     /// One hold by id, released or not.
     pub fn decision_hold(&self, hold_id: &str) -> Result<Option<DecisionHold>, StoreError> {
         let hold_id = hold_id.to_owned();
-        self.call(move |pool| async move {
+        self.call_read(move |pool| async move {
             let mut connection = pool.acquire().await?;
             read_hold(&mut connection, &hold_id).await
         })
@@ -286,7 +286,7 @@ impl SqliteStore {
 
     /// Every active hold, expired or not, oldest first. This is `holds.list`.
     pub fn active_decision_holds(&self) -> Result<Vec<DecisionHold>, StoreError> {
-        self.call(|pool| async move {
+        self.call_read(|pool| async move {
             let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
                 // Safe assert: `COLUMNS` is a fixed list of column names; nothing is bound in.
                 "SELECT {COLUMNS} FROM decision_holds WHERE state = 'active' \
@@ -301,7 +301,7 @@ impl SqliteStore {
     /// The active holds whose end is after `now_ms`: the decisions that are hidden right now.
     /// A hold past its date drops out by this comparison alone.
     pub fn decision_holds_in_force(&self, now_ms: i64) -> Result<Vec<DecisionHold>, StoreError> {
-        self.call(move |pool| async move {
+        self.call_read(move |pool| async move {
             let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
                 // Safe assert: `COLUMNS` is a fixed list of column names; `now_ms` is bound.
                 "SELECT {COLUMNS} FROM decision_holds WHERE state = 'active' AND until_ms > ? \

@@ -44,30 +44,38 @@ function workStatusLabel(state: WorkPauseState): string {
   return "Work status unknown";
 }
 
+const ACTIVITY_POLL_MS = 15_000;
+
 function useRefreshing<T>(
   load: () => Promise<SurfaceResult<T>>,
   provenance: Provenance,
   deps: readonly unknown[],
+  pollMs?: number,
 ): Loaded<T> {
   const [result, setResult] = useState<Loaded<T>>({ status: "loading" });
   useEffect(() => {
     let live = true;
-    load().then(
-      (value) => live && setResult(value),
-      (error: unknown) => {
-        if (!live) return;
-        const observedAtMs = Date.now();
-        setResult({
-          status: "unavailable",
-          reason: error instanceof Error ? error.message : "source failed",
-          provenance,
-          observedAt: new Date(observedAtMs).toISOString(),
-          ageMs: 0,
-        });
-      },
-    );
+    const run = () => {
+      load().then(
+        (value) => live && setResult(value),
+        (error: unknown) => {
+          if (!live) return;
+          const observedAtMs = Date.now();
+          setResult({
+            status: "unavailable",
+            reason: error instanceof Error ? error.message : "source failed",
+            provenance,
+            observedAt: new Date(observedAtMs).toISOString(),
+            ageMs: 0,
+          });
+        },
+      );
+    };
+    run();
+    const timer = pollMs ? setInterval(() => document.visibilityState !== "hidden" && run(), pollMs) : undefined;
     return () => {
       live = false;
+      clearInterval(timer);
     };
     // `load` closes over the source; `deps` is the re-run contract.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -133,12 +141,14 @@ export function DispatchControls() {
   const source = surfaces.activity;
   const fixture = source.provenance.kind === "fixture";
   const connectionDeps = [connection.generation, connection.status, connection.history.reason] as const;
-  const activity = useRefreshing(() => source.activity(), source.provenance, [
-    source,
-    ...connectionDeps,
-    appData.tasks.data,
-    appData.approvals.data,
-  ]);
+  const tasksSig = (appData.tasks.data ?? []).map((t) => `${t.contract.id}=${t.state}`).join(" ");
+  const approvalsSig = (appData.approvals.data ?? []).map((a) => a.id).join(" ");
+  const activity = useRefreshing(
+    () => source.activity(),
+    source.provenance,
+    [source, ...connectionDeps, tasksSig, approvalsSig],
+    fixture ? undefined : ACTIVITY_POLL_MS,
+  );
   const settingsSource = surfaces.settings;
   const settingsLive = settingsSource.provenance.kind === "daemon";
   const settingsSupported = !settingsLive || gate.can("settings");

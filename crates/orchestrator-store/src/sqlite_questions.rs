@@ -476,7 +476,7 @@ impl SqliteStore {
         question_id: &str,
     ) -> Result<Option<DecisionQuestion>, StoreError> {
         let question_id = question_id.to_owned();
-        self.call(move |pool| async move {
+        self.call_read(move |pool| async move {
             let mut connection = pool.acquire().await?;
             read_question(&mut connection, &question_id).await
         })
@@ -493,7 +493,7 @@ impl SqliteStore {
         routing: QuestionRouting,
     ) -> Result<Vec<DecisionQuestion>, StoreError> {
         let routing = routing.as_str();
-        self.call(move |pool| async move {
+        self.call_read(move |pool| async move {
             let mut connection = pool.acquire().await?;
             let ids = sqlx::query_scalar::<_, String>(
                 "SELECT id FROM decision_holds WHERE subject_kind = 'question' \
@@ -567,7 +567,7 @@ impl SqliteStore {
     pub fn tasks_with_open_questions(
         &self,
     ) -> Result<std::collections::BTreeSet<String>, StoreError> {
-        self.call(|pool| async move {
+        self.call_read(|pool| async move {
             let ids = sqlx::query_scalar::<_, String>(
                 "SELECT DISTINCT subject_id FROM decision_holds \
                  WHERE subject_kind = 'question' AND state = 'active' \
@@ -594,7 +594,7 @@ impl SqliteStore {
         if unique.is_empty() {
             return Ok(std::collections::HashMap::new());
         }
-        self.call(move |pool| async move {
+        self.call_read(move |pool| async move {
             let mut out = std::collections::HashMap::with_capacity(unique.len());
             for chunk in unique.chunks(200) {
                 let placeholders = std::iter::repeat_n("?", chunk.len())

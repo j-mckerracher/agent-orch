@@ -216,7 +216,7 @@ impl SqliteStore {
     /// Loads one registered project.
     pub fn get_project(&self, project_id: &str) -> Result<Project, StoreError> {
         let project_id = project_id.to_owned();
-        self.call(move |pool| async move {
+        self.call_read(move |pool| async move {
             let row = sqlx::query("SELECT id, root_path, settings FROM projects WHERE id = ?")
                 .bind(&project_id)
                 .fetch_optional(&pool)
@@ -235,7 +235,7 @@ impl SqliteStore {
 
     /// Lists registered projects in identifier order.
     pub fn list_projects(&self) -> Result<Vec<Project>, StoreError> {
-        self.call(|pool| async move {
+        self.call_read(|pool| async move {
             let rows = sqlx::query("SELECT id, root_path, settings FROM projects ORDER BY id")
                 .fetch_all(&pool)
                 .await?;
@@ -270,10 +270,11 @@ impl SqliteStore {
     /// non-terminal tasks ([`TERMINAL_TASK_STATES`]).
     pub fn task_overview(&self, open_limit: usize) -> Result<TaskOverview, StoreError> {
         let limit = i64::try_from(open_limit).unwrap_or(i64::MAX);
-        self.call(move |pool| async move {
+        self.call_read(move |pool| async move {
+            let mut transaction = pool.begin().await?;
             let mut counts = Vec::new();
             for row in sqlx::query("SELECT state, COUNT(*) AS n FROM tasks GROUP BY state")
-                .fetch_all(&pool)
+                .fetch_all(&mut *transaction)
                 .await?
             {
                 let state: TaskState = decode(&row.try_get::<String, _>("state")?)?;
@@ -301,11 +302,12 @@ impl SqliteStore {
             .bind(encode(&first)?)
             .bind(encode(&second)?)
             .bind(limit)
-            .fetch_all(&pool)
+            .fetch_all(&mut *transaction)
             .await?
             {
                 open.push(open_task_from_row(&row)?);
             }
+            transaction.commit().await?;
             Ok(TaskOverview { counts, open })
         })
     }
@@ -342,7 +344,7 @@ impl SqliteStore {
     /// Lists a task's workspaces in insertion order (`rowid`). Identifiers sort wrongly past nine.
     pub fn workspaces_for_task(&self, task_id: &str) -> Result<Vec<Workspace>, StoreError> {
         let task_id = task_id.to_owned();
-        self.call(move |pool| async move {
+        self.call_read(move |pool| async move {
             let rows = sqlx::query(
                 "SELECT id, task_id, path, branch, base_commit FROM workspaces WHERE task_id = ? ORDER BY rowid",
             )
@@ -357,7 +359,7 @@ impl SqliteStore {
     /// task leases gets a newer record, so the newest one names the slot's current holder.
     pub fn newest_workspace_for_path(&self, path: &str) -> Result<Option<Workspace>, StoreError> {
         let path = path.to_owned();
-        self.call(move |pool| async move {
+        self.call_read(move |pool| async move {
             let row = sqlx::query(
                 "SELECT id, task_id, path, branch, base_commit FROM workspaces WHERE path = ? \
                  ORDER BY rowid DESC LIMIT 1",
@@ -376,7 +378,7 @@ impl SqliteStore {
         task_id: &str,
     ) -> Result<Option<Workspace>, StoreError> {
         let task_id = task_id.to_owned();
-        self.call(move |pool| async move {
+        self.call_read(move |pool| async move {
             let row = sqlx::query(
                 "SELECT id, task_id, path, branch, base_commit FROM workspaces WHERE task_id = ? ORDER BY rowid DESC LIMIT 1",
             )
@@ -408,7 +410,7 @@ impl SqliteStore {
     /// Lists approvals bound to a task in identifier order.
     pub fn approvals_for_task(&self, task_id: &str) -> Result<Vec<Approval>, StoreError> {
         let task_id = task_id.to_owned();
-        self.call(move |pool| async move {
+        self.call_read(move |pool| async move {
             let rows = sqlx::query(
                 "SELECT id, action, status, granted_by FROM approvals WHERE task_id = ? ORDER BY id",
             )
@@ -452,7 +454,7 @@ impl SqliteStore {
         task_id: &str,
     ) -> Result<Vec<VerificationRun>, StoreError> {
         let task_id = task_id.to_owned();
-        self.call(move |pool| async move {
+        self.call_read(move |pool| async move {
             let rows = sqlx::query(
                 "SELECT id, task_id, \"commit\", status, log_path FROM verification_runs WHERE task_id = ? ORDER BY id",
             )
@@ -494,7 +496,7 @@ impl SqliteStore {
     /// Lists artifact references for a task in identifier order.
     pub fn artifacts_for_task(&self, task_id: &str) -> Result<Vec<Artifact>, StoreError> {
         let task_id = task_id.to_owned();
-        self.call(move |pool| async move {
+        self.call_read(move |pool| async move {
             let rows = sqlx::query(
                 "SELECT id, task_id, type, path, checksum FROM artifacts WHERE task_id = ? ORDER BY id",
             )
@@ -517,7 +519,7 @@ impl SqliteStore {
 
     /// Reads journal entries with sequence greater than `after_sequence`.
     pub fn event_journal(&self, after_sequence: i64) -> Result<Vec<EventJournalEntry>, StoreError> {
-        self.call(move |pool| async move {
+        self.call_read(move |pool| async move {
             let rows = sqlx::query(
                 "SELECT seq, task_id, payload, created_at FROM events WHERE seq > ? ORDER BY seq",
             )
@@ -543,7 +545,7 @@ impl SqliteStore {
     /// longer running. Reconciliation uses these records to retire only owners
     /// whose exact process identity has been observed as exited.
     pub fn open_cancellation_owners(&self) -> Result<Vec<CancellationOwner>, StoreError> {
-        self.call(|pool| async move {
+        self.call_read(|pool| async move {
             let mut transaction = pool.begin().await?;
             let owners = read_open_cancellation_owners(&mut transaction, None).await?;
             transaction.commit().await?;
@@ -559,7 +561,7 @@ impl SqliteStore {
     ) -> Result<Option<CancellationOwner>, StoreError> {
         validate_task_id(task_id)?;
         let task_id = task_id.to_owned();
-        self.call(move |pool| async move {
+        self.call_read(move |pool| async move {
             let mut transaction = pool.begin().await?;
             if current_task_state(&mut transaction, &task_id).await? != TaskState::Running {
                 transaction.commit().await?;
@@ -628,7 +630,7 @@ impl SqliteStore {
         let attempt_id = session.attempt_id.clone();
         let session_id = session.id.clone();
         let method = format!("cli.cancel.request:{task_id}:{attempt_id}:{session_id}");
-        self.call(move |pool| async move {
+        self.call_read(move |pool| async move {
             let mut transaction = pool.begin().await?;
             let rows = sqlx::query(
                 "SELECT key, fingerprint, result FROM idempotency_records WHERE method = ?",
@@ -1099,7 +1101,7 @@ impl SqliteStore {
         let key = cancellation_request_key(&owner);
         let method = cancellation_request_method(&owner);
         let fingerprint = cancellation_fingerprint(&owner);
-        self.call(move |pool| async move {
+        self.call_read(move |pool| async move {
             let Some((stored_method, stored_fingerprint, result)) = sqlx::query(
                 "SELECT method, fingerprint, result FROM idempotency_records WHERE key = ?",
             )
@@ -1989,7 +1991,7 @@ impl Store for SqliteStore {
     fn get(&self, task_id: &str) -> Result<TaskRecord, StoreError> {
         validate_task_id(task_id)?;
         let task_id = task_id.to_owned();
-        self.call(move |pool| async move {
+        self.call_read(move |pool| async move {
             let mut transaction = pool.begin().await?;
             let record = load_record(&mut transaction, &task_id).await?;
             transaction.commit().await?;
@@ -2384,7 +2386,7 @@ impl SqliteStore {
         let sql = sqlx::AssertSqlSafe(format!(
             "SELECT COUNT(*) FROM tasks WHERE state IN ({placeholders})"
         ));
-        self.call(move |pool| async move {
+        self.call_read(move |pool| async move {
             let mut query = sqlx::query_scalar(sql);
             for state in states {
                 query = query.bind(state);
@@ -2397,7 +2399,7 @@ impl SqliteStore {
     /// Every task's id, project, state and workstream link, in task-id order, read from the task rows
     /// alone. A listing that needs no attempts, sessions or events reads these, not `Store::list`.
     pub fn task_summaries(&self) -> Result<Vec<TaskSummary>, StoreError> {
-        self.call(move |pool| async move {
+        self.call_read(move |pool| async move {
             let rows = sqlx::query(
                 "SELECT t.id, t.project_id, t.state, l.workstream_id FROM tasks t \
                  LEFT JOIN workstream_tasks l ON l.task_id = t.id ORDER BY t.id",
@@ -2419,7 +2421,7 @@ impl SqliteStore {
 
     /// The records of the task ids `sql` selects, loaded in one transaction.
     fn list_records(&self, sql: &'static str) -> Result<Vec<TaskRecord>, StoreError> {
-        self.call(move |pool| async move {
+        self.call_read(move |pool| async move {
             let mut transaction = pool.begin().await?;
             let task_ids = sqlx::query_scalar::<_, String>(sql)
                 .fetch_all(&mut *transaction)

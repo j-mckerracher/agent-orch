@@ -1005,3 +1005,57 @@ describe("AppData cloud run actions (DPES-881)", () => {
     expect(fake.live).toHaveLength(1);
   });
 });
+
+describe("AppData watch lifecycle", () => {
+  it("keeps reloading a task until every watch of it is released", async () => {
+    const fake = new FakeDaemon();
+    fake.tasks = [mkTask("t1", "/repo")];
+    const { connection, data } = setup(fake);
+    connection.start();
+    await settled(data);
+    await data.watchTask("t1");
+    await data.watchTask("t1");
+    data.unwatchTask("t1");
+    const before = fake.callsTo("tasks.get").length;
+    await data.refreshAll();
+    expect(fake.callsTo("tasks.get")).toHaveLength(before + 1);
+    data.unwatchTask("t1");
+    await data.refreshAll();
+    expect(fake.callsTo("tasks.get")).toHaveLength(before + 1);
+  });
+
+  it("stops reloading a task once its last watch is released", async () => {
+    const fake = new FakeDaemon();
+    fake.tasks = [mkTask("t1", "/repo")];
+    const { connection, data } = setup(fake);
+    connection.start();
+    await settled(data);
+    await data.watchTask("t1");
+    data.unwatchTask("t1");
+    const before = fake.callsTo("tasks.get").length;
+    await data.refreshAll();
+    expect(fake.callsTo("tasks.get")).toHaveLength(before);
+  });
+
+  it("stops reloading a session once its watch is released", async () => {
+    const fake = new FakeDaemon();
+    fake.tasks = [mkTask("t1", "/repo", { sessions: [mkSession("s1")] })];
+    const { connection, data } = setup(fake);
+    connection.start();
+    await settled(data);
+    await data.watchSession("t1", "s1");
+    data.unwatchSession("t1", "s1");
+    const before = fake.callsTo("sessions.get").length;
+    await data.refreshAll();
+    expect(fake.callsTo("sessions.get")).toHaveLength(before);
+  });
+});
+
+async function settled(data: AppData): Promise<void> {
+  await until(() => {
+    const { projects, tasks, sessions, approvals, proposals, holds, questions } = data.getSnapshot();
+    return [projects, tasks, sessions, approvals, proposals, holds, questions].every(
+      (slice) => slice.status === "ready" || slice.status === "error",
+    );
+  });
+}

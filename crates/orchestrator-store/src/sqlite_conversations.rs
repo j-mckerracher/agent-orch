@@ -568,7 +568,7 @@ impl SqliteStore {
     /// joins them. `None` when the turn holds no user message, or once a history clear deleted them.
     pub fn turn_user_words(&self, turn_id: &str) -> Result<Option<String>, StoreError> {
         let turn_id = turn_id.to_owned();
-        self.call(move |pool| async move {
+        self.call_read(move |pool| async move {
             let bodies: Vec<String> = sqlx::query_scalar(
                 "SELECT body FROM conversation_entries \
                  WHERE turn_id = ? AND kind = 'user_message' ORDER BY sequence",
@@ -852,7 +852,7 @@ impl SqliteStore {
         target.validate()?;
         let limit = i64::try_from(limit).map_err(|_| StoreError::InvalidEventLimit)?;
         let conversation_id = target.id();
-        conversation_call(self, move |pool| async move {
+        conversation_call_read(self, move |pool| async move {
             let rows = sqlx::query(concat!(
                 "SELECT ",
                 entry_columns!(),
@@ -886,7 +886,7 @@ impl SqliteStore {
         let turns = i64::try_from(turns).map_err(|_| StoreError::InvalidEventLimit)?;
         let conversation_id = target.id();
         let trigger = trigger.as_str();
-        conversation_call(self, move |pool| async move {
+        conversation_call_read(self, move |pool| async move {
             let rows = sqlx::query(concat!(
                 "SELECT ",
                 entry_columns!(),
@@ -965,7 +965,7 @@ impl SqliteStore {
     /// Whether the turn was handed a scout report. `false` for a turn that does not exist.
     pub fn turn_read_report(&self, turn_id: &str) -> Result<bool, ConversationError> {
         let turn_id = turn_id.to_owned();
-        conversation_call(self, move |pool| async move {
+        conversation_call_read(self, move |pool| async move {
             let flag: Option<i64> =
                 sqlx::query_scalar("SELECT read_report FROM conversation_turns WHERE id = ?")
                     .bind(&turn_id)
@@ -998,7 +998,7 @@ impl SqliteStore {
     /// Whether the turn started a web fetch or search. `false` for a turn that does not exist.
     pub fn turn_read_web(&self, turn_id: &str) -> Result<bool, ConversationError> {
         let turn_id = turn_id.to_owned();
-        conversation_call(self, move |pool| async move {
+        conversation_call_read(self, move |pool| async move {
             let flag: Option<i64> =
                 sqlx::query_scalar("SELECT read_web FROM conversation_turns WHERE id = ?")
                     .bind(&turn_id)
@@ -1299,7 +1299,7 @@ impl SqliteStore {
         turn_id: &str,
     ) -> Result<Option<ConversationTurn>, ConversationError> {
         let turn_id = turn_id.to_owned();
-        conversation_call(self, move |pool| async move {
+        conversation_call_read(self, move |pool| async move {
             let mut connection = pool.acquire().await?;
             Ok(load_turn(&mut connection, &turn_id).await?)
         })
@@ -1312,7 +1312,7 @@ impl SqliteStore {
     ) -> Result<Option<ConversationTurn>, ConversationError> {
         target.validate()?;
         let conversation_id = target.id();
-        conversation_call(self, move |pool| async move {
+        conversation_call_read(self, move |pool| async move {
             let mut connection = pool.acquire().await?;
             Ok(sqlx::query(concat!(
                 "SELECT ",
@@ -1335,7 +1335,7 @@ impl SqliteStore {
     ) -> Result<Vec<ConversationTurn>, StoreError> {
         let conversation_id = target.id();
         let limit = i64::try_from(limit).unwrap_or(i64::MAX);
-        self.call(move |pool| async move {
+        self.call_read(move |pool| async move {
             let rows = sqlx::query(concat!(
                 "SELECT ",
                 turn_columns!(),
@@ -1361,7 +1361,7 @@ impl SqliteStore {
         max_bytes: usize,
     ) -> Result<String, ConversationError> {
         let turn_id = turn_id.to_owned();
-        conversation_call(self, move |pool| async move {
+        conversation_call_read(self, move |pool| async move {
             let mut connection = pool.acquire().await?;
             let chunks: Vec<String> = sqlx::query_scalar(
                 "SELECT body FROM conversation_entries \
@@ -1403,7 +1403,7 @@ impl SqliteStore {
         }
         let limit = i64::try_from(limit).map_err(|_| StoreError::InvalidEventLimit)?;
         let conversation_id = target.id();
-        conversation_call(self, move |pool| async move {
+        conversation_call_read(self, move |pool| async move {
             let mut transaction = pool.begin().await?;
             let generation: Option<i64> =
                 sqlx::query_scalar("SELECT clear_generation FROM conversations WHERE id = ?")
@@ -1581,7 +1581,7 @@ impl SqliteStore {
     /// One entry by id, or `None` once a history clear has deleted it.
     pub fn conversation_entry(&self, id: &str) -> Result<Option<ConversationEntry>, StoreError> {
         let id = id.to_owned();
-        self.call(move |pool| async move {
+        self.call_read(move |pool| async move {
             sqlx::query(concat!(
                 "SELECT ",
                 entry_columns!(),
@@ -1629,7 +1629,7 @@ impl SqliteStore {
         target: &ConversationTarget,
     ) -> Result<Option<ComposerSelectionRow>, StoreError> {
         let scope = target.id();
-        self.call(move |pool| async move {
+        self.call_read(move |pool| async move {
             let Some(row) = sqlx::query(
                 "SELECT selection_json, mode_json, updated_at \
                  FROM conversation_composer_selections WHERE scope = ?",
@@ -1741,7 +1741,7 @@ impl SqliteStore {
     ) -> Result<Vec<QueuedConversationMessage>, ConversationError> {
         target.validate()?;
         let conversation_id = target.id();
-        conversation_call(self, move |pool| async move {
+        conversation_call_read(self, move |pool| async move {
             let rows = sqlx::query(
                 "SELECT id, conversation_id, idempotency_key, text, selection_json, mode_json, \
                  actions, created_at FROM conversation_queued_messages \
@@ -1821,6 +1821,20 @@ where
 {
     store
         .call(move |pool| async move { Ok(operation(pool).await) })
+        .map_err(ConversationError::Store)?
+}
+
+fn conversation_call_read<T, F, Fut>(
+    store: &SqliteStore,
+    operation: F,
+) -> Result<T, ConversationError>
+where
+    T: Send + 'static,
+    F: FnOnce(SqlitePool) -> Fut + Send + 'static,
+    Fut: Future<Output = Result<T, ConversationError>> + Send + 'static,
+{
+    store
+        .call_read(move |pool| async move { Ok(operation(pool).await) })
         .map_err(ConversationError::Store)?
 }
 

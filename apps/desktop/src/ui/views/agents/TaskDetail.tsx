@@ -45,7 +45,9 @@ export function TaskDetail({ initial, live, onBack }: { initial: WorkRow; live: 
   const real = live && initial.origin === "real";
 
   useEffect(() => {
-    if (real) void data.watchTask(initial.id);
+    if (!real) return;
+    void data.watchTask(initial.id);
+    return () => data.unwatchTask(initial.id);
   }, [real, initial.id, data]);
 
   const record = real ? snapshot.taskDetails[initial.id]?.data : null;
@@ -71,6 +73,7 @@ export function TaskDetail({ initial, live, onBack }: { initial: WorkRow; live: 
     if (!real || !session) return;
     void data.watchSession(row.id, session.id);
     void data.loadTimeline(row.id, session.id, "reset");
+    return () => data.unwatchSession(row.id, session.id);
   }, [real, row.id, session?.id, data]);
 
   const timeline = real && session ? snapshot.timelines[timelineKey(row.id, session.id)] : undefined;

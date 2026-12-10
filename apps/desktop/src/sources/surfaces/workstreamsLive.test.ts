@@ -30,6 +30,16 @@ describe("live workstreams adapter", () => {
     expect(fake.callsTo("tasks.list")).toHaveLength(1);
   });
 
+  it("shares one read between concurrent calls, then reads again once it settles", async () => {
+    const fake = populate(new FakeDaemon());
+    const source = await live(fake);
+    const [first, second] = await Promise.all([source.workstreams(), source.workstreams()]);
+    expect(second).toBe(first);
+    expect(fake.callsTo("workstreams.list")).toHaveLength(1);
+    await source.workstreams();
+    expect(fake.callsTo("workstreams.list")).toHaveLength(2);
+  });
+
   it("is unsupported, with daemon provenance, when the daemon lacks the workstreams methods", async () => {
     const fake = new FakeDaemon();
     fake.projects = [];

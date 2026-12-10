@@ -303,7 +303,7 @@ impl SqliteStore {
     /// The origin of a task the orchestrator started on its own, if it has one.
     pub fn task_origin(&self, task_id: &str) -> Result<Option<TaskOrigin>, StoreError> {
         let task_id = task_id.to_owned();
-        self.call(move |pool| async move {
+        self.call_read(move |pool| async move {
             let mut connection = pool.acquire().await?;
             read_origin(&mut connection, &task_id).await
         })

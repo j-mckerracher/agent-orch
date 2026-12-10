@@ -3,7 +3,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { asDaemonError } from "../../../daemon/errors";
 import { notOk } from "../../../sources/surfaces/result";
 import type { LoadLimits, SettingsSnapshot, SurfaceResult } from "../../../sources/surfaces/types";
-import { useGate, useServices } from "../../services";
+import { getCachedValue, setCachedValue, useGate, useServices } from "../../services";
 import { gateAnnouncement, saveFailureText } from "./settingsModel";
 
 /** The daemon has no push event and samples every 2 seconds, so the page reads again on this interval. */
@@ -38,11 +38,16 @@ function settle(previous: SettingsLoad, next: SurfaceResult<SettingsSnapshot>): 
 }
 
 export function useSettings(): SettingsModel {
-  const { surfaces } = useServices();
+  const { surfaces, connection: manager } = useServices();
   const { connection } = useGate();
   const source = surfaces.settings;
   const live = source.provenance.kind === "daemon";
-  const [load, setLoad] = useState<SettingsLoad>({ status: "loading" });
+  // A revisit on this connection starts from the last ok settings while its first read is pending.
+  const cacheKey = `settings@${connection.generation}:${connection.status}`;
+  const [load, setLoad] = useState<SettingsLoad>(() => {
+    const cached = live ? getCachedValue<SettingsSnapshot>(manager, cacheKey) : undefined;
+    return cached ? { status: "ready", snapshot: cached, refreshFailed: false } : { status: "loading" };
+  });
   const [announcement, setAnnouncement] = useState("");
   // Only the newest answer is applied: a slow read never overwrites a later read or a save reply.
   const latest = useRef(0);
@@ -51,7 +56,10 @@ export function useSettings(): SettingsModel {
   const read = useCallback(() => {
     const seq = ++latest.current;
     const apply = (next: SurfaceResult<SettingsSnapshot>) => {
-      if (seq === latest.current) setLoad((previous) => settle(previous, next));
+      if (seq === latest.current) {
+        if (live && next.status === "ok") setCachedValue(manager, cacheKey, next.data);
+        setLoad((previous) => settle(previous, next));
+      }
       return next.status === "ok";
     };
     return source
@@ -59,7 +67,7 @@ export function useSettings(): SettingsModel {
       .then(apply, (error: unknown) =>
         apply(notOk(source.provenance, "unavailable", error instanceof Error ? error.message : "settings read failed")),
       );
-  }, [source]);
+  }, [source, live, manager, cacheKey]);
 
   // Read now, again after every reconnect, and every few seconds while the page is visible. Nothing runs once it unmounts.
   useEffect(() => {
@@ -88,13 +96,14 @@ export function useSettings(): SettingsModel {
         const receipt = await source.set(patch);
         if (receipt.simulated) return { kind: "fixture" };
         latest.current += 1;
+        setCachedValue(manager, cacheKey, receipt.snapshot);
         setLoad({ status: "ready", snapshot: receipt.snapshot, refreshFailed: false });
         return { kind: "saved" };
       } catch (error) {
         return { kind: "failed", message: saveFailureText(asDaemonError(error)) };
       }
     },
-    [source],
+    [source, manager, cacheKey],
   );
 
   return { live, load, gateAnnouncement: announcement, reload: read, save };
