@@ -87,7 +87,31 @@ tests (a 7-way matrix), engine tests (b), tauri build, tauri tests, desktop, and
 
 The rules are the assignment-profile policy's (`docs/assignment-profile-policy-v1.md`), implemented once in `scripts/ci/assignment-profile.mjs`. `docs/fixtures/check-assignment-profile-cases-v1.mjs` checks that module against the decision fixtures. Any change that is not docs-only runs every group, including a frontend-only one.
 
-A docs-only pull request runs no group and no macOS leg. The harness still runs on every event, as the existing contract requires. The aggregator fails on a failed selected job and on a failed job it did not select, while a skipped group counts as a pass. A push to `main`, a manual run, the nightly `schedule` (04:23 UTC) and a call from `release.yml` run every Windows job. The macOS gates run as parallel legs of the `macos` matrix job (7 `daemon-unit-*` shards, `daemon-conv`, `daemon-int`, 4 `store-*` shards, `crates`, 2 `workspace-*` shards, `desktop-ui`, `desktop-e2e`, `tauri`, and `desktop-package`; the table is `MACOS_JOBS` in `scripts/ci/windows-jobs.mjs`). Fewer, longer legs cost less, because each leg pays for its own runner start, checkout and build. A pull request that is not docs-only runs only the legs whose gates no Windows job runs (`workspace-1`, `workspace-2`, `desktop-ui`, `desktop-e2e` and `desktop-package`). To run every leg on a pull request, add the `ci:macos` label and re-run the `ci` workflow (or push). The selection reads the labels live. With the label, it runs every leg the whole change set reaches, not only what the latest push changed. When it cannot read the labels, it runs every selected leg. A push to `main`, the nightly schedule and a manual run run every leg, so a failure in a skipped leg, such as a `cfg(unix)` daemon or store test, shows up on `main` after the merge. Every macOS leg but `desktop-ui` restores one shared Cargo cache (`cargo-v2-macos-engine-*`); only `daemon-unit-1` saves it, from a push to `main`. Like the Windows jobs, the macOS legs build without incremental state or debug info, which keeps that cache small. `gates (macos)` is the one verdict over them. It fails if the selection failed, and it accepts a skipped matrix only when no leg was selected. `workspace-tests` excludes `orchestrator-daemon`, `orchestrator-store` and `orchestrator-ipc`, which `daemon-tests`, `store-tests` and `ipc-tests` already run whole; it is sharded across `workspace-1` and `workspace-2` on macOS (`WORKSPACE_TEST_SHARD`).
+#### Most tests run after merge
+
+To cut CI spend (DPES-1370), a pull request that is not docs-only runs only the jobs marked `pr` in
+`scripts/ci/windows-jobs.mjs`:
+
+| Before merge (every pull request) | After merge only (push to `main`, nightly, manual run) |
+| --- | --- |
+| Windows: `harness`, `engine-build` (daemon, CLI and eval builds, `clippy-scoped`, `windows-transport-tests`, `p12-windows-checks`), `tauri-build` (Tauri build and clippy) | Windows: daemon tests (19 shards), store tests (7 shards), engine tests (a) and (b), tauri tests, desktop (vitest), desktop package (NSIS installer) |
+| macOS: `workspace-1`, `workspace-2`, `desktop-ui`, `desktop-e2e`, `desktop-package` | macOS: `daemon-unit-*`, `daemon-conv`, `daemon-int`, `store-*`, `crates`, `tauri` |
+
+So a pull request builds the daemon, CLI, evals and Tauri host on Windows, runs their clippy gates, and runs the
+workspace tests, the desktop UI tests and the real-daemon e2e on macOS. It does not run the `orchestrator-daemon`,
+`orchestrator-store` or `orchestrator-ipc` suites or the Tauri tests on any platform. A regression in those shows up on
+`main` after the merge, at the latest in the nightly run.
+
+These pull requests run every selected job, like a push to `main` (a full run):
+
+- One labeled `ci:full`. Add the label, then re-run `ci` or push. The selection reads the labels live, and a full run
+  chooses its groups from the whole change set, not only what the latest push changed.
+- The release pull request (branch `release-please--*`), because `release.yml` does not re-run `ci.yml`.
+- One whose labels cannot be read.
+
+Use `ci:full` for a change to the daemon, store, IPC or Tauri host whose tests you need before it lands.
+
+A docs-only pull request runs no group and no macOS leg. The harness still runs on every event, as the existing contract requires. The aggregator fails on a failed selected job and on a failed job it did not select, while a skipped group counts as a pass. A push to `main`, a manual run, the nightly `schedule` (04:23 UTC) and a call from `release.yml` run every Windows job. The macOS gates run as parallel legs of the `macos` matrix job (7 `daemon-unit-*` shards, `daemon-conv`, `daemon-int`, 4 `store-*` shards, `crates`, 2 `workspace-*` shards, `desktop-ui`, `desktop-e2e`, `tauri`, and `desktop-package`; the table is `MACOS_JOBS` in `scripts/ci/windows-jobs.mjs`). Fewer, longer legs cost less, because each leg pays for its own runner start, checkout and build. A pull request that is not docs-only runs only the legs whose gates no Windows job runs (`workspace-1`, `workspace-2`, `desktop-ui`, `desktop-e2e` and `desktop-package`), unless it is a full run (see [Most tests run after merge](#most-tests-run-after-merge)). A push to `main`, the nightly schedule and a manual run run every leg. Every macOS leg but `desktop-ui` restores one shared Cargo cache (`cargo-v2-macos-engine-*`); only `daemon-unit-1` saves it, from a push to `main`. Like the Windows jobs, the macOS legs build without incremental state or debug info, which keeps that cache small. `gates (macos)` is the one verdict over them. It fails if the selection failed, and it accepts a skipped matrix only when no leg was selected. `workspace-tests` excludes `orchestrator-daemon`, `orchestrator-store` and `orchestrator-ipc`, which `daemon-tests`, `store-tests` and `ipc-tests` already run whole; it is sharded across `workspace-1` and `workspace-2` on macOS (`WORKSPACE_TEST_SHARD`).
 
 `daemon-tests` and `store-tests` are sharded by `scripts/ci/cargo-shard.mjs`, which partitions tests by a
 deterministic FNV-1a hash of the leaf test name (`daemon-tests`) or by test binary (`store-tests`: `--lib` plus
@@ -98,7 +122,7 @@ and `STORE_TEST_SHARD` select the shard; see `scripts/ci/cargo-shard.mjs`).
 The rules above choose every group for a pull request's first run and for a follow-up push without a verified baseline. A
 follow-up push with one chooses its groups and legs from its own delta instead (see [Follow-up pushes](#follow-up-pushes)).
 
-To force every Windows job on a pull request, start a manual run of `ci` on its branch:
+To force every job on a pull request, add the `ci:full` label and re-run `ci` (see below), or start a manual run of `ci` on its branch:
 `gh workflow run ci.yml --ref <branch>`. That run is a full run. There is no label trigger: a `labeled` event would
 cancel the run in progress for the same ref, and its skipped checks would replace earlier results.
 

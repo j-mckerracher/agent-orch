@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { gatesFor } from "./gates.mjs";
-import { GROUPS, JOBS, MACOS_JOBS, USAGE_SMOKE, groupOutputs, macosJobs, macosSelection, pullRequestLabels, selectGroups, windowsVerdict } from "./windows-jobs.mjs";
+import { FULL_LABEL, GROUPS, JOBS, MACOS_JOBS, USAGE_SMOKE, fullRun, groupOutputs, macosJobs, pullRequestLabels, selectGroups, windowsVerdict } from "./windows-jobs.mjs";
 
 const ALL = { engine: true, tauri: true, desktop: true, package: true, smoke: true };
 const NONE = { engine: false, tauri: false, desktop: false, package: false, smoke: false };
@@ -116,6 +116,7 @@ test("the select command writes the group outputs for a push", () => {
   });
   const expected = groupOutputs(selectGroups({ eventName: "push" }));
   for (const group of GROUPS) assert.match(out, new RegExp(`^${group}=${expected[group]}$`, "m"), group);
+  assert.match(out, /^full=true$/m, "a push runs every job");
   assert.ok(out.includes(`macos=${JSON.stringify(MACOS_JOBS.map((j) => j.id))}\n`));
 });
 
@@ -188,23 +189,32 @@ test("a pull request without the label keeps every macOS gate that no Windows jo
 
 test("unreadable labels are null, so the select command runs every macOS leg", async () => {
   const reply = (ok, body) => async () => ({ ok, json: async () => body });
-  assert.deepEqual(await pullRequestLabels({ repo: "o/r", prNumber: "1", fetchImpl: reply(true, [{ name: "ci:macos" }]) }), ["ci:macos"]);
+  assert.deepEqual(await pullRequestLabels({ repo: "o/r", prNumber: "1", fetchImpl: reply(true, [{ name: FULL_LABEL }]) }), [FULL_LABEL]);
   assert.equal(await pullRequestLabels({ repo: "o/r", prNumber: "1", fetchImpl: reply(false, {}) }), null);
   assert.equal(await pullRequestLabels({ repo: "o/r", prNumber: "1", fetchImpl: async () => { throw new Error("offline"); } }), null);
 });
 
-// A green run without the label is the baseline of the next push. Adding the label and pushing a docs fix must still run
-// the macOS legs for the code the earlier pushes changed, not only for the docs delta.
-test("a label added after a green run covers the whole change set, not the latest delta", () => {
+test("a pull request runs only the pull-request jobs unless it is labeled, the release pull request, or unreadable", () => {
+  const pr = (labels, branch = "feat/DPES-1_x") => fullRun({ eventName: "pull_request", labels, branch }).full;
+  assert.equal(fullRun({ eventName: "push", labels: null }).full, true, "a push to main runs every job");
+  assert.equal(fullRun({ eventName: "schedule", labels: null }).full, true, "the nightly run runs every job");
+  assert.equal(pr([]), false);
+  assert.equal(pr(["something-else"]), false);
+  assert.equal(pr([FULL_LABEL]), true);
+  assert.equal(pr(null), true, "unreadable labels must not drop coverage");
+  assert.equal(pr([], "release-please--branches--main"), true, "the release pull request is the release gate");
+});
+
+// A green pull-request-only run is the baseline of the next push. Adding the label and pushing a docs fix must still
+// run every job for the code the earlier pushes changed, not only for the docs delta.
+test("a full run covers the whole change set, not the latest delta", () => {
   const changedFiles = ["crates/orchestrator-daemon/src/main.rs", "docs/cli.md"];
-  const picked = selectGroups({ eventName: "pull_request", changedFiles, eventAction: "synchronize", deltaFiles: ["docs/cli.md"] });
-  const outputs = groupOutputs(picked, true);
-  assert.equal(outputs.engine, false, "the docs delta alone selects no engine group");
-  const select = (labels) => macosSelection({ eventName: "pull_request", changedFiles, outputs, labels }).jobs;
-  assert.deepEqual(select(["ci:macos"]), macosJobs(groupOutputs(selectGroups({ eventName: "pull_request", changedFiles }))));
-  assert.ok(select(["ci:macos"]).includes("daemon-unit-1"));
-  assert.deepEqual(select([]), macosJobs(outputs, false));
-  assert.deepEqual(select(null), macosJobs(outputs), "unreadable labels keep every selected leg");
+  const run = (full) => pick(selectGroups({
+    eventName: "pull_request", changedFiles, eventAction: "synchronize", deltaFiles: ["docs/cli.md"], full,
+  }));
+  assert.equal(run(false).engine, false, "the docs delta alone selects no engine group");
+  assert.deepEqual(run(true), ALL);
+  assert.ok(macosJobs(groupOutputs(run(true), true), true).includes("daemon-unit-1"));
 });
 
 test("the workflow has a job for each table entry and an aggregator that waits for all of them", () => {
@@ -212,7 +222,14 @@ test("the workflow has a job for each table entry and an aggregator that waits f
   for (const job of JOBS) {
     assert.match(yml, new RegExp(`^  ${job.id}:$`, "m"), `ci.yml has no job ${job.id}`);
     if (job.group !== "harness") {
-      assert.match(yml, new RegExp(`if: needs\\.changes\\.outputs\\.${job.group} == 'true'`), `no if for ${job.group}`);
+      // A job that runs only in full runs carries the `full` condition; a pull-request job does not.
+      const gate = new RegExp(
+        `^  ${job.id}:\\n(?:    .*\\n)*?    if: needs\\.changes\\.outputs\\.${job.group} == 'true'( && needs\\.changes\\.outputs\\.full == 'true')?\\n`,
+        "m",
+      );
+      const found = gate.exec(yml);
+      assert.ok(found, `no if for ${job.id}`);
+      assert.equal(Boolean(found[1]), !job.pr, `${job.id}: the full condition must match pr: ${Boolean(job.pr)}`);
     }
   }
   for (const [, id] of yml.matchAll(/windows-jobs\.mjs gates ([\w-]+)/g)) {
@@ -232,6 +249,7 @@ test("the workflow has a job for each table entry and an aggregator that waits f
   assert.match(yml, /^  macos-verdict:\n(?:    .*\n)*?    needs: \[changes, macos\]\n    if: always\(\)\n/m, "gates (macos) must judge changes and macos");
   assert.match(yml, /^          test "\$CHANGES" = success$/m, "gates (macos) must fail when the selection failed");
   assert.match(yml, /smoke: \$\{\{ steps\.select\.outputs\.smoke \}\}/);
+  assert.match(yml, /full: \$\{\{ steps\.select\.outputs\.full \}\}/, "changes lacks full");
   // The switch's value is not pinned here: turning the step on or off must change the one line in windows-jobs.mjs and nothing else.
   assert.equal(typeof USAGE_SMOKE.enabled, "boolean");
   assert.equal(groupOutputs(selectGroups({ eventName: "push" })).smoke, USAGE_SMOKE.enabled, "smoke follows the switch");
@@ -239,15 +257,23 @@ test("the workflow has a job for each table entry and an aggregator that waits f
   assert.equal(groupOutputs(selectGroups({ eventName: "push" }), true).smoke, true, "smoke is on once enabled");
 });
 
-const needsFor = ({ selected = {}, results = {}, changes = "success" }) => {
+const needsFor = ({ selected = {}, results = {}, changes = "success", full = true }) => {
   const outputs = Object.fromEntries(GROUPS.map((g) => [g, selected[g] ? "true" : "false"]));
+  outputs.full = String(full);
   const needs = { changes: { result: changes, outputs } };
   for (const job of JOBS) {
-    const isSelected = job.group === "harness" || selected[job.group] === true;
+    const isSelected = job.group === "harness" || (selected[job.group] === true && (job.pr === true || full));
     needs[job.id] = { result: results[job.id] ?? (isSelected ? "success" : "skipped") };
   }
   return needs;
 };
+
+test("a pull-request-only run accepts the skipped full-run jobs and still requires the pull-request jobs", () => {
+  assert.equal(windowsVerdict(needsFor({ selected: ALL, full: false })).ok, true);
+  assert.equal(windowsVerdict(needsFor({ selected: ALL, full: false, results: { "engine-build": "skipped" } })).ok, false);
+  assert.equal(windowsVerdict(needsFor({ selected: ALL, full: true, results: { "engine-daemon-tests": "skipped" } })).ok, false);
+  assert.equal(windowsVerdict(needsFor({ selected: ALL, full: false, results: { "engine-daemon-tests": "failure" } })).ok, false);
+});
 
 test("the verdict passes when every selected job succeeded and every other job was skipped", () => {
   assert.equal(windowsVerdict(needsFor({ selected: ALL })).ok, true);
