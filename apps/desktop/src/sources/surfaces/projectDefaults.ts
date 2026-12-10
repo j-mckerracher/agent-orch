@@ -66,6 +66,8 @@ export interface DefaultsDraft {
   rules: string;
   /** Whether the project's tasks may overflow to the cloud. Undefined when the daemon does not offer it, and then not sent. */
   cloudOverflow?: boolean;
+  /** Whether cloud tasks are allowed for the project. Undefined when the daemon does not offer it, and then not sent. */
+  cloudExecution?: boolean;
 }
 
 export interface DefaultsErrors {
@@ -97,6 +99,7 @@ export function draftOf(defaults: ProjectDefaults): DefaultsDraft {
     agent: defaults.agent ?? "",
     rules: defaults.rules ?? "",
     cloudOverflow: defaults.cloudOverflow,
+    cloudExecution: defaults.cloudExecution,
   };
 }
 
@@ -184,6 +187,7 @@ export function defaultsOf(draft: DefaultsDraft): ProjectDefaults {
     agent: draft.agent === "" ? null : draft.agent,
     rules: normalizeRules(draft.rules),
     cloudOverflow: draft.cloudOverflow,
+    cloudExecution: draft.cloudExecution,
   };
 }
 
@@ -236,6 +240,7 @@ function wireOf(defaults: ProjectDefaults): ProjectDefaultsWire {
     agent: defaults.agent,
     rules: defaults.rules,
     cloud_overflow: defaults.cloudOverflow,
+    cloud_execution: defaults.cloudExecution,
   };
 }
 

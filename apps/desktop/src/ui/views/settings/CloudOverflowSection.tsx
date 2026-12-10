@@ -1,5 +1,5 @@
 /**
- * Settings > Limits: when this machine is over its limits (DPES-1296). The daemon-wide switch saves the moment it
+ * Settings > Cloud: when this machine is over its limits (DPES-1296). The daemon-wide switch saves the moment it
  * changes, and turning it off stops new placements. The wait before overflow saves with the page's Save bar, like the
  * other limits. The named agent, model and thinking and the data boundary are read-only. Renders nothing when the
  * daemon does not send the group.

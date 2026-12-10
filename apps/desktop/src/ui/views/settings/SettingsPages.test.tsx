@@ -170,6 +170,11 @@ describe("Find a setting", () => {
     expect(searchSettings("commitments").map((entry) => entry.page)).toEqual(["orchestrator"]);
   });
 
+  it("search_finds_the_cloud_repositories_and_the_overflow_settings_on_the_cloud_page", () => {
+    expect(searchSettings("cloud execution").map((entry) => [entry.page, entry.label])).toEqual([["cloud", "Cloud repositories"]]);
+    expect(searchSettings("cloud overflow").map((entry) => [entry.page, entry.label])).toEqual([["cloud", "When this machine is over its limits"]]);
+  });
+
   it("search_escape_clears_the_box", async () => {
     const user = userEvent.setup();
     renderSettingsPage(fixture());

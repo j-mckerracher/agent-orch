@@ -26,7 +26,7 @@ import { NOT_CONNECTED_REASON } from "./views/settings/settingsModel";
 import { SaveButton, useSaveGuard } from "./views/settings/SaveBar";
 import { Notice } from "./widgets";
 import { Button } from "./theme";
-import { PROJECT_OVERFLOW_HINT, PROJECT_OVERFLOW_LABEL, PROJECT_OVERFLOW_OFF } from "./cloudOverflowCopy";
+import { PROJECT_CLOUD_EXECUTION_HINT, PROJECT_CLOUD_EXECUTION_LABEL, PROJECT_CLOUD_EXECUTION_LOCAL_ONLY, PROJECT_OVERFLOW_HINT, PROJECT_OVERFLOW_LABEL, PROJECT_OVERFLOW_OFF } from "./cloudOverflowCopy";
 
 const SAVED_TEXT = "Saved. These defaults apply to this repository from now on.";
 const INVALID_REASON = "Fix the fields marked as invalid before saving.";
@@ -40,7 +40,7 @@ const describedBy = (...ids: Array<string | false | null | undefined>) => ids.fi
 
 /** Delivery defaults for one project (DPES-1105). Renders nothing when the daemon cannot offer them. */
 export function ProjectDefaultsSection({ projectId, loaded }: { projectId: string; loaded: SurfaceState<ProjectDefaults> }) {
-  const { surfaces } = useServices();
+  const { data, surfaces } = useServices();
   const source = surfaces.projectDefaults;
   const gate = useGate();
   // What the daemon answered a save with, until a newer read replaces it; and what the user has typed (null: untouched).
@@ -50,7 +50,7 @@ export function ProjectDefaultsSection({ projectId, loaded }: { projectId: strin
   const [result, setResult] = useState<{ kind: "saved" | "fixture" } | { kind: "failed"; message: string } | null>(null);
   const section = useRef<HTMLElement>(null);
   const busy = useRef(false);
-  const ids = { hint: useId(), prefix: useId(), base: useId(), checks: useId(), rules: useId(), reason: useId(), mode: useId(), cloud: useId(), cloudOff: useId() };
+  const ids = { hint: useId(), prefix: useId(), base: useId(), checks: useId(), rules: useId(), reason: useId(), mode: useId(), cloud: useId(), cloudOff: useId(), cloudTasks: useId(), cloudTasksLocal: useId() };
 
   const { tried, guard } = useSaveGuard();
   useEffect(() => setFresh(null), [loaded]);
@@ -72,8 +72,8 @@ export function ProjectDefaultsSection({ projectId, loaded }: { projectId: strin
   const errors = validateDraft(draft);
   const live = source.provenance.kind === "daemon";
   const locked = live && !(gate.connected && gate.connection.approver);
-  // Cloud execution is off unless the daemon says it is on; its tasks cannot overflow without it.
-  const cloudExecution = saved.cloudExecution === true;
+  // Follows the draft, so a tick enables overflow before Save. A local-only repository never runs in the cloud.
+  const cloudExecution = draft.cloudExecution === true && draft.mode !== "local-only";
   const reason = live && !gate.connected
     ? NOT_CONNECTED_REASON
     : locked
@@ -86,7 +86,8 @@ export function ProjectDefaultsSection({ projectId, loaded }: { projectId: strin
   // No checks would fail full verification, so the detected checks fill an empty list instead.
   const setMode = (mode: string) => {
     const detected = mode === "no-mistakes" && commandsOf(draft).length === 0 && (saved.suggestedChecks?.length ?? 0) > 0;
-    update(detected ? { mode, checks: suggestedCheckLines(saved) } : { mode });
+    const clearCloud = mode === "local-only" && draft.cloudExecution ? { cloudExecution: false } : {};
+    update(detected ? { mode, checks: suggestedCheckLines(saved), ...clearCloud } : { mode, ...clearCloud });
   };
   const known = (options: ReadonlyArray<{ value: string }>, value: string) => options.some((option) => option.value === value);
 
@@ -103,6 +104,7 @@ export function ProjectDefaultsSection({ projectId, loaded }: { projectId: strin
         setFresh(receipt.defaults);
         setTyped(null);
         setResult({ kind: "saved" });
+        void data.refreshAll();
       }
     } catch (error) {
       setResult({ kind: "failed", message: saveFailureText(asDaemonError(error)) });
@@ -272,6 +274,28 @@ export function ProjectDefaultsSection({ projectId, loaded }: { projectId: strin
             ))}
           </select>
         </label>
+        {saved.cloudExecution !== undefined && (
+          <div className="ps-wide">
+            <label>
+              <input
+                type="checkbox"
+                checked={cloudExecution}
+                disabled={locked || draft.mode === "local-only"}
+                aria-describedby={describedBy(ids.cloudTasks, draft.mode === "local-only" && ids.cloudTasksLocal, locked && ids.reason)}
+                onChange={(e) => update({ cloudExecution: e.target.checked })}
+              />{" "}
+              {PROJECT_CLOUD_EXECUTION_LABEL}
+            </label>
+            <p id={ids.cloudTasks} className="muted">
+              {PROJECT_CLOUD_EXECUTION_HINT}
+            </p>
+            {draft.mode === "local-only" && (
+              <p id={ids.cloudTasksLocal} className="muted">
+                {PROJECT_CLOUD_EXECUTION_LOCAL_ONLY}
+              </p>
+            )}
+          </div>
+        )}
         {saved.cloudOverflow !== undefined && (
           <div className="ps-wide">
             <label>

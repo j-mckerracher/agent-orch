@@ -61,14 +61,14 @@ async function connected(wire: SettingsWire = WITH_CLOUD) {
   return { fake, services };
 }
 
-const limitsPage = (services: Services) => renderSettingsPage(services, "limits");
+const cloudPage = (services: Services) => renderSettingsPage(services, "cloud");
 const sentOverflow = (fake: FakeDaemon) =>
   fake.callsTo("settings.set").map((call) => (call.params as Record<string, unknown>).cloud_overflow).filter((patch) => patch !== undefined);
 
 describe("Overflow to cloud section", () => {
   it("names the cloud agent, model and thinking, and says what is sent", async () => {
     const { services } = await connected();
-    limitsPage(services);
+    cloudPage(services);
     const region = await screen.findByRole("region", { name: SECTION });
     expect(within(region).getByText("Cloud agent: omp, model gpt-5, thinking high.")).toBeInTheDocument();
     expect(
@@ -81,7 +81,7 @@ describe("Overflow to cloud section", () => {
   it("the switch saves the moment it changes and sends the patch", async () => {
     const user = userEvent.setup();
     const { fake, services } = await connected();
-    limitsPage(services);
+    cloudPage(services);
     const toggle = await screen.findByRole("switch", { name: SWITCH });
     expect(toggle).toBeChecked();
     await user.click(toggle);
@@ -92,7 +92,7 @@ describe("Overflow to cloud section", () => {
   it("a wait under 30 seconds shows the message in the section and sends nothing", async () => {
     const user = userEvent.setup();
     const { fake, services } = await connected();
-    limitsPage(services);
+    cloudPage(services);
     const region = await screen.findByRole("region", { name: SECTION });
     const field = within(region).getByRole("spinbutton", { name: AFTER });
     expect(field).toHaveValue(120);
@@ -107,7 +107,7 @@ describe("Overflow to cloud section", () => {
   it("a wait of 30 seconds or more saves with the page's Save bar in whole seconds", async () => {
     const user = userEvent.setup();
     const { fake, services } = await connected();
-    limitsPage(services);
+    cloudPage(services);
     const region = await screen.findByRole("region", { name: SECTION });
     const field = within(region).getByRole("spinbutton", { name: AFTER });
     await user.clear(field);
@@ -117,9 +117,12 @@ describe("Overflow to cloud section", () => {
   });
 
   it("an older daemon that sends no overflow group leaves the section out", async () => {
+    const user = userEvent.setup();
     const { services } = await connected(OLDER_DAEMON);
-    limitsPage(services);
+    renderSettingsPage(services, "limits");
     await screen.findByRole("button", { name: SAVE });
+    await user.click(screen.getByRole("button", { name: "Cloud" }));
+    expect(await screen.findByRole("region", { name: "Repositories" })).toBeInTheDocument();
     expect(screen.queryByRole("region", { name: SECTION })).not.toBeInTheDocument();
   });
 });

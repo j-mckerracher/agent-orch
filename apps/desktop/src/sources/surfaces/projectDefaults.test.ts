@@ -310,4 +310,15 @@ describe("live project defaults cloud overflow (DPES-1296)", () => {
     await (await liveSource(fake)).set(PROJECT, { ...defaultsOf(DRAFT), cloudOverflow: true });
     expect(fake.callsTo("projects.set_defaults")[0]?.params).toMatchObject({ cloud_overflow: true });
   });
+
+  it("project_defaults_cloud_execution_round_trips_through_the_draft_and_a_save_sends_it", async () => {
+    const saved = { ...defaultsOf(DRAFT), cloudExecution: true };
+    expect(draftOf(saved).cloudExecution).toBe(true);
+    expect(defaultsOf(draftOf(saved)).cloudExecution).toBe(true);
+    const fake = new FakeDaemon();
+    fake.stub("projects.set_defaults", { defaults: { ...WIRE, cloud_execution: true } });
+    const receipt = await (await liveSource(fake)).set(PROJECT, defaultsOf(draftOf(saved)));
+    expect(receipt.defaults.cloudExecution).toBe(true);
+    expect(fake.callsTo("projects.set_defaults")[0]?.params).toMatchObject({ cloud_execution: true });
+  });
 });

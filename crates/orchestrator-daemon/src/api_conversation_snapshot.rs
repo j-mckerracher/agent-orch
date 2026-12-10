@@ -11,7 +11,7 @@
 //! Every free-text field is flattened to one bounded line, so no field can
 //! start a line of its own.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use orchestrator_agents::{AgentCatalog, CatalogState, ModelOption};
 use orchestrator_core::approval::ApprovalActionKind;
@@ -1087,9 +1087,15 @@ fn projects(store: &SqliteStore, roots: &dyn ProjectRoots) -> Block {
             projects.retain(|project| !archived.contains(&project.id));
             // The mode only: a base branch, a prefix or a check command can look like a
             // path or a token. A project with no row, or a local-only one, shows none.
-            let modes: HashMap<String, String> = store
-                .list_project_defaults()
-                .unwrap_or_default()
+            let defaults = store.list_project_defaults().unwrap_or_default();
+            // A project granted cloud execution on a pull-request mode is marked, and listed
+            // before the rest so a long list never trims it away.
+            let cloud_allowed: HashSet<String> = defaults
+                .iter()
+                .filter(|row| row.cloud_execution && row.mode != "local-only")
+                .map(|row| row.project_id.clone())
+                .collect();
+            let modes: HashMap<String, String> = defaults
                 .into_iter()
                 .filter(|row| row.mode != "local-only")
                 .map(|row| (row.project_id, row.mode))
@@ -1100,13 +1106,21 @@ fn projects(store: &SqliteStore, roots: &dyn ProjectRoots) -> Block {
                 .orchestrator_settings()
                 .ok()
                 .and_then(|settings| settings.home_directory);
-            projects.sort_by_key(|project| home.as_deref() != Some(project.id.as_str()));
+            projects.sort_by_key(|project| {
+                (
+                    home.as_deref() != Some(project.id.as_str()),
+                    !cloud_allowed.contains(&project.id),
+                )
+            });
             let items: Vec<String> = projects
                 .iter()
                 .map(|project| {
                     let mut notes = Vec::new();
                     if let Some(mode) = modes.get(&project.id) {
                         notes.push(format!("mode: {mode}"));
+                    }
+                    if cloud_allowed.contains(&project.id) {
+                        notes.push("cloud: allowed".to_owned());
                     }
                     if home.as_deref() == Some(project.id.as_str()) {
                         notes
@@ -3144,6 +3158,80 @@ mod tests {
         );
         assert!(snapshot.contains(&marked), "{snapshot}");
         assert!(!snapshot.contains("home-root-5521"), "{snapshot}");
+    }
+
+    fn set_defaults_row(store: &SqliteStore, project_id: &str, mode: &str, cloud_execution: bool) {
+        store
+            .set_project_defaults(&orchestrator_store::ProjectDefaultsRow {
+                project_id: project_id.to_owned(),
+                mode: mode.to_owned(),
+                base_branch: None,
+                branch_prefix: None,
+                checks: Vec::new(),
+                focused_checks: Vec::new(),
+                merge_method: "squash".to_owned(),
+                agent: None,
+                rules: None,
+                updated_at: String::new(),
+                cloud_execution,
+            })
+            .unwrap();
+    }
+
+    #[test]
+    fn the_snapshot_marks_cloud_allowed_repositories_and_no_other() {
+        let (_directory, store) = store();
+        let cloud = "/Users/someone/cloud-7714/alpha";
+        let plain = "/Users/someone/plain-7714/beta";
+        let local = "/Users/someone/local-7714/gamma";
+        for root in [cloud, plain, local] {
+            make_project(&store, root, root, json!({}));
+        }
+        set_defaults_row(&store, cloud, "direct-pr", true);
+        set_defaults_row(&store, plain, "direct-pr", false);
+        set_defaults_row(&store, local, "local-only", false);
+
+        let snapshot = snapshot_for_global(&store);
+
+        assert!(
+            snapshot.contains(&format!(
+                "- {} (mode: direct-pr, cloud: allowed)\n",
+                project_label(cloud)
+            )),
+            "{snapshot}"
+        );
+        assert!(
+            snapshot.contains(&format!("- {} (mode: direct-pr)\n", project_label(plain))),
+            "{snapshot}"
+        );
+        assert!(snapshot.contains(&format!("- {}\n", project_label(local))), "{snapshot}");
+        assert_eq!(snapshot.matches("cloud: allowed").count(), 1, "{snapshot}");
+    }
+
+    #[test]
+    fn a_cloud_allowed_repository_stays_listed_when_the_repositories_are_cut() {
+        let (_directory, store) = store();
+        for index in 0..400 {
+            let root = format!("/work/repository-{index:04}");
+            make_project(&store, &root, &root, json!({}));
+        }
+        // Sorts last by id, so it is listed only because a cloud-allowed repository comes first.
+        let cloud = "/work/zz-cloud";
+        make_project(&store, cloud, cloud, json!({}));
+        set_defaults_row(&store, cloud, "direct-pr", true);
+
+        let snapshot = snapshot_for_global(&store);
+
+        assert!(snapshot.len() <= SNAPSHOT_MAX_BYTES, "{}", snapshot.len());
+        assert!(snapshot.contains("Repositories (401):\n"), "{snapshot}");
+        assert!(snapshot.contains("- and "), "{snapshot}");
+        assert!(
+            snapshot.contains(&format!(
+                "- {} (mode: direct-pr, cloud: allowed)\n",
+                project_label(cloud)
+            )),
+            "{snapshot}"
+        );
     }
 
     #[test]

@@ -24,7 +24,7 @@ Overflow has two switches, and both are on by default. No task waits for its own
 - The daemon setting **Overflow to cloud** (`cloud_overflow.enabled`). Turning it off is the kill switch.
 - The repository setting **Allow overflow to cloud**.
 
-The repository also needs cloud execution on, and a pull request delivery mode, `direct-pr` or `no-mistakes`. Cloud execution is the repository's `cloud_execution` setting. The desktop has no control that sets it. Set it with the daemon's `projects.set_defaults` method. Until it is on, the **Allow overflow to cloud** switch on the repository's Defaults tab stays disabled. A review-only repository (`local-only`) never overflows. The home directory never overflows either.
+The repository also needs cloud execution on, and a pull request delivery mode, `direct-pr` or `no-mistakes`. Cloud execution is the repository's `cloud_execution` setting. Turn it on with **Allow cloud tasks** under **Settings > Cloud**, or on the repository's Defaults tab just above **Allow overflow to cloud**. Until it is on, the **Allow overflow to cloud** switch on the repository's Defaults tab stays disabled. A review-only repository (`local-only`) never overflows. The home directory never overflows either.
 
 The daemon sets a task's consent when it proposes the task. It sets that consent only while both switches are on and cloud execution is granted, so a task proposed while a switch was off cannot move later. The wiring that sets consent is not in place yet, so no task moves yet. See [Known gaps](#known-gaps).
 
@@ -102,8 +102,8 @@ If the reason is missing or cannot be read, the line reads `Placed on the cloud;
 On the desktop:
 
 - The queue shows each placed task with its reason line. Task rows show its placement.
-- Settings has a section titled **When this machine is over its limits**. It holds the **Overflow to cloud** switch and the **Wait before overflow (seconds)** field.
-- The repository's Defaults tab holds **Allow overflow to cloud**.
+- **Settings > Cloud** has a section titled **When this machine is over its limits**. It holds the **Overflow to cloud** switch and the **Wait before overflow (seconds)** field. Above it, **Repositories** holds each repository's **Allow cloud tasks** switch.
+- The repository's Defaults tab holds **Allow cloud tasks** and **Allow overflow to cloud**.
 
 The desktop marks only the tasks that overflow placed. A task you submit directly to the cloud has no desktop badge.
 

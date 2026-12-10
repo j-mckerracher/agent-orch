@@ -38,9 +38,15 @@ The token stays on the cloud controller and never reaches this machine. The card
 
 The card says that GitHub sign-in is not available when the cloud controller has it turned off, which is the default, or when this daemon has no cloud configuration. **Stop waiting** ends a sign-in on this machine. Connect again to start over.
 
+## Cloud repositories
+
+**Settings > Cloud** holds three sections, in this order: the GitHub account, **Repositories**, and **When this machine is over its limits**. **Repositories** lists each registered repository with an **Allow cloud tasks** switch. Turn it on to let that repository's tasks run on cloud agents. Each switch saves when you click it. Repositories that allow cloud tasks are listed first, and the filter box above the list matches the folder name, the path, or the repository code.
+
+A repository needs a pull request delivery mode, `direct-pr` or `no-mistakes`, before its switch can be turned on. Set the mode on the repository's Defaults tab. A switch stays off, with the reason beside it, for a review-only repository (`local-only`), for the home directory, and for a folder that is missing, is not a Git repository, or is a linked worktree. The same setting is on the repository's Defaults tab as **Allow cloud tasks**, just above **Allow overflow to cloud**. See [Repository defaults](project-defaults.md#cloud-overflow).
+
 ## Cloud overflow
 
-A queued task can run in the cloud instead of waiting here when this machine stays over its limits. [Cloud overflow](cloud-overflow.md) explains when a task moves. The section titled **When this machine is over its limits** holds the settings below.
+A queued task can run in the cloud instead of waiting here when this machine stays over its limits. [Cloud overflow](cloud-overflow.md) explains when a task moves. The section titled **When this machine is over its limits**, on **Settings > Cloud** below the repositories, holds the settings below.
 
 - **Overflow to cloud** (`cloud_overflow.enabled`) is on by default. Turning it off is the kill switch. New placements stop on the next scheduling pass, and a placed task with no cloud request row yet waits too. A placed task that already has a cloud request row keeps running.
 - **Wait before overflow (seconds)** (`cloud_overflow.after_seconds`) is how long a held task waits on this machine before it may move. Enter a whole number of seconds, at least 30. The default is 120.

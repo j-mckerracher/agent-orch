@@ -1133,6 +1133,41 @@ fn set_defaults_without_cloud_execution_is_validated_against_the_stored_grant() 
 }
 
 #[test]
+fn projects_list_shows_cloud_execution_only_while_granted_on_a_pull_request_mode() {
+    let (_directory, api) = new_api();
+    register_project(&api, ALPHA);
+    let code = project_code(ALPHA);
+    let listed = |api: &DaemonApi| call(api, "projects.list", Value::Null).unwrap()[0].clone();
+
+    call(
+        &api,
+        "projects.set_defaults",
+        set_params(ALPHA, "grant-1", json!({"cloud_execution": true})),
+    )
+    .unwrap();
+    assert_eq!(
+        listed(&api),
+        json!({"id": ALPHA, "code": code, "mode": "direct-pr", "cloud_execution": true})
+    );
+
+    call(
+        &api,
+        "projects.set_defaults",
+        set_params(ALPHA, "revoke-1", json!({"cloud_execution": false})),
+    )
+    .unwrap();
+    assert_eq!(listed(&api), json!({"id": ALPHA, "code": code, "mode": "direct-pr"}));
+
+    call(
+        &api,
+        "projects.set_defaults",
+        set_params(ALPHA, "local-1", json!({"mode": "local-only", "cloud_execution": false})),
+    )
+    .unwrap();
+    assert_eq!(listed(&api), json!({"id": ALPHA, "code": code, "mode": "local-only"}));
+}
+
+#[test]
 fn projects_defaults_rules_round_trip_clear_and_reject_invalid() {
     let (_directory, api) = new_api();
     let (_repository, id) = register_real_project(&api);

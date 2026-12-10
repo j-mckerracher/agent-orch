@@ -13,7 +13,7 @@ use orchestrator_core::knowledge::{DocumentKind, KnowledgeOwner};
 use orchestrator_core::records::Project;
 use orchestrator_core::task::{Attempt, Session, TaskEvent};
 use orchestrator_core::workstream::Workstream;
-use orchestrator_store::{DocumentInput, DocumentWriter, TurnTrigger};
+use orchestrator_store::{DocumentInput, DocumentWriter, ProjectDefaultsRow, TurnTrigger};
 
 use super::*;
 
@@ -1316,6 +1316,97 @@ fn projects_list_gives_the_code_and_label_and_never_the_root_path() {
     );
     assert!(!body.to_string().contains(SECRET_ROOT), "{body}");
     assert!(!body.to_string().contains("/Users"), "{body}");
+}
+
+/// Writes a project's mode and cloud grant, as `projects.set_defaults` does.
+fn set_defaults_row(store: &SqliteStore, project_id: &str, mode: &str, cloud_execution: bool) {
+    store
+        .set_project_defaults(&ProjectDefaultsRow {
+            project_id: project_id.into(),
+            mode: mode.into(),
+            base_branch: None,
+            branch_prefix: None,
+            checks: Vec::new(),
+            focused_checks: Vec::new(),
+            merge_method: "squash".into(),
+            agent: None,
+            rules: None,
+            updated_at: String::new(),
+            cloud_execution,
+        })
+        .unwrap();
+}
+
+#[test]
+fn projects_list_gives_the_mode_and_cloud_grant_and_lists_a_cloud_repository_first() {
+    let (_directory, store) = seeded();
+    let plain = "/home/builder/plain-repo";
+    let cloud = "/home/builder/cloud-repo";
+    let local = "/home/builder/local-repo";
+    for root in [plain, cloud, local] {
+        store
+            .register_project(&Project {
+                id: root.into(),
+                root_path: root.into(),
+                settings: json!({}),
+            })
+            .unwrap();
+    }
+    set_defaults_row(&store, plain, "direct-pr", false);
+    set_defaults_row(&store, cloud, "direct-pr", true);
+    set_defaults_row(&store, local, "local-only", false);
+    let server = start(&store, ConversationTarget::Global);
+    let mut client = authed(&server);
+
+    let body = client.body("projects_list", json!({}));
+
+    // The rest keep their id order; a local-only repository shows no mode.
+    assert_eq!(
+        body["projects"],
+        json!([
+            {"project": project_label(cloud), "mode": "direct-pr", "cloud_execution": true},
+            {"project": project_label(SECRET_ROOT)},
+            {"project": project_label(local)},
+            {"project": project_label(plain), "mode": "direct-pr"}
+        ]),
+        "{body}"
+    );
+}
+
+#[test]
+fn projects_list_keeps_a_cloud_repository_when_the_list_is_cut() {
+    let (_directory, store) = seeded();
+    for index in 0..400 {
+        let root = format!("/work/repository-{index:04}");
+        store
+            .register_project(&Project {
+                id: root.clone(),
+                root_path: root,
+                settings: json!({}),
+            })
+            .unwrap();
+    }
+    // Sorts last by id, so it reaches the reply only because a cloud-allowed repository leads.
+    let cloud = "/zz/cloud-repo";
+    store
+        .register_project(&Project {
+            id: cloud.into(),
+            root_path: cloud.into(),
+            settings: json!({}),
+        })
+        .unwrap();
+    set_defaults_row(&store, cloud, "direct-pr", true);
+    let server = start(&store, ConversationTarget::Global);
+    let mut client = authed(&server);
+
+    let body = client.body("projects_list", json!({}));
+
+    assert_eq!(body["truncated"], json!(true), "{body}");
+    assert_eq!(
+        body["projects"][0],
+        json!({"project": project_label(cloud), "mode": "direct-pr", "cloud_execution": true}),
+        "{body}"
+    );
 }
 
 fn put_knowledge(

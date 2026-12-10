@@ -293,6 +293,8 @@ export interface ProjectRow {
   in_place?: true;
   /** True only for an archived project. The daemon already hides those from the list. */
   archived?: true;
+  /** True only when the repository allows cloud tasks (direct-pr or no-mistakes with cloud_execution on). */
+  cloud_execution?: true;
   /** Why the project's folder cannot run tasks; omitted when the folder is fine. Absent from older daemons. */
   root_state?: "missing" | "not_git" | "linked_worktree";
   /** The `p-xxxxxxxx` code a proposal names the project by. Absent from older daemons. */

@@ -1062,14 +1062,15 @@ impl DaemonApi {
         };
         let projects = self.store.list_projects().map_err(map_store_error)?;
         // `mode` appears only for a project that has a defaults row, `archived` only (as true)
-        // for an archived one, and `in_place` only (as true) for one whose tasks run in its
-        // directory, so a project that never set a default lists as before.
-        let modes: std::collections::HashMap<String, String> = self
+        // for an archived one, `in_place` only (as true) for one whose tasks run in its
+        // directory, and `cloud_execution` only (as true) for one granted cloud execution on a
+        // pull-request mode, so a project that never set a default lists as before.
+        let defaults: std::collections::HashMap<String, (String, bool)> = self
             .store
             .list_project_defaults()
             .map_err(map_store_error)?
             .into_iter()
-            .map(|row| (row.project_id, row.mode))
+            .map(|row| (row.project_id, (row.mode, row.cloud_execution)))
             .collect();
         let archived_all = self.store.archived_project_ids().map_err(map_store_error)?;
         Ok(Value::Array(
@@ -1083,8 +1084,11 @@ impl DaemonApi {
                         "id": project.id,
                         "code": project_code(&project.id)
                     });
-                    if let Some(mode) = modes.get(&project.id) {
+                    if let Some((mode, granted)) = defaults.get(&project.id) {
                         row["mode"] = json!(mode);
+                        if *granted && mode != "local-only" {
+                            row["cloud_execution"] = json!(true);
+                        }
                     }
                     if archived_all.contains(&project.id) {
                         row["archived"] = json!(true);

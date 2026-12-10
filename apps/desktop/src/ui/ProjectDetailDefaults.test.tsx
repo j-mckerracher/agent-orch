@@ -361,6 +361,8 @@ describe("effective policy in the New task form", () => {
 describe("project defaults overflow to cloud", () => {
   const OVERFLOW = "Allow overflow to cloud";
   const OFF = "Cloud execution is off for this project, so its tasks cannot overflow.";
+  const CLOUD_TASKS = "Allow cloud tasks";
+  const LOCAL_ONLY = "Requires a pull request delivery mode (direct-pr or no-mistakes).";
 
   it("project_detail_defaults_disables_the_overflow_checkbox_with_the_explanation_when_cloud_execution_is_off", async () => {
     await page(source(answering({ ...SAVED, cloudExecution: false, cloudOverflow: true }), vi.fn()));
@@ -372,12 +374,50 @@ describe("project defaults overflow to cloud", () => {
 
   it("project_detail_defaults_saves_cloud_overflow_when_enabled", async () => {
     const set = vi.fn((_id: string, defaults: ProjectDefaults) => Promise.resolve({ simulated: false, provenance: DAEMON, defaults }));
-    const user = await page(source(answering({ ...SAVED, cloudExecution: true, cloudOverflow: false }), set));
+    const user = await page(source(answering({ ...SAVED, mode: "direct-pr", cloudExecution: true, cloudOverflow: false }), set));
     const box = await screen.findByRole("checkbox", { name: OVERFLOW });
     expect(box).toBeEnabled();
     expect(box).not.toBeChecked();
     await user.click(box);
     await user.click(saveButton());
     expect(set).toHaveBeenCalledWith(PROJECT, expect.objectContaining({ cloudOverflow: true }));
+  });
+
+  it("project_detail_defaults_enabling_cloud_tasks_enables_overflow_before_save_and_saves_cloud_execution", async () => {
+    const set = vi.fn((_id: string, defaults: ProjectDefaults) => Promise.resolve({ simulated: false, provenance: DAEMON, defaults }));
+    const user = await page(source(answering({ ...SAVED, mode: "direct-pr", cloudExecution: false, cloudOverflow: false }), set));
+    const tasks = await screen.findByRole("checkbox", { name: CLOUD_TASKS });
+    const overflow = screen.getByRole("checkbox", { name: OVERFLOW });
+    expect(tasks).not.toBeChecked();
+    expect(tasks).toBeEnabled();
+    expect(overflow).toBeDisabled();
+    await user.click(tasks);
+    expect(tasks).toBeChecked();
+    expect(overflow).toBeEnabled();
+    await user.click(overflow);
+    await user.click(saveButton());
+    expect(set).toHaveBeenCalledWith(PROJECT, expect.objectContaining({ mode: "direct-pr", cloudExecution: true, cloudOverflow: true }));
+  });
+
+  it("project_detail_defaults_local_only_disables_cloud_tasks_and_clears_cloud_execution_when_switched", async () => {
+    const set = vi.fn((_id: string, defaults: ProjectDefaults) => Promise.resolve({ simulated: false, provenance: DAEMON, defaults }));
+    const user = await page(source(answering({ ...SAVED, mode: "direct-pr", cloudExecution: true, cloudOverflow: true }), set));
+    const tasks = await screen.findByRole("checkbox", { name: CLOUD_TASKS });
+    expect(tasks).toBeChecked();
+    expect(tasks).toBeEnabled();
+    await user.click(await screen.findByRole("radio", { name: "Review only (local-only)" }));
+    expect(tasks).not.toBeChecked();
+    expect(tasks).toBeDisabled();
+    expect(tasks).toHaveAccessibleDescription(expect.stringContaining(LOCAL_ONLY));
+    await user.click(saveButton());
+    expect(set).toHaveBeenCalledWith(PROJECT, expect.objectContaining({ mode: "local-only", cloudExecution: false }));
+  });
+
+  it("project_detail_defaults_saving_other_fields_keeps_the_saved_cloud_execution", async () => {
+    const set = vi.fn((_id: string, defaults: ProjectDefaults) => Promise.resolve({ simulated: false, provenance: DAEMON, defaults }));
+    const user = await page(source(answering({ ...SAVED, mode: "direct-pr", cloudExecution: true, cloudOverflow: false }), set));
+    await user.type(await screen.findByRole("textbox", { name: "Base branch" }), "main");
+    await user.click(saveButton());
+    expect(set).toHaveBeenCalledWith(PROJECT, expect.objectContaining({ baseBranch: "main", cloudExecution: true }));
   });
 });

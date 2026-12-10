@@ -910,7 +910,7 @@ impl Turn<'_> {
         Ok(cut_list("tasks", rows))
     }
 
-    /// The project folder names and codes, never a root path.
+    /// The project folder names, codes and modes, never a root path.
     fn projects_list(&self) -> Result<Value, Fail> {
         self.global_only()?;
         // Archived projects are left out, as `projects.list` leaves them out by default.
@@ -919,17 +919,33 @@ impl Turn<'_> {
             .store
             .archived_project_ids()
             .map_err(Fail::from_store)?;
-        let rows = self
+        // A local-only repository has no entry, so it shows neither a mode nor a cloud grant.
+        let defaults: HashMap<String, (String, bool)> = self
             .view
             .store
-            .list_projects()
+            .list_project_defaults()
             .map_err(Fail::from_store)?
             .into_iter()
-            .filter(|project| !archived.contains(&project.id))
+            .filter(|row| row.mode != "local-only")
+            .map(|row| (row.project_id, (row.mode, row.cloud_execution)))
+            .collect();
+        let cloud_allowed = |id: &str| defaults.get(id).is_some_and(|(_, granted)| *granted);
+        let mut projects = self.view.store.list_projects().map_err(Fail::from_store)?;
+        projects.retain(|project| !archived.contains(&project.id));
+        // A cloud-allowed repository leads, so the cut below never hides one.
+        projects.sort_by_key(|project| !cloud_allowed(project.id.as_str()));
+        let rows = projects
+            .into_iter()
             .map(|project| {
                 let mut row = json!({"project": project_label(&project.id)});
                 if let Some(note) = root_note(self.view.project_roots.state(&project)) {
                     row["note"] = json!(note);
+                }
+                if let Some((mode, granted)) = defaults.get(&project.id) {
+                    row["mode"] = json!(mode);
+                    if *granted {
+                        row["cloud_execution"] = json!(true);
+                    }
                 }
                 row
             })
