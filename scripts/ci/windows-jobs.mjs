@@ -4,7 +4,7 @@
 //
 //   node scripts/ci/windows-jobs.mjs select --event <github.event_name> [--action <event action> --head-sha <sha>
 //       --base-sha <sha> --pr <number> --branch <head ref> --repo <owner/name>]
-//       key=value lines for $GITHUB_OUTPUT (the groups, and `macos`: a JSON list of the macOS jobs to run);
+//       key=value lines for $GITHUB_OUTPUT (the groups, `full`, and `macos`: a JSON list of the macOS jobs to run);
 //       the reason goes to stderr
 //   node scripts/ci/windows-jobs.mjs gates <job-id>
 //       the gate names one job runs, for run-gates --only
@@ -21,8 +21,12 @@
 // every group. A follow-up push (`synchronize`) runs the groups that its delta since the last green run reaches instead
 // (scripts/ci/pr-delta.mjs). Every other event (a push to main, a manual run, a release call) runs every Windows gate.
 // The harness job always runs. A job that is not selected is skipped, and the aggregator accepts a skipped job only when
-// its group was not selected; a selected job must succeed. A pull request runs only the `pr` macOS legs unless it carries
-// the MACOS_LABEL label.
+// its group was not selected; a selected job must succeed.
+//
+// Most tests run after merge (DPES-1370). A pull request runs only the `pr` Windows jobs and `pr` macOS legs: the builds,
+// lints and Windows-only checks, and the macOS-only gates. The other jobs run on the push to main, nightly and manual
+// runs. A pull request with FULL_LABEL, the release pull request, and a pull request whose labels cannot be read run
+// every selected job (`full`).
 import { execFileSync } from "node:child_process";
 import { appendFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
@@ -32,13 +36,14 @@ import { groupsForDeltaFiles, lastGreenDelta } from "./pr-delta.mjs";
 // Each job runs its gates in gates.mjs order. A gate that needs another gate must share its job, or
 // run-gates would run it without the prerequisite; windows-jobs.test.mjs checks that.
 export const JOBS = [
-  { id: "harness", group: "harness", gates: ["node-self-tests"] },
+  { id: "harness", group: "harness", gates: ["node-self-tests"], pr: true },
   {
     id: "engine-build",
     group: "engine",
     gates: [
       "daemon-build", "windows-transport-tests", "cli-build", "p12-windows-checks", "clippy-scoped", "evals-build",
     ],
+    pr: true,
   },
   {
     id: "engine-daemon-tests",
@@ -67,6 +72,7 @@ export const JOBS = [
     id: "tauri-build",
     group: "tauri",
     gates: ["desktop-npm-ci", "desktop-build", "tauri-build", "tauri-clippy-clean", "tauri-clippy"],
+    pr: true,
   },
   { id: "tauri-tests", group: "tauri", gates: ["desktop-npm-ci", "desktop-build", "tauri-tests"] },
   { id: "desktop", group: "desktop", gates: ["desktop-npm-ci", "desktop-tsc", "desktop-build", "desktop-vitest"] },
@@ -126,8 +132,25 @@ export const MACOS_JOBS = [
   { id: "desktop-package", groups: ["package"], gates: ["desktop-npm-ci", "desktop-package-mac"], pr: true },
 ];
 
-// The label that makes a pull request run every selected macOS leg.
-export const MACOS_LABEL = "ci:macos";
+// The label that makes a pull request run every selected job before merge, as a push to main does.
+export const FULL_LABEL = "ci:full";
+
+// release.yml does not re-run ci.yml, because the release pull request's checks are the release gate; that pull
+// request therefore always runs in full. release-please names its branch `release-please--branches--<base>`.
+const RELEASE_BRANCH_PREFIX = "release-please--";
+
+// Whether a run starts every selected job or only the `pr` ones.
+export function fullRun({ eventName, labels, branch }) {
+  if (eventName !== "pull_request") return { full: true, reason: "every selected job" };
+  if (branch?.startsWith(RELEASE_BRANCH_PREFIX)) return { full: true, reason: "every selected job (release pull request)" };
+  // A lost label must not drop coverage.
+  if (labels === null) return { full: true, reason: "every selected job (the labels could not be read)" };
+  if (labels.includes(FULL_LABEL)) return { full: true, reason: `every selected job (${FULL_LABEL})` };
+  return {
+    full: false,
+    reason: `only the pull-request jobs; the rest run after merge. Add ${FULL_LABEL} and re-run for every job`,
+  };
+}
 
 export const GROUPS = ["engine", "tauri", "desktop", "package", "smoke"];
 
@@ -140,13 +163,15 @@ const NONE = { engine: false, tauri: false, desktop: false, package: false, smok
 // A pull request whose changes the assignment-profile policy classifies as docs-only selects no group. Any other change,
 // and any change the policy cannot classify, selects every group. A follow-up push with a known delta selects only the
 // groups that delta reaches, when the change set itself is classified; every other pull request selects every group.
-export function selectGroups({ eventName, changedFiles, eventAction, deltaFiles, baselineChangedFiles }) {
+// A full run never narrows to the delta: the last green run may have been a pull-request-only run, so a label added
+// after it must still cover what the earlier pushes changed.
+export function selectGroups({ eventName, changedFiles, eventAction, deltaFiles, baselineChangedFiles, full = false }) {
   if (eventName !== "pull_request") return { ...ALL, reason: `${eventName || "this event"} runs every Windows gate` };
   const { profile, reason } = classifyChangedPaths(changedFiles);
   if (profile === "docs-only") return { ...NONE, reason };
   const baselineWasDocsOnly = Array.isArray(baselineChangedFiles)
     && classifyChangedPaths(baselineChangedFiles).profile === "docs-only";
-  if (profile !== null && eventAction === "synchronize" && Array.isArray(deltaFiles) && !baselineWasDocsOnly) {
+  if (!full && profile !== null && eventAction === "synchronize" && Array.isArray(deltaFiles) && !baselineWasDocsOnly) {
     const delta = groupsForDeltaFiles(deltaFiles);
     return { ...delta, reason: `incremental synchronize: ${delta.reason}` };
   }
@@ -158,25 +183,9 @@ export function groupOutputs(picked, smokeEnabled = USAGE_SMOKE.enabled) {
   return Object.fromEntries(GROUPS.map((group) => [group, group === "smoke" ? picked.smoke && smokeEnabled : picked[group]]));
 }
 
-// The macOS jobs that the group outputs select, in table order. With `all` false, only the `pr` legs.
-export const macosJobs = (outputs, all = true) =>
-  MACOS_JOBS.filter((job) => job.groups.some((g) => outputs[g]) && (all || job.pr)).map((job) => job.id);
-
-// The macOS legs one run starts. `outputs` are the Windows group outputs, which a follow-up push narrows to its delta.
-// A pull request with MACOS_LABEL runs every leg its whole change set reaches instead, so a label added after a green
-// run still covers what the earlier pushes changed. Without the label it runs only the `pr` legs. Labels that cannot be
-// read (null) keep every selected leg: a lost label must not drop coverage.
-export function macosSelection({ eventName, changedFiles, outputs, labels }) {
-  if (eventName !== "pull_request") return { jobs: macosJobs(outputs), reason: "every selected leg" };
-  if (labels === null) return { jobs: macosJobs(outputs), reason: "every selected leg (the labels could not be read)" };
-  if (labels.includes(MACOS_LABEL)) {
-    return { jobs: macosJobs(groupOutputs(selectGroups({ eventName, changedFiles }))), reason: `every leg the change set reaches (${MACOS_LABEL})` };
-  }
-  return {
-    jobs: macosJobs(outputs, false),
-    reason: `only the legs no Windows job covers; add the ${MACOS_LABEL} label and re-run for every leg`,
-  };
-}
+// The macOS jobs that the group outputs select, in table order. With `full` false, only the `pr` legs.
+export const macosJobs = (outputs, full = true) =>
+  MACOS_JOBS.filter((job) => job.groups.some((g) => outputs[g]) && (full || job.pr)).map((job) => job.id);
 
 const macosJob = (id) => {
   const job = MACOS_JOBS.find((j) => j.id === id);
@@ -210,7 +219,8 @@ export function windowsVerdict(needs) {
   const changesResult = needs.changes?.result ?? "missing";
   const rows = [{ job: "changes", group: "-", selected: true, result: changesResult, pass: changesResult === "success" }];
   for (const job of JOBS) {
-    const selected = job.group === "harness" || outputs[job.group] === "true";
+    const selected = job.group === "harness"
+      || (outputs[job.group] === "true" && (job.pr === true || outputs.full === "true"));
     const result = needs[job.id]?.result ?? "missing";
     const pass = selected ? result === "success" : result === "skipped" || result === "success";
     rows.push({ job: job.id, group: job.group, selected, result, pass });
@@ -269,11 +279,18 @@ async function cli(argv) {
     const eventAction = optionalValue(rest, "--action");
     const pullRequest = eventName === "pull_request";
     const baseSha = optionalValue(rest, "--base-sha");
-    const delta = pullRequest && eventAction === "synchronize"
+    const branch = optionalValue(rest, "--branch");
+    const labels = pullRequest ? await pullRequestLabels({
+      repo: optionalValue(rest, "--repo"),
+      prNumber: optionalValue(rest, "--pr"),
+      token: process.env.GH_TOKEN ?? process.env.GITHUB_TOKEN,
+    }) : null;
+    const run = fullRun({ eventName, labels, branch });
+    const delta = pullRequest && eventAction === "synchronize" && !run.full
       ? await lastGreenDelta({
         workflow: "ci.yml",
         repo: optionalValue(rest, "--repo"),
-        branch: optionalValue(rest, "--branch"),
+        branch,
         prNumber: optionalValue(rest, "--pr"),
         headSha: optionalValue(rest, "--head-sha"),
         baseSha,
@@ -283,25 +300,19 @@ async function cli(argv) {
     const baselineChangedFiles = delta.baseline && baseSha
       ? changedFilesFromGit(process.cwd(), `${baseSha}...${delta.baseline}`, null)
       : undefined;
-    const changedFiles = pullRequest ? changedFilesFromGit() : null;
     const picked = selectGroups({
       eventName,
-      changedFiles,
+      changedFiles: pullRequest ? changedFilesFromGit() : null,
       eventAction,
       deltaFiles: delta.files,
       baselineChangedFiles,
+      full: run.full,
     });
-    process.stderr.write(`${picked.reason}\n`);
+    process.stderr.write(`${picked.reason}\njobs: ${run.reason}\n`);
     const outputs = groupOutputs(picked);
     for (const group of GROUPS) process.stdout.write(`${group}=${outputs[group]}\n`);
-    const labels = pullRequest ? await pullRequestLabels({
-      repo: optionalValue(rest, "--repo"),
-      prNumber: optionalValue(rest, "--pr"),
-      token: process.env.GH_TOKEN ?? process.env.GITHUB_TOKEN,
-    }) : null;
-    const macos = macosSelection({ eventName, changedFiles, outputs, labels });
-    process.stderr.write(`macOS: ${macos.reason}\n`);
-    process.stdout.write(`macos=${JSON.stringify(macos.jobs)}\n`);
+    process.stdout.write(`full=${run.full}\n`);
+    process.stdout.write(`macos=${JSON.stringify(macosJobs(outputs, run.full))}\n`);
     return 0;
   }
   if (command === "gates") {
