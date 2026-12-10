@@ -220,6 +220,7 @@ describe("GitHub account card", () => {
     await user.click(screen.getByRole("link", { name: AUTHORIZATION.verification_uri }));
 
     await user.click(screen.getByRole("button", { name: STOP_WAITING_LABEL }));
+    await screen.findByRole("alert");
     await user.click(await screen.findByRole("button", { name: CONNECT_LABEL }));
     expect(await screen.findByText(LINK_COPY_HINT_TEXT)).toBeTruthy();
 
