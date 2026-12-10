@@ -335,6 +335,13 @@
 }
 
 /* Project rows ---------------------------------------------------------------------------- */
+.ps-list-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 8px 12px;
+}
+
 .ps-project-row {
   display: flex;
   flex-wrap: wrap;

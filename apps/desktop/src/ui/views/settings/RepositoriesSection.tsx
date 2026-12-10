@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState } from "react";
 import type { ProjectRow } from "../../../daemon/types";
-import { APPROVER_REQUIRED_NOTICE, presentError, type DaemonError } from "../../../daemon/errors";
+import { APPROVER_REQUIRED_NOTICE, presentError } from "../../../daemon/errors";
 import { ActionStatus, useAction } from "../../action";
 import { basename } from "../../format";
 import { useGate, useServices, useStore } from "../../services";
@@ -8,6 +8,7 @@ import { Dialog } from "../../Dialog";
 import { Button, Pill } from "../../theme";
 import { LoadableRegion } from "../../widgets";
 import { REPOSITORY_PATH_EXAMPLE, REPOSITORY_PATH_HINT, REPOSITORY_PATH_LABEL, repositoryPathProblem } from "../../repositoryPath";
+import { removalFailure, removeRepositories } from "../../repositoryRemoval";
 
 type VisibleRootState = Exclude<NonNullable<ProjectRow["root_state"]>, "linked_worktree">;
 
@@ -24,12 +25,6 @@ function isVisibleRepository(row: ProjectRow): row is ProjectRow & { root_state?
 /** A missing folder is stale, so the bulk action takes it. A folder that is not a repository is left to Delete. */
 function isBulkRemovable(row: ProjectRow): boolean {
   return row.root_state === "missing";
-}
-
-function removalFailure(error: DaemonError): string {
-  if (error.kind === "conflict") return "Cannot delete this repository while it has active tasks or pending approvals.";
-  const { reason, nextStep } = presentError(error);
-  return `The repository was not deleted. ${reason} ${nextStep}`;
 }
 
 export function RepositoriesSection() {
@@ -129,15 +124,9 @@ export function RepositoriesSection() {
     void remove.run("Removing…", async () => {
       // A retry reads the list as it is now, so a row another window repaired or removed since the dialog opened is left alone.
       const targets = projectIds.filter((id) => latestRows.current.some((row) => row.id === id && isBulkRemovable(row)));
-      const failures: string[] = [];
-      for (const projectId of targets) {
-        const result = await data.removeProject(projectId);
-        if (!result.ok && result.error.kind !== "not-found") failures.push(`${basename(projectId)}: ${removalFailure(result.error)}`);
-      }
-      // Only a successful removal refreshes the list, so a run where every row was already gone reads it once here.
-      await data.refreshAll();
+      const failures = await removeRepositories(data, targets);
       const summary = `Removed ${targets.length - failures.length} of ${targets.length}.`;
-      if (failures.length > 0) throw new Error(`${summary} ${failures.join(" ")}`);
+      if (failures.length > 0) throw new Error(`${summary} ${failures.map(({ id, reason }) => `${basename(id)}: ${reason}`).join(" ")}`);
       pendingFocusRef.current = "";
       setConfirmFlagged(null);
       return { kind: "saved", text: summary };

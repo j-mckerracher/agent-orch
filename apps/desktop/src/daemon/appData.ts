@@ -520,13 +520,13 @@ export class AppData extends Store<AppDataSnapshot> {
     }
   }
 
-  async removeProject(projectId: string): Promise<MutationResult<boolean>> {
+  async removeProject(projectId: string, { refresh = true } = {}): Promise<MutationResult<boolean>> {
     const scope = `project-remove:${projectId}`;
     const key = this.tracker.keyFor(scope, projectId);
     try {
       const { removed } = await this.connection.api().projectsRemove(projectId, key);
       this.tracker.settle(scope, null);
-      void this.refreshAll();
+      if (refresh) void this.refreshAll();
       return { ok: true, value: removed };
     } catch (error) {
       const failure = asDaemonError(error);

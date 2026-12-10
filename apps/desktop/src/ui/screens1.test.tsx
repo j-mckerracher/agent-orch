@@ -111,6 +111,85 @@ describe("S1 project list", () => {
     expect(await screen.findByRole("heading", { name: "repo" })).toBeInTheDocument();
   });
 
+  it("removes only the selected repositories after confirmation and keeps open available", async () => {
+    const fake = new FakeDaemon();
+    fake.projects = [{ id: "/work/alpha" }, { id: "/work/beta" }, { id: "/work/keep" }];
+    const { user } = await mount(fake);
+    await user.click(await screen.findByRole("button", { name: "Select" }));
+    await user.click(screen.getByRole("checkbox", { name: "Select /work/alpha" }));
+    await user.click(screen.getByRole("checkbox", { name: "Select /work/beta" }));
+    await user.click(screen.getByRole("button", { name: "Remove 2" }));
+    const dialog = screen.getByRole("dialog", { name: "Remove 2 repositories?" });
+    expect(within(dialog).getByText("/work/alpha")).toBeInTheDocument();
+    expect(within(dialog).getByText("/work/beta")).toBeInTheDocument();
+    await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    expect(fake.callsTo("projects.remove")).toEqual([]);
+    await user.click(screen.getByRole("button", { name: "Remove 2" }));
+    await user.click(screen.getByRole("button", { name: "Remove 2 repositories" }));
+    expect(await screen.findByText("Removed 2 repositories.")).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Repositories" })).toHaveFocus();
+    expect(fake.callsTo("projects.remove").map((call) => call.params)).toEqual([
+      expect.objectContaining({ project_id: "/work/alpha" }),
+      expect.objectContaining({ project_id: "/work/beta" }),
+    ]);
+    const list = screen.getByRole("list", { name: "Repositories" });
+    expect(within(list).queryByText("/work/alpha")).not.toBeInTheDocument();
+    expect(within(list).queryByText("/work/beta")).not.toBeInTheDocument();
+    expect(within(list).getByRole("button", { name: "Open" })).toBeEnabled();
+  });
+
+  it("keeps refused repositories selected and retries only those repositories", async () => {
+    const fake = new FakeDaemon();
+    fake.projects = [{ id: "/work/alpha" }, { id: "/work/beta" }];
+    fake.failNext("projects.remove", { code: -32011, message: "active tasks" });
+    const { user } = await mount(fake);
+    await user.click(await screen.findByRole("button", { name: "Select" }));
+    await user.click(screen.getByRole("checkbox", { name: "Select all shown" }));
+    await user.click(screen.getByRole("button", { name: "Remove 2" }));
+    await user.click(screen.getByRole("button", { name: "Remove 2 repositories" }));
+    const bar = screen.getByRole("group", { name: "Bulk actions" });
+    const failure = await within(bar).findByRole("alert");
+    expect(failure).toHaveTextContent("Removed 1 of 2. /work/alpha: Cannot delete this repository");
+    expect(screen.getByRole("checkbox", { name: "Select /work/alpha" })).toBeChecked();
+    await user.click(within(failure).getByRole("button", { name: "Retry" }));
+    expect(await within(bar).findByText("Removed 2 repositories.")).toBeInTheDocument();
+    expect(fake.callsTo("projects.remove").map((call) => call.params)).toEqual([
+      expect.objectContaining({ project_id: "/work/alpha" }),
+      expect.objectContaining({ project_id: "/work/beta" }),
+      expect.objectContaining({ project_id: "/work/alpha" }),
+    ]);
+    expect(await screen.findByText("No repositories registered.")).toBeInTheDocument();
+  });
+
+  it("requires an approver connection to remove selected repositories", async () => {
+    const fake = new FakeDaemon();
+    fake.approver = false;
+    fake.projects = [{ id: "/work/alpha" }];
+    const { user } = await mount(fake);
+    await user.click(await screen.findByRole("button", { name: "Select" }));
+    await user.click(screen.getByRole("checkbox", { name: "Select /work/alpha" }));
+    expect(screen.getByRole("button", { name: "Remove 1" })).toBeDisabled();
+    expect(fake.callsTo("projects.remove")).toEqual([]);
+  });
+
+  it("does not include a repository the filter hides in the confirmation or the removal", async () => {
+    const fake = new FakeDaemon();
+    fake.projects = Array.from({ length: 12 }, (_, index) => ({ id: `/work/service-${index}` }));
+    const { user } = await mount(fake);
+    await user.click(await screen.findByRole("button", { name: "Select" }));
+    await user.click(screen.getByRole("checkbox", { name: "Select /work/service-0" }));
+    await user.click(screen.getByRole("checkbox", { name: "Select /work/service-1" }));
+    await user.type(screen.getByRole("searchbox", { name: "Filter repositories" }), "service-0");
+    await user.click(screen.getByRole("button", { name: "Remove 1" }));
+    const dialog = screen.getByRole("dialog", { name: "Remove 1 repository?" });
+    expect(within(dialog).queryByText("/work/service-1")).not.toBeInTheDocument();
+    await user.click(within(dialog).getByRole("button", { name: "Remove 1 repository" }));
+    expect(await screen.findByText("Removed 1 repository.")).toBeInTheDocument();
+    expect(fake.callsTo("projects.remove").map((call) => call.params)).toEqual([
+      expect.objectContaining({ project_id: "/work/service-0" }),
+    ]);
+  });
+
   describe("filter", () => {
     const projectsNamed = (count: number) =>
       Array.from({ length: count }, (_, index) => ({ id: `/work/${index % 2 === 0 ? "alpha" : "beta"}/service-${index}` }));
