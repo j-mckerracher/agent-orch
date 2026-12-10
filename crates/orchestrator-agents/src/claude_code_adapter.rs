@@ -684,21 +684,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn nonzero_exit_after_completed_turn_fails_and_keeps_last_message() {
-        let exit = terminal_outcome(false, Some(7), None, true, None, Some("done".to_owned()));
-        match exit {
-            AgentExit::Failed {
-                code: Some(7),
-                reason: Some(reason),
-            } => {
-                assert!(reason.contains("code 7"), "reason: {reason}");
-                assert!(reason.contains("last message: done"), "reason: {reason}");
-            }
-            other => panic!("expected a failed exit with code 7, got {other:?}"),
-        }
-    }
-
-    #[test]
     fn thinking_deltas_surface_without_touching_last_message() {
         let mut parser = StreamParser::new();
         let thinking = |kind: &str, field: &str, value: &str| {

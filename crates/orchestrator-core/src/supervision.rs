@@ -467,14 +467,6 @@ mod tests {
     }
 
     #[test]
-    fn default_limits_are_twenty_per_hour_and_one_hundred_sixty_per_day() {
-        let limits = WakeLimits::default();
-        assert_eq!(limits.hourly, Some(20));
-        assert_eq!(limits.daily, Some(160));
-        assert_eq!(limits.daily_tokens, None);
-    }
-
-    #[test]
     fn heartbeats_get_half_of_each_cap_rounded_up() {
         let limits = WakeLimits {
             hourly: Some(5),

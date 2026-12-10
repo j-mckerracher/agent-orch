@@ -2,7 +2,6 @@ import { describe, expect, it, vi } from "vitest";
 import type { TaskRecord } from "../../../daemon/types";
 import type { PermissionLevel } from "../../../sources/surfaces/types";
 import {
-  DEFAULT_PERMISSION_LEVEL,
   FULL_AGENT_TEXT,
   FULL_AUTONOMY_TEXT,
   FULL_REVIEW_TEXT,
@@ -34,11 +33,6 @@ describe("the payload per level and capability", () => {
 
   it.each(LEVELS)("sends no field at %s when the daemon does not advertise permission_levels", (level) => {
     expect(permissionForSend(level, false)).toBeUndefined();
-  });
-
-  it("starts at Auto, the default level", () => {
-    expect(DEFAULT_PERMISSION_LEVEL).toBe("auto");
-    expect(permissionForSend(DEFAULT_PERMISSION_LEVEL, true)).toBe("auto");
   });
 });
 

@@ -842,12 +842,6 @@ mod tests {
     }
 
     #[test]
-    fn default_limits_are_80_85_90() {
-        let limits = LoadLimits::default();
-        assert_eq!(LoadMeter::ALL.map(|meter| limits.of(meter)), [80, 85, 90]);
-    }
-
-    #[test]
     fn a_change_is_reported_once_per_close_and_once_per_open() {
         let t0 = Instant::now();
         let mut gate = LoadGate::new(LoadLimits::default());

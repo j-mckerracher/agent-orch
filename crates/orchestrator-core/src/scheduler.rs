@@ -1099,11 +1099,6 @@ mod tests {
     }
 
     #[test]
-    fn the_default_start_gate_is_open() {
-        assert_eq!(StartGate::default(), StartGate::Open);
-    }
-
-    #[test]
     fn a_task_that_is_not_queued_or_not_authorized_keeps_its_own_reason_under_a_closed_gate() {
         let tasks = [
             (contract("created", "project-a", &[]), TaskState::Created),

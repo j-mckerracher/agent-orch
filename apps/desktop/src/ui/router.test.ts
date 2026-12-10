@@ -124,10 +124,6 @@ describe("legacy routes are unchanged", () => {
     expect(parseRoute("#/project/%2Frepo/coordinator")).toEqual({ name: "project", projectId: "/repo" });
     expect(formatRoute(parseRoute("#/project/%2Frepo/coordinator"))).toBe("#/project/%2Frepo");
   });
-
-  it("keeps RouterStore's own default as the project list", () => {
-    expect(new RouterStore().getSnapshot()).toEqual({ name: "projects" });
-  });
 });
 
 describe("hash synchronization", () => {

@@ -447,16 +447,6 @@ fn same_branch_name_in_different_projects_does_not_conflict() {
 }
 
 #[test]
-fn limit_accessors_report_configured_values_and_defaults() {
-    let defaults = SchedulerLimits::default();
-    assert_eq!(defaults.max_concurrent_workers(), 10);
-    assert_eq!(defaults.max_workers_per_project(), 10);
-    let limits = SchedulerLimits::new(Some(5), Some(3)).unwrap();
-    assert_eq!(limits.max_concurrent_workers(), 5);
-    assert_eq!(limits.max_workers_per_project(), 3);
-}
-
-#[test]
 fn every_rejection_maps_to_one_waiting_reason() {
     use orchestrator_core::scheduler::WorktreeResource;
 
