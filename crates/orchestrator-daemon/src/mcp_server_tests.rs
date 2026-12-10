@@ -1755,7 +1755,11 @@ fn a_list_over_the_sixteen_kib_cap_is_cut_whole_and_says_so() {
     let server = start(&store, ConversationTarget::Global);
     let mut client = authed(&server);
 
-    let body = client.body("tasks_list", json!({}));
+    // Listing and cutting 403 tasks can take longer than WAIT on a loaded CI runner; the reply, not its speed, is
+    // under test.
+    let body = client
+        .within(Duration::from_secs(30))
+        .body("tasks_list", json!({}));
 
     assert_eq!(body["truncated"], json!(true));
     let kept = body["tasks"].as_array().unwrap().len();
