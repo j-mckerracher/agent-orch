@@ -681,7 +681,7 @@ describe("Settings page, live", () => {
     expect(fake.callsTo("projects.remove")).toHaveLength(1);
   });
 
-  it("marks each flagged repository with why it is flagged, and leaves a healthy one unmarked", async () => {
+  it("marks each flagged repository with why it is flagged, hides linked worktrees, and leaves a healthy one unmarked", async () => {
     const { services } = await connected(OPEN, (daemon) => {
       daemon.projects = [
         { id: "/work/gone", root_state: "missing" },
@@ -696,11 +696,22 @@ describe("Settings page, live", () => {
     });
     expect(within(repositoryRow(list, "gone")).getByText("Folder missing")).toBeInTheDocument();
     expect(within(repositoryRow(list, "plain")).getByText("Not a Git repository")).toBeInTheDocument();
-    expect(within(repositoryRow(list, "slot")).getByText("Linked worktree")).toBeInTheDocument();
-    expect(repositoryRow(list, "healthy")).not.toHaveTextContent(/Folder missing|Not a Git repository|Linked worktree/);
+    expect(list).not.toHaveTextContent("/work/slot");
+    expect(repositoryRow(list, "healthy")).not.toHaveTextContent(/Folder missing|Not a Git repository/);
   });
 
-  it("removes only the missing and worktree repositories after confirmation, and leaves the others", async () => {
+  it("shows the empty state when only linked worktrees are registered, without removing them", async () => {
+    const { fake, services } = await connected(OPEN, (daemon) => {
+      daemon.projects = [{ id: "/work/slot", root_state: "linked_worktree" }];
+    });
+    page(services, "repositories");
+    const region = await screen.findByRole("region", { name: "Your repositories" });
+    expect(await within(region).findByText("None yet. Add the first repository.")).toBeInTheDocument();
+    expect(within(region).queryByRole("button", { name: /Remove all/ })).toBeNull();
+    expect(fake.callsTo("projects.remove")).toHaveLength(0);
+  });
+
+  it("removes only the missing repositories after confirmation, and leaves linked worktrees and other rows registered", async () => {
     const { fake, services } = await connected(OPEN, (daemon) => {
       daemon.projects = [
         { id: "/work/gone", root_state: "missing" },
@@ -712,15 +723,15 @@ describe("Settings page, live", () => {
     const user = userEvent.setup();
     page(services, "repositories");
     const region = await screen.findByRole("region", { name: "Your repositories" });
-    await user.click(await within(region).findByRole("button", { name: "Remove all missing and worktree repositories (2)" }));
+    await user.click(await within(region).findByRole("button", { name: "Remove all missing repositories (1)" }));
     const dialog = await screen.findByRole("dialog", { name: "Remove flagged repositories?" });
-    await user.click(within(dialog).getByRole("button", { name: "Remove 2 repositories" }));
+    await user.click(within(dialog).getByRole("button", { name: "Remove 1 repository" }));
 
-    expect(await within(region).findByText("Removed 2 of 2.")).toBeInTheDocument();
+    expect(await within(region).findByText("Removed 1 of 1.")).toBeInTheDocument();
     expect(fake.callsTo("projects.remove").map((call) => call.params)).toEqual([
       expect.objectContaining({ project_id: "/work/gone" }),
-      expect.objectContaining({ project_id: "/work/slot" }),
     ]);
+    expect(fake.projects.some((project) => project.id === "/work/slot")).toBe(true);
     const list = within(region).getByRole("list", { name: "Registered repositories" });
     await waitFor(() => expect(list).not.toHaveTextContent("/work/gone"));
     expect(list).toHaveTextContent("/work/plain");
@@ -738,7 +749,7 @@ describe("Settings page, live", () => {
     const user = userEvent.setup();
     page(services, "repositories");
     const region = await screen.findByRole("region", { name: "Your repositories" });
-    await user.click(await within(region).findByRole("button", { name: "Remove all missing and worktree repositories (2)" }));
+    await user.click(await within(region).findByRole("button", { name: "Remove all missing repositories (2)" }));
     const dialog = await screen.findByRole("dialog", { name: "Remove flagged repositories?" });
     await user.click(within(dialog).getByRole("button", { name: "Remove 2 repositories" }));
 
@@ -757,7 +768,7 @@ describe("Settings page, live", () => {
     const user = userEvent.setup();
     page(services, "repositories");
     const region = await screen.findByRole("region", { name: "Your repositories" });
-    await user.click(await within(region).findByRole("button", { name: "Remove all missing and worktree repositories (1)" }));
+    await user.click(await within(region).findByRole("button", { name: "Remove all missing repositories (1)" }));
     const dialog = await screen.findByRole("dialog", { name: "Remove flagged repositories?" });
     await user.click(within(dialog).getByRole("button", { name: "Remove 1 repository" }));
 
@@ -776,7 +787,7 @@ describe("Settings page, live", () => {
     const user = userEvent.setup();
     page(services, "repositories");
     const region = await screen.findByRole("region", { name: "Your repositories" });
-    await user.click(await within(region).findByRole("button", { name: "Remove all missing and worktree repositories (2)" }));
+    await user.click(await within(region).findByRole("button", { name: "Remove all missing repositories (2)" }));
     const dialog = await screen.findByRole("dialog", { name: "Remove flagged repositories?" });
     await user.click(within(dialog).getByRole("button", { name: "Remove 2 repositories" }));
     const alert = await within(dialog).findByRole("alert");
@@ -800,7 +811,7 @@ describe("Settings page, live", () => {
     const region = await screen.findByRole("region", { name: "Your repositories" });
     await within(region).findByRole("list", { name: "Registered repositories" });
     fake.projects = [];
-    await user.click(await within(region).findByRole("button", { name: "Remove all missing and worktree repositories (1)" }));
+    await user.click(await within(region).findByRole("button", { name: "Remove all missing repositories (1)" }));
     const dialog = await screen.findByRole("dialog", { name: "Remove flagged repositories?" });
     await user.click(within(dialog).getByRole("button", { name: "Remove 1 repository" }));
 
@@ -815,7 +826,7 @@ describe("Settings page, live", () => {
     });
     page(services, "repositories");
     const region = await screen.findByRole("region", { name: "Your repositories" });
-    const bulk = await within(region).findByRole("button", { name: "Remove all missing and worktree repositories (1)" });
+    const bulk = await within(region).findByRole("button", { name: "Remove all missing repositories (1)" });
     expect(bulk).toBeDisabled();
     expect(bulk).toHaveAccessibleDescription(APPROVER_REQUIRED_NOTICE);
   });

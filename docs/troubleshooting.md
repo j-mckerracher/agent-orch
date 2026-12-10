@@ -46,14 +46,14 @@ The card shows `invalid` with a reason, and the orchestrator's reply repeats it.
 
 A task for a repository whose folder is gone is refused when the card is made, and the reason names the repository as `folder (p-xxxxxxxx)`. Fix that repository (see the next section), then propose the task again.
 
-## Repositories show as missing or as worktrees
+## Repositories show as missing or not a Git repository
 
-Settings > Repositories flags a repository whose folder is gone as "Folder missing", a folder that is no longer a Git repository as "Not a Git repository", and a Treehouse slot or other linked worktree as "Linked worktree". Tasks are refused for a repository whose folder is missing or is not a Git repository. A linked worktree still runs tasks, but register the primary checkout instead.
+Settings > Repositories flags a repository whose folder is gone as "Folder missing" and a folder that is no longer a Git repository as "Not a Git repository". Tasks are refused for those rows. Temporary linked worktrees stay registered in the daemon and are hidden from Settings > Repositories.
 
 To fix a flagged repository:
 
 1. Register the real checkout: enter its path under Manage repositories, or run `agent-orch run --repo <checkout>` from it.
-2. Remove the flagged repository in Settings > Repositories, with its Delete action or the bulk "Remove all missing and worktree repositories" button.
+2. Remove the flagged repository in Settings > Repositories, with its Delete action or the bulk "Remove all missing repositories" button.
 
 Removing a repository only archives it. Its task history stays.
 

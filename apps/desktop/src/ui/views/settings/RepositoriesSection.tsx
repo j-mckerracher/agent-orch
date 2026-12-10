@@ -9,15 +9,21 @@ import { Button, Pill } from "../../theme";
 import { LoadableRegion } from "../../widgets";
 import { REPOSITORY_PATH_EXAMPLE, REPOSITORY_PATH_HINT, REPOSITORY_PATH_LABEL, repositoryPathProblem } from "../../repositoryPath";
 
-const ROOT_STATE_LABEL: Record<NonNullable<ProjectRow["root_state"]>, string> = {
+type VisibleRootState = Exclude<NonNullable<ProjectRow["root_state"]>, "linked_worktree">;
+
+const ROOT_STATE_LABEL: Record<VisibleRootState, string> = {
   missing: "Folder missing",
   not_git: "Not a Git repository",
-  linked_worktree: "Linked worktree",
 };
 
-/** A missing folder or a linked worktree is stale, so the bulk action takes it. A folder that is not a repository is left to Delete. */
+/** Linked worktrees are temporary and stay registered in the daemon, but are hidden from this list. */
+function isVisibleRepository(row: ProjectRow): row is ProjectRow & { root_state?: VisibleRootState } {
+  return row.root_state !== "linked_worktree";
+}
+
+/** A missing folder is stale, so the bulk action takes it. A folder that is not a repository is left to Delete. */
 function isBulkRemovable(row: ProjectRow): boolean {
-  return row.root_state === "missing" || row.root_state === "linked_worktree";
+  return row.root_state === "missing";
 }
 
 function removalFailure(error: DaemonError): string {
@@ -88,7 +94,7 @@ export function RepositoriesSection() {
   };
 
   const focusAfterRemove = (removedId: string) => {
-    const list = projects.data ?? [];
+    const list = (projects.data ?? []).filter(isVisibleRepository);
     const idx = list.findIndex((row) => row.id === removedId);
     const neighbor = list[idx + 1] ?? list[idx - 1];
     // Defer focus until after Dialog unmounts so its opener-restore does not overwrite it.
@@ -255,8 +261,8 @@ export function RepositoriesSection() {
         >
           <p>
             Remove {confirmFlagged.length === 1 ? "this repository" : "these repositories"} from your registered repositories? Each
-            one&apos;s folder is missing or is a linked worktree. Files on disk and past task history are not touched, and you can
-            add a repository again later.
+            one&apos;s folder is missing. Files on disk and past task history are not touched, and you can add a repository again
+            later.
           </p>
           <ActionStatus action={remove} />
         </Dialog>
@@ -265,13 +271,13 @@ export function RepositoriesSection() {
         what="repositories"
         loadable={projects}
         connected={gate.connected}
-        isEmpty={(rows) => rows.length === 0}
+        isEmpty={(rows) => rows.filter(isVisibleRepository).length === 0}
         emptyText="None yet. Add the first repository."
         onRetry={() => void data.refreshAll()}
       >
         {(rows) => (
           <ul aria-label="Registered repositories" className="ps-list">
-            {rows.map((row) => (
+            {rows.filter(isVisibleRepository).map((row) => (
               <li
                 key={row.id}
                 className="ps-project-row"
@@ -322,7 +328,7 @@ export function RepositoriesSection() {
             setConfirmFlagged(flagged.map((row) => row.id));
           }}
         >
-          Remove all missing and worktree repositories ({flagged.length})
+          Remove all missing repositories ({flagged.length})
         </Button>
       )}
       {gate.connected && removeLocked && (

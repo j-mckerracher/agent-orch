@@ -213,17 +213,16 @@ A task in the home directory runs in that folder itself, not in a separate workt
 
 ## Repositories
 
-**Your repositories** lists each registered repository by its full path. To register one, click **Add repository** and enter the path to the repository's folder on this computer, such as `/Users/you/code/my-repo`. This is a folder path, not a web address (URL); nothing is cloned or downloaded. A bare repository cannot be registered.
+**Your repositories** lists each registered repository by its full path. Temporary linked worktrees stay registered in the daemon, but are hidden from this list. To register a repository, click **Add repository** and enter the path to the repository's folder on this computer, such as `/Users/you/code/my-repo`. This is a folder path, not a web address (URL); nothing is cloned or downloaded. A bare repository cannot be registered.
 
 A row that cannot run tasks shows a marker:
 
 - **Folder missing**: the folder is no longer on this machine.
 - **Not a Git repository**: the folder is still there, but it is not a Git repository now.
-- **Linked worktree**: the folder is a worktree of another repository. Register that repository's main checkout instead.
 
 Tasks for a row marked Folder missing or Not a Git repository are refused until you fix the folder or remove the row.
 
-To remove one repository, click **Delete** on its row. To remove every row marked Folder missing or Linked worktree, click **Remove all missing and worktree repositories (N)**, where N is how many there are, then click **Remove N repositories** in the confirmation. Rows marked Not a Git repository are not part of that button; delete them one at a time. Nothing is removed on its own.
+To remove one repository, click **Delete** on its row. To remove every row marked Folder missing, click **Remove all missing repositories (N)**, where N is how many there are, then click **Remove N repositories** in the confirmation. Rows marked Not a Git repository are not part of that button; delete them one at a time. Nothing is removed on its own.
 
 Removing a repository archives it. Its files on disk are not touched, and its past task history stays. To use it again, click **Add repository** and enter its path. Delete and the bulk button need you to be the approver for this app, as the approver notice on the page says.
 
