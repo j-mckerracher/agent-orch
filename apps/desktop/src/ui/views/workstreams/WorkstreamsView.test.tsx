@@ -1572,3 +1572,175 @@ describe("fixture mode", () => {
     expect(screen.getAllByText("Loading workstreams…").length).toBeGreaterThan(0);
   });
 });
+
+describe("bulk selection", () => {
+  const bulkBar = () => screen.getByRole("group", { name: "Bulk actions" });
+  const titlesShown = () =>
+    within(screen.getByRole("tabpanel"))
+      .getAllByTestId("ws-row")
+      .map((row) => row.querySelector(".ws-row-name")?.textContent);
+  const updates = (fake: FakeDaemon) => fake.callsTo("workstreams.update").map((call) => call.params as Record<string, unknown>);
+  const selectRows = async (user: User, ...titles: string[]) => {
+    await user.click(await screen.findByRole("button", { name: "Select" }));
+    for (const title of titles) await user.click(screen.getByRole("checkbox", { name: `Select ${title}` }));
+  };
+
+  it("suspends the chosen rows with one update each, and lists them under Suspended", async () => {
+    const fake = daemon();
+    const { user } = await mount(fake);
+    await groupsReady();
+    await selectRows(user, "Alpha stream", "Beta stream");
+    expect(within(bulkBar()).getByText("2 selected")).toBeInTheDocument();
+    await user.click(within(bulkBar()).getByRole("button", { name: "Suspend 2" }));
+    expect(await within(bulkBar()).findByText(/^Suspended 2 workstreams\.$/)).toBeInTheDocument();
+    expect(updates(fake)).toEqual([
+      expect.objectContaining({ workstream_id: "ws-a", expected_revision: 2, state: "suspended" }),
+      expect.objectContaining({ workstream_id: "ws-b", expected_revision: 1, state: "suspended" }),
+    ]);
+    await openTab(user, "Suspended");
+    await waitFor(() => expect(titlesShown()).toEqual(["Alpha stream", "Beta stream"]));
+  });
+
+  it("asks once before archiving, lists the rows, and sends nothing when kept", async () => {
+    const fake = daemon();
+    const { user } = await mount(fake);
+    await groupsReady();
+    await selectRows(user, "Alpha stream", "Beta stream");
+    await user.click(within(bulkBar()).getByRole("button", { name: "Archive 2" }));
+    const dialog = await screen.findByRole("dialog", { name: "Archive 2 workstreams?" });
+    expect(within(dialog).getByText("Alpha stream")).toBeInTheDocument();
+    expect(within(dialog).getByText("Beta stream")).toBeInTheDocument();
+    expect(dialog).toHaveTextContent("It becomes read-only, and this cannot be undone.");
+    await user.click(within(dialog).getByRole("button", { name: "Keep workstreams" }));
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(within(bulkBar()).getByText("2 selected")).toBeInTheDocument();
+    expect(updates(fake)).toEqual([]);
+  });
+
+  it("archives the chosen rows once the dialog is confirmed", async () => {
+    const fake = daemon();
+    const { user } = await mount(fake);
+    await groupsReady();
+    await selectRows(user, "Beta stream");
+    await user.click(within(bulkBar()).getByRole("button", { name: "Archive 1" }));
+    await user.click(await screen.findByRole("button", { name: "Confirm archive (cannot be undone)" }));
+    expect(await within(bulkBar()).findByText(/^Archived 1 workstream\.$/)).toBeInTheDocument();
+    expect(updates(fake)).toEqual([expect.objectContaining({ workstream_id: "ws-b", state: "archived" })]);
+  });
+
+  it("keeps only the refused row selected, and Retry re-sends only that row", async () => {
+    const fake = daemon();
+    fake.failNext("workstreams.update", { code: -32602, message: "refused by test" });
+    const { user } = await mount(fake);
+    await groupsReady();
+    await selectRows(user, "Alpha stream", "Beta stream");
+    await user.click(within(bulkBar()).getByRole("button", { name: "Suspend 2" }));
+    const alert = await within(bulkBar()).findByRole("alert");
+    expect(alert).toHaveTextContent("Suspended 1 of 2 workstreams. Alpha stream: Suspend failed.");
+    expect(alert).toHaveTextContent("refused by test");
+    await waitFor(() => expect(titlesShown()).toEqual(["Alpha stream"]));
+    expect(screen.getByRole("checkbox", { name: "Select Alpha stream" })).toBeChecked();
+    expect(within(bulkBar()).getByText("1 selected")).toBeInTheDocument();
+    await user.click(within(alert).getByRole("button", { name: "Retry" }));
+    expect(await within(bulkBar()).findByText(/^Suspended 2 workstreams\.$/)).toBeInTheDocument();
+    expect(updates(fake).map((params) => [params.workstream_id, params.state])).toEqual([
+      ["ws-a", "suspended"],
+      ["ws-b", "suspended"],
+      ["ws-a", "suspended"],
+    ]);
+  });
+
+  it("gives archived rows no checkbox, and offers Select only on tabs that have a change", async () => {
+    const { user } = await mount(
+      daemon((_, state) => {
+        state.workstreams[1]!.state = "archived";
+      }),
+    );
+    await groupsReady();
+    await user.click(await screen.findByRole("button", { name: "Select" }));
+    expect(screen.getByRole("checkbox", { name: "Select Alpha stream" })).toBeInTheDocument();
+    expect(screen.getByTestId("ws-archived")).toHaveTextContent("Beta stream");
+    expect(screen.getByTestId("ws-archived").querySelector('input[type="checkbox"]')).toBeNull();
+    await openTab(user, "Archived");
+    expect(screen.queryByRole("button", { name: "Select" })).not.toBeInTheDocument();
+    expect(within(screen.getByRole("tabpanel")).queryAllByRole("checkbox")).toHaveLength(0);
+  });
+
+  it("counts and acts on only the chosen rows the search shows, and keeps the hidden one chosen", async () => {
+    const fake = daemon();
+    const { user } = await mount(fake);
+    await groupsReady();
+    await selectRows(user, "Alpha stream", "Beta stream");
+    await user.type(screen.getByRole("searchbox", { name: "Search workstreams" }), "beta");
+    expect(screen.queryByRole("checkbox", { name: "Select Alpha stream" })).not.toBeInTheDocument();
+    await user.click(within(bulkBar()).getByRole("button", { name: "Suspend 1" }));
+    expect(await within(bulkBar()).findByText(/^Suspended 1 workstream\.$/)).toBeInTheDocument();
+    expect(updates(fake).map((params) => params.workstream_id)).toEqual(["ws-b"]);
+    await user.clear(screen.getByRole("searchbox", { name: "Search workstreams" }));
+    expect(within(bulkBar()).getByRole("button", { name: "Suspend 1" })).toBeInTheDocument();
+  });
+
+  it("clears the selection when the tab changes, and keeps select mode on", async () => {
+    const { user } = await mount(daemon());
+    await groupsReady();
+    await selectRows(user, "Alpha stream");
+    await openTab(user, "Suspended");
+    expect(within(bulkBar()).getByText("0 selected")).toBeInTheDocument();
+    expect(within(bulkBar()).getByRole("button", { name: "Resume 0" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Select" })).toHaveAttribute("aria-pressed", "true");
+  });
+
+  it("disables every bulk change, with its reason, while the connection is down", async () => {
+    const fake = daemon();
+    const { user } = await mount(fake);
+    await groupsReady();
+    await selectRows(user, "Alpha stream");
+    fake.openError = new DaemonError("disconnected", "down");
+    fake.drop();
+    await waitFor(() => expect(screen.getByText(/^Stale: the connection was lost/)).toBeInTheDocument());
+    const suspend = within(bulkBar()).getByRole("button", { name: "Suspend 1" });
+    expect(suspend).toBeDisabled();
+    expect(suspend).toHaveAccessibleDescription(
+      "Disabled: the connection was lost. Changes resume when the daemon is reachable again.",
+    );
+  });
+
+  it("lets placeholder data be selected, but disables every change with the reason", async () => {
+    const { user } = await mount(null);
+    await screen.findAllByTestId("ws-row");
+    await selectRows(user, "Auth hardening");
+    const suspend = within(bulkBar()).getByRole("button", { name: "Suspend 1" });
+    expect(suspend).toBeDisabled();
+    expect(suspend).toHaveAccessibleDescription(/placeholder data/);
+  });
+
+  it("selects every shown row with Select all shown, and shows a partial choice as mixed", async () => {
+    const { user } = await mount(daemon());
+    await groupsReady();
+    await user.click(await screen.findByRole("button", { name: "Select" }));
+    const all = within(bulkBar()).getByRole("checkbox", { name: "Select all shown" });
+    await user.click(all);
+    expect(all).toBeChecked();
+    expect(within(bulkBar()).getByText("2 selected")).toBeInTheDocument();
+    await user.click(screen.getByRole("checkbox", { name: "Select Beta stream" }));
+    expect(all).toBePartiallyChecked();
+    await user.click(all);
+    expect(within(bulkBar()).getByText("2 selected")).toBeInTheDocument();
+    await user.click(all);
+    expect(within(bulkBar()).getByText("0 selected")).toBeInTheDocument();
+  });
+
+  it("drops a failed run's Retry once the search changes, so a hidden row cannot be re-sent", async () => {
+    const fake = daemon();
+    fake.failNext("workstreams.update", { code: -32602, message: "refused by test" });
+    const { user } = await mount(fake);
+    await groupsReady();
+    await selectRows(user, "Alpha stream", "Beta stream");
+    await user.click(within(bulkBar()).getByRole("button", { name: "Suspend 2" }));
+    const alert = await within(bulkBar()).findByRole("alert");
+    expect(within(alert).getByRole("button", { name: "Retry" })).toBeInTheDocument();
+    await user.type(screen.getByRole("searchbox", { name: "Search workstreams" }), "beta");
+    expect(within(bulkBar()).queryByRole("alert")).not.toBeInTheDocument();
+    expect(updates(fake)).toHaveLength(2);
+  });
+});

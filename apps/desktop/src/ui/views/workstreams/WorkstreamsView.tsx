@@ -1,10 +1,10 @@
-import { useEffect, useId, useState, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { basename } from "../../format";
 import { ActionStatus, useAction, type Outcome } from "../../action";
 import { useLastingAction } from "../../lastingAction";
 import { useGate, useServices, useStore } from "../../services";
 import { formatAge } from "../../shell/ResourceStrip";
-import { Disclosure, EmptyState, Pill } from "../../theme";
+import { Button, Disclosure, EmptyState, Pill } from "../../theme";
 import { PlaceholderBadge } from "../../widgets";
 import type { WorkstreamTab } from "../../router";
 import { WorkstreamDetail } from "./WorkstreamDetail";
@@ -20,6 +20,9 @@ import {
 } from "./model";
 import { relativesOf, subWorkstreamCount, visibleGroups } from "./tree";
 import { WsTabs } from "./WsTabs";
+import { BulkBar, bulkOutcome } from "./BulkBar";
+import { BULK_OPS, chosenRows, runBulk, selectable, shownRows, workstreamCount, type BulkOp } from "./bulk";
+import { setIds } from "../../SelectionBar";
 import "./workstreams.css";
 
 const FIXTURE_CREATE_REASON = "Disabled: this is placeholder data. Nothing would be created.";
@@ -27,6 +30,11 @@ const OFFLINE_CREATE_REASON = "Disabled: the daemon is not connected. Create is 
 // While the first connection is still opening, "not connected" would read as a failure; the answer may still arrive.
 const SETTLING_CREATE_REASON = "Disabled: the daemon connection is still being established. Create is offered once it is live.";
 const AGE_TICK_MS = 5_000;
+const BULK_FIXTURE_REASON = "Disabled: this is placeholder data. Nothing would be changed.";
+const BULK_OFFLINE_REASON = "Disabled: the daemon is not connected. Changes are offered once this connection is live.";
+// As with create, "not connected" would read as a failure while the first connection is still opening.
+const BULK_SETTLING_REASON = "Disabled: the daemon connection is still being established. Changes are offered once it is live.";
+const BUSY_REASON = "Another change is still being recorded.";
 
 type Status = "active" | "suspended" | "archived";
 const TABS: ReadonlyArray<{ id: Status; label: string }> = [
@@ -56,6 +64,7 @@ function WorkstreamRow({
   nested,
   parentTitle,
   onOpen,
+  select,
 }: {
   group: WsGroup;
   now: number;
@@ -63,13 +72,28 @@ function WorkstreamRow({
   /** The parent's title for a sub-workstream; null when it is not a sub-workstream or the parent is not in the list. */
   parentTitle: string | null;
   onOpen: () => void;
+  /** Set in select mode for a row that takes part in bulk changes: its checkbox and whether it is checked. */
+  select?: { checked: boolean; disabled: boolean; onToggle: () => void };
 }) {
   const status = workstreamStatus(group);
   const progress = progressOf(group);
   const updated = updatedAt(group);
   const projects = group.projectIds.map(basename);
   return (
-    <li className={nested ? "ws-row-child" : undefined} data-nested={nested ? "true" : undefined}>
+    <li
+      className={[nested && "ws-row-child", select && "ws-row-selectable"].filter(Boolean).join(" ") || undefined}
+      data-nested={nested ? "true" : undefined}
+    >
+      {select && (
+        <input
+          type="checkbox"
+          className="ws-row-check"
+          aria-label={`Select ${group.title}`}
+          checked={select.checked}
+          disabled={select.disabled}
+          onChange={select.onToggle}
+        />
+      )}
       <button type="button" className="ws-row-card" onClick={onOpen} data-testid="ws-row">
         <span className="ws-dot" data-tone={status.tone} aria-hidden="true" />
         <span className="ws-row-main">
@@ -137,6 +161,26 @@ export function WorkstreamsView() {
     if (route.name === "global") setSelected(route.workstreamId ?? null);
   }, [route]);
   const [filter, setFilter] = useState("");
+  const [listTab, setListTab] = useState<Status>("active");
+  // The selected workstream ids while select mode is on; null while it is off.
+  const [selection, setSelection] = useState<ReadonlySet<string> | null>(null);
+  const bulk = useLastingAction();
+  // Read by a bulk run when each row's turn comes, so a retry sees the latest revisions and states.
+  const latestGroups = useRef<readonly WsGroup[]>([]);
+  useEffect(() => {
+    latestGroups.current = model.status === "ready" ? model.groups : [];
+  });
+  // Changing tab clears the selection; select mode may stay on.
+  const changeTab = (next: Status) => {
+    if (next === listTab) return;
+    setListTab(next);
+    setSelection((prev) => (prev === null ? null : new Set<string>()));
+    bulk.clear();
+  };
+  const toggleSelecting = () => {
+    setSelection((prev) => (prev === null ? new Set<string>() : null));
+    bulk.clear();
+  };
   const live = surfaces.workstreams.provenance.kind !== "fixture";
   const createLocked = !live
     ? FIXTURE_CREATE_REASON
@@ -242,8 +286,41 @@ export function WorkstreamsView() {
     const by = (state: Status) => groups.filter((group) => group.state === state);
     const relatives = current ? relativesOf(groups, current) : { parent: null, children: [] };
     const titles = new Map(groups.map((group) => [group.id, group.title]));
+    const ops = BULK_OPS[listTab];
+    const selecting = selection !== null && ops.length > 0;
+    // Only the chosen rows the tab shows are acted on: a row hidden by the search or the tab is never sent.
+    const shown = shownRows(groups, listTab, filter);
+    const chosen = chosenRows(shown, selection);
+    const bulkLock = !live
+      ? BULK_FIXTURE_REASON
+      : stale
+        ? STALE_REASON
+        : !gate.can("workstreams")
+          ? gate.settling
+            ? BULK_SETTLING_REASON
+            : BULK_OFFLINE_REASON
+          : bulk.pending
+            ? BUSY_REASON
+            : null;
+    const pickRow = (id: string, on: boolean) => {
+      setSelection((prev) => setIds(prev, [id], on));
+      bulk.clear();
+    };
+    const pickShown = (on: boolean) => {
+      setSelection((prev) => setIds(prev, shown.map((group) => group.id), on));
+      bulk.clear();
+    };
+    const runOp = (op: BulkOp, picked: readonly WsGroup[]) => {
+      const ids = picked.map((group) => group.id);
+      void bulk.run(`${op.doing} ${workstreamCount(ids.length)}…`, async () => {
+        const run = await runBulk(op, ids, () => latestGroups.current, (target, change) => surfaces.workstreams.update(target, change));
+        setSelection((prev) => setIds(prev, [...run.settled, ...run.skipped], false));
+        return bulkOutcome(op, run);
+      });
+    };
     const rows = (state: Status, empty: string) => {
       const list = visibleGroups(groups, state, filter);
+      const picking = selection === null || BULK_OPS[state].length === 0 ? null : selection;
       return list.length === 0 ? (
         <p className="ws-subtle" role="status">
           {empty}
@@ -256,6 +333,11 @@ export function WorkstreamsView() {
               group={item}
               now={now}
               nested={nested}
+              select={
+                picking !== null && selectable(item)
+                  ? { checked: picking.has(item.id), disabled: bulk.pending, onToggle: () => pickRow(item.id, !picking.has(item.id)) }
+                  : undefined
+              }
               parentTitle={item.parentId === null ? null : (titles.get(item.parentId) ?? null)}
               onOpen={() => {
                 setSelected(item.id);
@@ -332,21 +414,46 @@ export function WorkstreamsView() {
               <>
                 <WsTabs
                   label="Workstream status"
+                  activeId={listTab}
+                  onSelect={(id) => changeTab(id as Status)}
                   actions={
-                    <input
-                      type="search"
-                      className="ws-search"
-                      aria-label="Search workstreams"
-                      placeholder="Search workstreams"
-                      value={filter}
-                      onChange={(event) => setFilter(event.target.value)}
-                    />
+                    <div className="ws-tab-tools">
+                      {ops.length > 0 && (
+                        <Button variant="quiet" aria-pressed={selection !== null} disabled={bulk.pending} onClick={toggleSelecting}>
+                          Select
+                        </Button>
+                      )}
+                      <input
+                        type="search"
+                        className="ws-search"
+                        aria-label="Search workstreams"
+                        placeholder="Search workstreams"
+                        value={filter}
+                        onChange={(event) => {
+                          setFilter(event.target.value);
+                          // Retry replays the run's ids, which may now include rows the search hides.
+                          bulk.clear();
+                        }}
+                      />
+                    </div>
                   }
                   tabs={TABS.map(({ id, label }) => ({
                     id,
                     label: `${label} ${by(id).length}`,
                     content: (
                       <>
+                        {id === listTab && selecting && (
+                          <BulkBar
+                            ops={ops}
+                            shown={shown}
+                            chosen={chosen}
+                            lock={bulkLock}
+                            action={bulk}
+                            onSelectAll={pickShown}
+                            onRun={runOp}
+                            onDone={toggleSelecting}
+                          />
+                        )}
                         {rows(id, needle === "" ? `No ${id} workstreams.` : "No workstream matches the search.")}
                         {id === "active" && by("archived").length > 0 && (
                           <Disclosure summary="Archived" count={by("archived").length} data-testid="ws-archived">

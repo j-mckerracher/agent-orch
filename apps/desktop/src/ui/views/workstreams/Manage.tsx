@@ -21,7 +21,7 @@ import { filterRepositories, reloadWorkstreams, repositoryListState, selectableR
 export type Run = <T>(action: string, send: () => Promise<T>) => Promise<T | null>;
 
 /** The shared failure text, then the daemon's own message, then what was re-read after a stale or vanished record. */
-function writeFailureText(action: string, failure: DaemonError, reloaded: boolean): string {
+export function writeFailureText(action: string, failure: DaemonError, reloaded: boolean): string {
   const detail = failure.message ? ` (${failure.message})` : "";
   const reread = reloaded ? " The workstream data was reloaded from the daemon." : "";
   return `${failureText(action, failure)}${detail}${reread}`;
@@ -31,7 +31,7 @@ function writeFailureText(action: string, failure: DaemonError, reloaded: boolea
  * An archive carries no typed input, so an invalid-params reply is the daemon's own stated refusal (open work) and its
  * words are shown as they are. A stale or vanished record keeps the shared wording.
  */
-function archiveRefusal(failure: DaemonError): string | null {
+export function archiveRefusal(failure: DaemonError): string | null {
   return failure.kind === "invalid-params" && failure.message !== "" ? failure.message : null;
 }
 

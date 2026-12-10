@@ -1097,3 +1097,27 @@
   margin: 10px 0 4px;
   font-size: 13px;
 }
+
+.ws-tab-tools {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.ws-row-selectable {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.ws-row-selectable > .ws-row-card {
+  flex: 1;
+  min-width: 0;
+}
+
+.ws-row-check {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  margin: 0;
+}

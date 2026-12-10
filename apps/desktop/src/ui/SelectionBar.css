@@ -1,0 +1,36 @@
+.selection-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--soft);
+}
+
+.selection-bar .ui-action-status,
+.selection-bar-reason {
+  flex-basis: 100%;
+}
+
+.selection-bar-all {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 600;
+  margin: 0;
+}
+
+/* The app's global `label input` rule sizes form fields, not this checkbox. */
+.selection-bar-all input {
+  display: inline-block;
+  min-width: 0;
+  margin: 0;
+}
+
+.selection-bar-count,
+.selection-bar-reason {
+  color: var(--subtle);
+  font-size: 13px;
+}
