@@ -57,13 +57,16 @@ const PAST = "1970-01-01T00:00:00Z";
 const run = (head_sha, extra = {}) => ({
   id: 101, head_sha, conclusion: "success", created_at: FUTURE, pull_requests: [{ number: 7 }], ...extra,
 });
-const runsResponse = (...workflow_runs) => {
-  const jobs = [{ name: "Lint repository", conclusion: "success" }];
-  return async (url) => ({
+const passed = (name, step) => ({ name, conclusion: "success", steps: [{ name: step, conclusion: "success" }] });
+const lintJob = passed("lint / Lint repository", "Super-linter");
+const macosSecurity = passed("security / security gate (macos-15)", "Scan pull request change set and full repository");
+const windowsSecurity = passed("security / security gate (windows-2025)", "Scan pull request change set and full repository");
+const runsResponse = (...workflow_runs) => runsWithJobs([lintJob, macosSecurity, windowsSecurity], ...workflow_runs);
+const runsWithJobs = (jobs, ...workflow_runs) =>
+  async (url) => ({
     ok: true,
     json: async () => (url.includes("/jobs?") ? { jobs } : { workflow_runs }),
   });
-};
 
 test("the delta lists the paths that differ from the last green commit, deleted ones included", () => {
   const dir = newRepo();
@@ -197,7 +200,7 @@ test("Security skips only a delta of ordinary prose, and Lint runs only for Mark
 
 const gate = (mode, fx, { action = "synchronize", headSha, fetchImpl }) =>
   checkRun({
-    mode, workflow: `${mode}.yml`, event: "pull_request", action, repo: "o/r", branch: "feature", prNumber: "7",
+    mode, workflow: "ci.yml", event: "pull_request", action, repo: "o/r", branch: "feature", prNumber: "7",
     headSha, baseSha: fx.base, token: "t", cwd: fx.dir, fetchImpl,
   });
 
@@ -211,19 +214,38 @@ test("a follow-up push runs Security only for code and Lint only for Markdown", 
   assert.equal(await ran("lint", fx.code), false, "code: no Lint");
 });
 
-test("a label change on an unchanged head skips Lint only when Lint repository actually passed", async () => {
+test("Lint needs a successful Super-linter step before it can skip a follow-up push", async () => {
   const fx = pullRequest();
-  const passed = await gate("lint", fx, { action: "labeled", headSha: fx.green, fetchImpl: runsResponse(run(fx.green)) });
-  assert.equal(passed.run, false);
-  const skippedFetch = async (url) => ({
-    ok: true,
-    json: async () => (url.includes("/jobs?")
-      ? { jobs: [{ name: "Lint repository", conclusion: "skipped" }] }
-      : { workflow_runs: [run(fx.green)] }),
+  const onCodeDelta = (jobs) => gate("lint", fx, {
+    headSha: fx.code, fetchImpl: runsWithJobs(jobs, run(fx.green)),
   });
-  const skipped = await gate("lint", fx, { action: "unlabeled", headSha: fx.green, fetchImpl: skippedFetch });
-  assert.equal(skipped.run, true, "hotfix-skipped run cannot serve as a Lint baseline");
+  assert.equal((await onCodeDelta([lintJob])).run, false);
+  assert.equal((await onCodeDelta([{ ...lintJob, conclusion: "skipped" }])).run, true);
+  assert.equal((await onCodeDelta([{ ...lintJob, steps: [{ name: "Super-linter", conclusion: "skipped" }] }])).run, true);
+  assert.equal((await onCodeDelta([{ ...lintJob, name: "Lint repository" }])).run, true);
+  assert.equal((await onCodeDelta([macosSecurity, windowsSecurity])).run, true);
 });
+
+test("Lint runs on hotfix label changes even if Super-linter already passed on this head", async () => {
+  const fx = pullRequest();
+  const fetchImpl = runsResponse(run(fx.green));
+  for (const action of ["labeled", "unlabeled"]) {
+    const result = await gate("lint", fx, { action, headSha: fx.green, fetchImpl });
+    assert.equal(result.run, true, action);
+  }
+});
+
+test("Security requires scan evidence from both nested platform jobs", async () => {
+  const fx = pullRequest();
+  const onProseDelta = (jobs) => gate("security", fx, {
+    headSha: fx.prose, fetchImpl: runsWithJobs(jobs, run(fx.green)),
+  });
+  assert.equal((await onProseDelta([macosSecurity, windowsSecurity])).run, false);
+  assert.equal((await onProseDelta([macosSecurity])).run, true);
+  assert.equal((await onProseDelta([lintJob])).run, true);
+  assert.equal((await onProseDelta([macosSecurity, { ...windowsSecurity, steps: [] }])).run, true);
+});
+
 test("a new or reopened pull request, or one with no baseline, runs the gate", async () => {
   const fx = pullRequest();
   let lookups = 0;
@@ -240,7 +262,7 @@ test("a new or reopened pull request, or one with no baseline, runs the gate", a
 
 test("the check command prints the decision in the form $GITHUB_OUTPUT takes", () => {
   const cli = fileURLToPath(new URL("./pr-delta.mjs", import.meta.url));
-  const out = execFileSync(process.execPath, [cli, "check", "--workflow", "lint.yml", "--mode", "lint", "--event", "push"], {
+  const out = execFileSync(process.execPath, [cli, "check", "--workflow", "ci.yml", "--mode", "lint", "--event", "workflow_dispatch"], {
     encoding: "utf8", stdio: ["ignore", "pipe", "ignore"],
   });
   assert.equal(out, "run=true\nbaseline=none\n");

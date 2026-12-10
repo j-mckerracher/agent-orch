@@ -1,13 +1,8 @@
 ---
 name: Nightly Test Quality Review
-description: Nightly risk-based test quality review that improves tests or opens a review issue when test changes need human judgment.
+description: Review test quality on demand and improve tests or open an issue when changes need human judgment.
 strict: true
 on:
-  schedule:
-    # GitHub Actions cron uses UTC; 23:59 US Central is 04:59 UTC (CDT) and 05:59 UTC (CST).
-    # Both fire and the workflow prompt gates execution on the current America/Chicago clock.
-    - cron: "59 4 * * *"
-    - cron: "59 5 * * *"
   workflow_dispatch:
 concurrency:
   group: nightly-test-quality-review
@@ -28,6 +23,8 @@ tools:
     mode: gh-proxy
     toolsets: [repos, issues, pull_requests]
   bash: ["*"]
+# With gh-aw v0.86.2, set the generated safe_outputs checkout's persist-credentials
+# to false after compiling. The following credential setup authenticates PR publication.
 safe-outputs:
   create-pull-request:
     branch-prefix: "test/nightly-"
@@ -63,18 +60,10 @@ Act as a senior software test engineer and code reviewer. Evaluate and improve t
 
 Your objective is not merely to increase test count or code coverage. Ensure the test suite follows established testing best practices, covers the important behaviors and failure modes, and provides meaningful protection against regressions.
 
-## Time-Window Gate (23:59 US Central)
-
-Because GitHub Actions `schedule` runs in UTC and US Central shifts between CDT (`UTC-5`) and CST (`UTC-6`), two cron entries fire at `04:59 UTC` and `05:59 UTC`.
-
-- If triggered by `schedule` (not `workflow_dispatch`), first run `TZ=America/Chicago date +%H:%M` in bash.
-- Proceed only when the Central hour is `23` (or `00` within the first 20 minutes after midnight, accounting for GitHub Actions cron dispatch delay).
-- If it is any other hour (the opposite DST slot), immediately call `noop` with reason `Outside 23:59 America/Chicago window (DST offset slot)` and stop.
-
 ## Scope and Safety Guardrails
 
 - Read `STRATEGY.md` first. Never weaken any verification gate, remove or skip existing checks, or touch CI gate pin files (`scripts/ci/macos-test-names.json`, `scripts/ci/windows-test-names.json`).
-- Focus each nightly run on a bounded, high-value slice: commits merged to `main` in the last 24–72 hours (via `git log --since="72 hours ago" --stat`), or if none, one high-risk subsystem with clear missing coverage or weak tests.
+- Focus each run on a bounded, high-value slice: commits merged to `main` in the last 24–72 hours (via `git log --since="72 hours ago" --stat`), or if none, one high-risk subsystem with clear missing coverage or weak tests.
 - Check open PRs (`gh pr list --state open --search "head:test/nightly-"`) and open issues (`gh issue list --state open --search "[nightly-test-review]"`) before creating outputs so you do not duplicate an existing review or PR.
 - Keep test edits small, focused, and deterministic. Never edit production code to make a test pass; if you uncover a real production defect or a test gap that requires production refactoring or unclear requirements, report it in a `create_issue` instead of guessing.
 
@@ -184,4 +173,4 @@ Choose the narrowest outcome that matches what you found:
 
     and under `## Workflow Runs`, write `N/A`.
 - **Open a report issue (`create_issue`)** when you found high-risk test gaps, flaky/ineffective tests, or suspected production defects that cannot be cleanly fixed inside test files alone (or require requirement clarification). Include the test-risk matrix, quality findings, recorded assumptions, and concrete next steps.
-- **Call `noop`** with a brief reason when outside the 23:59 America/Chicago window, when no high-risk gaps or quality issues were found in the reviewed scope, or when an existing open nightly PR/issue already covers the findings.
+- **Call `noop`** with a brief reason when the review finds no high-risk gaps or quality issues, or when an existing open PR or issue already covers the findings.

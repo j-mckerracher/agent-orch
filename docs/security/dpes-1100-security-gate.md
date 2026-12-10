@@ -55,7 +55,11 @@ Raw matches, code lines, redacted values, scanner stderr, and committer email ad
 
 ## Workflow
 
-`.github/workflows/security.yml` runs on `pull_request` only, on `macos-15` and `windows-2025`, with the same commands on both. No path filters, no `continue-on-error`, `contents: read` only, all actions pinned to commit SHAs already used in `ci.yml`. Each run uploads its evidence as an artifact. A `changes` job gates the `gate` matrix: it runs `scripts/ci/pr-delta.mjs check --mode security` to decide whether a follow-up push's delta needs the scan, skipping it only when a verified green baseline shows the delta is ordinary prose (see [Follow-up pushes](release-ci.md#follow-up-pushes)). The pull request's first run and any run without a verified baseline always scan.
+Approved pull request CI calls `.github/workflows/security.yml`. It scans on `macos-15` and
+`windows-2025` with the same commands and uploads the evidence. A follow-up run skips the scan
+only when both scanners succeeded in a verified baseline and the changes since then are ordinary
+prose. The initial approved run and any run without that evidence scan. See
+[Follow-up pushes](../release-ci.md#follow-up-pushes).
 
 ## Open gates
 

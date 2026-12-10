@@ -5,69 +5,12 @@ name: audit
 # Policy and exceptions: deny.toml and .cargo/audit.toml. See docs/release-ci.md.
 
 on:
-  pull_request:
-    paths:
-      - Cargo.toml
-      - Cargo.lock
-      - deny.toml
-      - .cargo/audit.toml
-      - apps/desktop/src-tauri/Cargo.toml
-      - apps/desktop/src-tauri/Cargo.lock
-      - apps/desktop/package.json
-      - apps/desktop/package-lock.json
-      # DPES-1105: the pinned codeburn reader, its Node.js runtime pins, its scan record and its SBOM.
-      - apps/desktop/src-tauri/sidecars/codeburn/**
-      - apps/desktop/scripts/prepare-codeburn-sidecar.mjs
-      - crates/orchestrator-local-usage/**
-      - scripts/smoke/usage-reader.smoke.mjs
-      - docs/third-party/codeburn.md
-      # DPES-1044: the pinned treehouse worktree tool, its checksums, its staging script and its scan record.
-      - apps/desktop/src-tauri/sidecars/treehouse/**
-      - apps/desktop/scripts/prepare-treehouse-sidecar.mjs
-      - docs/third-party/treehouse.md
-      # DPES-1234: the pinned OMP harness binary, its checksums, staging script, and scan record.
-      - apps/desktop/src-tauri/sidecars/omp/**
-      - apps/desktop/scripts/prepare-omp-sidecar.mjs
-      - docs/third-party/omp.md
-      - .github/workflows/audit.yml
-  # A push to main re-checks only the inputs the pull request already audited. A new advisory is
-  # not caused by the merge that happens to land next, so an unfiltered push run turned every
-  # unrelated merge red until the advisory was fixed. The daily run below reports new advisories once.
-  # Keep this list identical to the pull_request list above.
-  push:
-    branches: [main]
-    paths:
-      - Cargo.toml
-      - Cargo.lock
-      - deny.toml
-      - .cargo/audit.toml
-      - apps/desktop/src-tauri/Cargo.toml
-      - apps/desktop/src-tauri/Cargo.lock
-      - apps/desktop/package.json
-      - apps/desktop/package-lock.json
-      # DPES-1105: the pinned codeburn reader, its Node.js runtime pins, its scan record and its SBOM.
-      - apps/desktop/src-tauri/sidecars/codeburn/**
-      - apps/desktop/scripts/prepare-codeburn-sidecar.mjs
-      - crates/orchestrator-local-usage/**
-      - scripts/smoke/usage-reader.smoke.mjs
-      - docs/third-party/codeburn.md
-      # DPES-1044: the pinned treehouse worktree tool, its checksums, its staging script and its scan record.
-      - apps/desktop/src-tauri/sidecars/treehouse/**
-      - apps/desktop/scripts/prepare-treehouse-sidecar.mjs
-      - docs/third-party/treehouse.md
-      # DPES-1234: the pinned OMP harness binary, its checksums, staging script, and scan record.
-      - apps/desktop/src-tauri/sidecars/omp/**
-      - apps/desktop/scripts/prepare-omp-sidecar.mjs
-      - docs/third-party/omp.md
-      - .github/workflows/audit.yml
-  schedule:
-    # New advisories appear without any change to this repository, so this run, not a push, finds them.
-    - cron: "17 5 * * *"
+  workflow_call:
   workflow_dispatch:
 
 permissions: {}
 
-# Only a superseded pull request run is cancelled; a scheduled or main-branch run completes.
+# A superseded PR run can be cancelled; a manually requested audit completes.
 concurrency:
   group: audit-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -158,7 +101,7 @@ jobs:
           node --test --test-reporter=tap scripts/smoke/usage-reader.smoke.mjs | tee "$RUNNER_TEMP/usage-smoke.tap"
           node apps/desktop/src-tauri/sidecars/codeburn/require-tap-totals.mjs "$RUNNER_TEMP/usage-smoke.tap" 4
 
-      # Warning only, never a failure: a newer Node.js 22.x release than the bundled one (nightly).
+      # A newer Node.js 22.x release than the bundled one is reported on demand.
       - name: Node.js 22 update check (warning only)
-        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+        if: github.event_name == 'workflow_dispatch'
         run: node apps/desktop/src-tauri/sidecars/codeburn/check-node-updates.mjs

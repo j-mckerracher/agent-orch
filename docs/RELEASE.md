@@ -1,33 +1,31 @@
 # Release process
 
-How `motif-mcao` is versioned and released. release-please keeps one release pull request open
-against `main`. Merging that pull request cuts the release: it creates the `v*` tag and a GitHub
-release, and the release run builds the macOS and Windows installers and publishes them. The build
-and publish jobs are described in [release-ci.md](release-ci.md).
+How `motif-mcao` is versioned and released. Run release-please on `main` to prepare a release pull
+request. Run it again after the merge to create the tag and start the macOS and Windows build and
+publish jobs described in [release-ci.md](release-ci.md).
 
 ## How a release happens
 
-1. Merge work to `main` as usual. A merge that carries a conventional commit subject updates the
-   release pull request (see [Versioning](#versioning) and [Changelog](#changelog)).
+1. Merge work to `main` as usual, then run `gh workflow run release-please.yml --ref main` to open or
+   refresh the release pull request (see [Versioning](#versioning) and [Changelog](#changelog)).
 2. The release pull request is titled `chore(release): DPES-1106 - Release X.Y.Z` and comes from the
    branch `release-please--branches--main`. It bumps every version file and writes the version's
    section of `docs/changelog.md`.
-3. Review and merge it. It needs one approving review from a code owner, because the `main` ruleset
-   requires one. Every push to `main` updates the release pull request and dismisses approvals that
-   were given before the push, so approve after the last merge you want in the release.
-4. Merging it runs `.github/workflows/release-please.yml`. That run makes the release a draft, creates
-   the annotated `vX.Y.Z` tag at the merge commit, and starts `release.yml` on the tag with `publish=true`.
+3. Click **Approve workflows to run** on the release pull request and wait for the required checks
+   to pass. Get an approving code owner review, then merge. Refresh the release pull request before
+   approving it if more changes need to ship. Refreshing it can dismiss existing approvals.
+4. If the merged version is wrong, follow [Rollback and mistakes](#rollback-and-mistakes) first.
+   Otherwise, run `gh workflow run release-please.yml --ref main` again. That run creates a draft
+   release, creates the annotated `vX.Y.Z` tag at the merge commit, and starts `release.yml` on the
+   tag with `publish=true`.
 5. `release.yml` builds both platforms and publishes the release. It does not re-run `ci.yml` or
-   `audit.yml`: the release pull request's checks are the gate, so read them before you merge. Plan for
-   about 25 minutes from the merge to a public release.
+   `audit.yml`: the release pull request's checks are the gate, so read them before you merge.
 6. Check the release page. It lists the installers and `SHA256SUMS`, and it is a prerelease while any
    installer is unsigned.
 
 `PR Validate` is skipped on the release pull request, because release-please generates its branch
-name and body and they do not match the pull request template. `release-please.yml` authenticates
-with `GH_CROSS_REPO_TOKEN` so pull request checks run automatically; when that secret is unset, it
-falls back to `github.token`, which holds the checks at awaiting approval until a reviewer approves
-them and waits for them to pass before merging.
+name and body and they do not match the pull request template. release-please uses the built-in
+GitHub Actions token so the pull request workflows wait for approval.
 
 ## Versioning
 
@@ -73,11 +71,10 @@ the first release section, where release-please leaves it unchanged.
   (see `.github/CODEOWNERS`).
 - The repository variable `ALLOW_UNSIGNED_RELEASE` set to `true`. Releases are unsigned today, and a
   `v*` tag build fails without this variable (see [Unsigned releases](release-ci.md#unsigned-releases)).
-- The repository secret `GH_CROSS_REPO_TOKEN` with `contents: write`, `issues: write`, and
-  `pull-requests: write` on this repository so release pull request checks run without manual
-  approval (otherwise `release-please.yml` falls back to `github.token`).
-- `main` is green before you merge the release pull request: the latest `ci.yml` and `audit.yml` runs
-  on `main` passed.
+- Permission to dispatch workflows and a repository setting that allows GitHub Actions to create
+  pull requests.
+- Passing `ci.yml` and `audit.yml` runs on `main` before merging the release pull request. Dispatch
+  those workflows on `main` if the latest runs do not cover the commit you plan to release.
 
 ## Version sources
 
@@ -106,15 +103,15 @@ node -p "['package.json','src-tauri/tauri.conf.json','package-lock.json'].map(f 
 
 ## Release steps
 
-Step 4 runs by itself. The others are yours.
-
-1. **Merge work to `main`.** Each conventional commit updates the release pull request.
+1. **Merge work to `main` and dispatch release-please there.** The run uses conventional commits
+   to open or update the release pull request.
 2. **Review the release pull request.** Read the proposed version and the changelog section. The
    changelog is the commit subjects, so a wrong line is fixed by editing the commit subject on its
    pull request before the release merges.
 3. **Merge the release pull request** after its approval. The merge is the release decision.
-4. **Wait for the release run.** `release-please.yml` creates the tag, and `release.yml` runs under the
-   tag. Watch both in the Actions tab.
+4. If the merged version is wrong, follow [Rollback and mistakes](#rollback-and-mistakes) first.
+   Otherwise, **dispatch release-please on `main` again.** It creates the tag and starts the
+   `release.yml` workflow on that tag. Watch both runs in the Actions tab.
 5. **Check the release page** (see [Verify a release](#verify-a-release)).
 6. **Notify consumers.** Tell the maintainers of anything that pins a release (for example the
    `ai-local-setup` install skill's `MOA_VERSION`) to move to the new tag.
@@ -128,22 +125,22 @@ release pull request has merged, and it can then be removed.
 
 ## Hotfixes and manual releases
 
-- **Hotfix.** Merge a `fix` commit to `main`. Its release pull request proposes the next patch version,
-  and merging it ships the fix. There are no release branches, so a fix for an older version ships as
-  the next version from `main`.
+- **Hotfix.** Merge a `fix` commit to `main` and follow the [release steps](#release-steps) for the next
+  patch version. There are no release branches, so a fix for an older version ships from `main`.
+  A `fix` commit to `main` does not start a release by itself.
 - **Re-run a failed release.** Re-run the failed job from its run page. If the tag exists but the run
   did not start, run the release by hand with `gh workflow run release.yml --ref vX.Y.Z -f publish=true`.
 - **Release without a release pull request.** Only when release-please cannot do it. Create the annotated
-  tag at a `main` commit whose version files already hold `X.Y.Z`, then push it:
+  tag at a `main` commit whose version files already hold `X.Y.Z`, push it, and dispatch the workflow:
 
   ```bash
   git checkout main && git pull --ff-only origin main
   git tag -a vX.Y.Z -m "Release vX.Y.Z"
   git push origin vX.Y.Z
+  gh workflow run release.yml --ref vX.Y.Z -f publish=true
   ```
 
-  The tag push starts `release.yml`, and its publish job creates the release. Do not also merge a release
-  pull request for the same version.
+  Pushing the tag alone does not start a release. Do not also merge a release pull request for the same version.
 
 ## Verify a release
 
@@ -173,8 +170,8 @@ git checkout vX.Y.Z
 - **Release run failed before publishing.** The release is a draft, so nobody can see it. Fix the cause,
   then re-run the failed job. The draft and the tag are reused, so nothing needs to be deleted.
 - **Tag pushed by mistake, and no build was approved and no consumer pinned it.** Cancel the `release`
-  run in GitHub Actions, delete the draft release (`gh release delete vX.Y.Z --yes`), then delete the tag
-  in both places:
+  run if it was dispatched, delete the draft release if it exists (`gh release delete vX.Y.Z --yes`),
+  then delete the tag in both places:
 
   ```bash
   git tag -d vX.Y.Z
@@ -185,9 +182,15 @@ git checkout vX.Y.Z
   (`vX.Y.(Z+1)`) and tell consumers to skip the bad version.
 - **Release published by mistake, and nobody has downloaded it.** Delete the release and keep the tag:
   `gh release delete vX.Y.Z --yes`. A release that someone has downloaded or pinned is fixed forward, as above.
-- **Release pull request merged with a wrong version.** The tag is created right after the merge. Fix
-  forward with the next release. To pick the version before the next merge, put a `Release-As` footer on a
-  commit to `main`.
+- **Release pull request merged with a wrong version.** Waiting leaves the merged pull request marked
+  `autorelease: pending`. The next `release-please.yml` dispatch can still tag that merge and start
+  its publish run, even if you meant to prepare another release.
+  - Only if the merged commit and its version are safe to ship, dispatch `release-please.yml` on
+    `main` to publish the pending release. Verify publication, then fix forward with a new release.
+    If needed, use a `Release-As` footer on a commit to `main` to choose the next version.
+  - If the pending release is unsafe to publish, stop and contact the release code owner. Do not
+    dispatch `release-please.yml` on `main` or run `release.yml` with `publish=true` for the wrong tag.
+    Do not use the manual release steps to bypass the pending release.
 - **Wrong commit tagged.** If the tag is still unused, delete it as above and tag the right commit.
   Otherwise fix forward.
 

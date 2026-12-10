@@ -12,25 +12,18 @@
 # Opting out: delete catalog.yml. This workflow passes when the file is absent, so a repo
 # that does not belong in the software catalog is not forced to carry a stub for it.
 #
-# Deliberately no `paths:` filter. A path-filtered workflow reports "skipped" rather than
-# "success", and a required check that never reports blocks the PR permanently. Running on
-# every PR costs a few seconds and keeps the check honest as a required status.
+# Approved PR CI calls this workflow even when the change does not touch catalog.yml.
 
 name: Catalog
 
 on:
-  pull_request:
-    types: [opened, synchronize, reopened]
-  # Also guard the branch Port actually reads. A direct push to main that breaks the file
-  # would otherwise reach the catalog with no PR to have caught it.
-  push:
-    branches: [main]
+  workflow_call:
   workflow_dispatch:
 
 permissions: {}
 
 concurrency:
-  group: catalog-validate-${{ github.event.pull_request.number || github.ref }}
+  group: catalog-validate-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:

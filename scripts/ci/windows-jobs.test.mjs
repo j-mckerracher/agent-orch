@@ -166,7 +166,7 @@ test("the macOS jobs cover every macOS gate once, each with its prerequisites", 
 test("the macOS jobs follow the selected groups", () => {
   const allMacIds = MACOS_JOBS.map((j) => j.id);
   const legs = (files, eventName = "pull_request") => macosJobs(groupOutputs(selectGroups({ eventName, changedFiles: files }), true));
-  assert.deepEqual(legs([], "push"), allMacIds, "every event but a pull request runs them all");
+  assert.deepEqual(legs([], "workflow_dispatch"), allMacIds, "a manual run selects every leg");
   assert.deepEqual(legs(["docs/cli.md"]), [], "docs only");
   assert.deepEqual(legs(["apps/desktop/src/App.tsx"]), allMacIds, "a UI change");
   assert.deepEqual(legs(["apps/desktop/src-tauri/src/lib.rs"]), allMacIds, "a Tauri host change");
@@ -198,8 +198,7 @@ test("unreadable labels are null, so the select command runs every macOS leg", a
 
 test("a pull request runs only the pull-request jobs unless it is labeled, the release pull request, or unreadable", () => {
   const pr = (labels, branch = "feat/DPES-1_x") => fullRun({ eventName: "pull_request", labels, branch }).full;
-  assert.equal(fullRun({ eventName: "push", labels: null }).full, true, "a push to main runs every job");
-  assert.equal(fullRun({ eventName: "schedule", labels: null }).full, true, "the nightly run runs every job");
+  assert.equal(fullRun({ eventName: "workflow_dispatch", labels: null }).full, true, "manual CI runs every job");
   assert.equal(fullRun({ eventName: "merge_group", labels: null }).full, true, "the merge queue runs every job");
   const group = (changedFiles) => pick(selectGroups({ eventName: "merge_group", changedFiles }));
   assert.deepEqual(group(["docs/cli.md"]), NONE, "a docs-only merge group runs only the harness");
@@ -259,7 +258,7 @@ test("the workflow has a job for each table entry and an aggregator that waits f
     if (job.group !== "harness") {
       // A job that runs only in full runs carries the `full` condition; a pull-request job does not.
       const gate = new RegExp(
-        `^  ${job.id}:\\n(?:    .*\\n)*?    if: needs\\.changes\\.outputs\\.${job.group} == 'true'( && needs\\.changes\\.outputs\\.full == 'true')?\\n`,
+        `^  ${job.id}:\\n(?:    .*\\n)*?    if: "[^\\n]*needs\\.changes\\.outputs\\.${job.group} == 'true'( && needs\\.changes\\.outputs\\.full == 'true')?"\\n`,
         "m",
       );
       const found = gate.exec(yml);
@@ -279,7 +278,6 @@ test("the workflow has a job for each table entry and an aggregator that waits f
   for (const job of [...JOBS.map((j) => j.id), "changes"]) assert.ok(needed.includes(job), `aggregator skips ${job}`);
   const step = /      - name: Usage reader smoke test\n        if: (?:matrix\.job == 'crates' && )?needs\.changes\.outputs\.smoke == 'true'\n        run: \|\n          node --test --test-reporter=tap "scripts\/smoke\/\*\.smoke\.mjs" \| tee "\$RUNNER_TEMP\/usage-smoke\.tap"\n          node apps\/desktop\/src-tauri\/sidecars\/codeburn\/require-tap-totals\.mjs "\$RUNNER_TEMP\/usage-smoke\.tap" 4\n/g;
   assert.equal([...yml.matchAll(step)].length, 2, "the smoke step must be in exactly the harness job and the macOS crates leg");
-  assert.match(yml, /^  harness:\n(?:    .*\n)*?    needs: changes\n    if: always\(\)\n/m, "harness must run even if changes failed");
   // The macOS legs need the selection; a failed selection fails `gates (macos)` instead.
   assert.match(yml, /^  macos-verdict:\n(?:    .*\n)*?    needs: \[changes, macos\]\n    if: always\(\)\n/m, "gates (macos) must judge changes and macos");
   assert.match(yml, /^          test "\$CHANGES" = success$/m, "gates (macos) must fail when the selection failed");
@@ -329,13 +327,14 @@ test("an unselected job that ran and succeeded is accepted; one that failed is n
   assert.equal(windowsVerdict(needsFor({ results: { "tauri-tests": "failure" } })).ok, false);
 });
 
-test("the harness always runs, so a failed harness fails the verdict even with nothing selected", () => {
+test("a failed or skipped harness fails the verdict even with nothing selected", () => {
   assert.equal(windowsVerdict(needsFor({ selected: {}, results: { harness: "failure" } })).ok, false);
   assert.equal(windowsVerdict(needsFor({ selected: {}, results: { harness: "skipped" } })).ok, false);
 });
 
-test("a failed change selection or a missing job fails the verdict", () => {
+test("a failed or skipped change selection or a missing job fails the verdict", () => {
   assert.equal(windowsVerdict(needsFor({ selected: ALL, changes: "failure" })).ok, false);
+  assert.equal(windowsVerdict(needsFor({ selected: {}, changes: "skipped", results: { harness: "skipped" } })).ok, false);
   const needs = needsFor({ selected: ALL });
   delete needs["desktop-package"];
   assert.equal(windowsVerdict(needs).ok, false);

@@ -3,14 +3,9 @@ name: linux trial
 # A trial, not a gate: do the Rust workspace's tests build and pass on Linux? If they do, the Windows and macOS legs
 # that only repeat portable tests can move to Linux, which costs a fraction per minute. No branch protection rule
 # requires this check, and a failing test does not fail it: the job lists the failed tests in its summary and warns.
-# It runs nightly, on demand, and on a pull request that edits this file. See docs/release-ci.md.
+# It runs on demand. See docs/release-ci.md.
 
 on:
-  pull_request:
-    paths:
-      - .github/workflows/linux-trial.yml
-  schedule:
-    - cron: "41 4 * * *"
   workflow_dispatch:
 
 permissions: {}

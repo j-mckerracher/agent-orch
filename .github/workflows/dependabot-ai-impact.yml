@@ -1,6 +1,6 @@
-# When Dependabot opens a dependency-update PR, ask GitHub Copilot to assess how the update
-# may affect this application and what changes it may need. If a maintainer later comments
-# `/apply-fixes`, create those application changes in a separate companion pull request.
+# Apply `ci:assess-dependency` to a Dependabot PR to ask GitHub Copilot how the update
+# may affect the application. Remove and reapply the label to assess a newer revision.
+# If a maintainer later comments `/apply-fixes`, create a separate companion PR for the fixes.
 # The assessment is one sticky comment updated in place on each re-run.
 #
 # Assessment does not merge, approve, or modify the Dependabot PR. Remediation is separately
@@ -39,7 +39,7 @@ on:
   # has `contents: read`, no secrets, and no ability to comment, label, or push.
   pull_request_target:
     branches: [main]
-    types: [opened, synchronize, reopened]
+    types: [labeled]
 
   # Human gate for the write path. Most bumps need no code changes, coding-agent runs cost
   # more than assessments, and automatic remediation on `synchronize` would create a loop.
@@ -69,6 +69,7 @@ jobs:
   #   name: Build and test
   #   if: >-
   #     github.event_name == 'pull_request_target' &&
+  #     github.event.label.name == 'ci:assess-dependency' &&
   #     github.event.pull_request.user.login == 'dependabot[bot]'
   #   runs-on: <infer from this repository's supported CI environment>
   #   timeout-minutes: <use a finite limit appropriate to the repository's ordinary CI>
@@ -173,16 +174,18 @@ jobs:
   # Advisory only. Never merges, approves, or modifies the PR.
   assess:
     name: Assess
-    # When the build job is enabled, add `needs: build` and replace this one-line guard
+    # When the build job is enabled, add `needs: build` and replace this guard
     # with the `always()` guard below. A red build is the most useful evidence and must not
     # silently skip assessment.
     # needs: build
     # if: >-
     #   always() &&
     #   github.event_name == 'pull_request_target' &&
+    #   github.event.label.name == 'ci:assess-dependency' &&
     #   github.event.pull_request.user.login == 'dependabot[bot]'
     if: >-
       github.event_name == 'pull_request_target' &&
+      github.event.label.name == 'ci:assess-dependency' &&
       github.event.pull_request.user.login == 'dependabot[bot]'
     permissions:
       contents: read # read the manifest diff and application-context file

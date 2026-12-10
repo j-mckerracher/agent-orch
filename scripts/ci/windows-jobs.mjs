@@ -132,7 +132,7 @@ export const MACOS_JOBS = [
   { id: "desktop-package", groups: ["package"], gates: ["desktop-npm-ci", "desktop-package-mac"], pr: true },
 ];
 
-// The label that makes a pull request run every selected job before merge, as a push to main does.
+// The label that makes a pull request run every selected job before it enters the merge queue.
 export const FULL_LABEL = "ci:full";
 
 // release.yml does not re-run ci.yml, because the release pull request's checks are the release gate; that pull
@@ -148,7 +148,7 @@ export function fullRun({ eventName, labels, branch }) {
   if (labels.includes(FULL_LABEL)) return { full: true, reason: `every selected job (${FULL_LABEL})` };
   return {
     full: false,
-    reason: `only the pull-request jobs; the rest run after merge. Add ${FULL_LABEL} and re-run for every job`,
+    reason: `only the pull-request jobs; the rest run in the merge queue. Add ${FULL_LABEL} and re-run for every job`,
   };
 }
 

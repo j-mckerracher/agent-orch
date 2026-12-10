@@ -261,8 +261,8 @@ Stated plainly, because the evidence is not complete:
   is given (see Commands). `npm ci --ignore-scripts` in `bundler/` installs
   its platform binary through `optionalDependencies` (`@esbuild/darwin-arm64` on this machine).
   The runtime install uses `npm ci --omit=dev --ignore-scripts`, which does not install esbuild.
-* **Newer advisories** do not change this record. The nightly `audit.yml` run executes the
-  npm advisory checks above and warns when a newer Node.js 22.x release exists.
+* **Newer advisories** do not change this record. Run `audit.yml` manually to check npm
+  advisories and check for a newer Node.js 22.x release.
 
 ## Node.js runtime: signatures and notarization
 
@@ -366,6 +366,6 @@ synthetic home.
 
 ## Newer Node.js 22 releases
 
-`check-node-updates.mjs` runs nightly in `audit.yml` and warns when a newer 22.x release
+`check-node-updates.mjs` runs when you dispatch `audit.yml` and warns when a newer 22.x release
 exists, naming the security releases. It never fails the build. A new Node.js line (for example
 24.x) is a separate decision: it changes `node_minimum`, the archives and this record.

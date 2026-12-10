@@ -5,9 +5,9 @@ name: ci
 # The Windows gates run as parallel jobs. A pull request runs them unless its changed files are docs-only under the
 # assignment-profile policy (scripts/ci/assignment-profile.mjs, applied by scripts/ci/windows-jobs.mjs); a follow-up
 # push runs only the groups its own delta reaches (scripts/ci/pr-delta.mjs), and every other event runs all of them.
-# Most tests run after merge: a pull request runs only the jobs marked `pr` in windows-jobs.mjs (builds, lints, the
-# Windows-only and macOS-only gates). The rest carry `needs.changes.outputs.full == 'true'` and run in the merge queue,
-# on the push to main, nightly, manual runs, the release pull request and a pull request labeled `ci:full`.
+# A pull request runs the jobs marked `pr` in windows-jobs.mjs unless CI selects a full run.
+# The merge queue runs the full selected set on the combined result before it lands.
+# Manual dispatch, the release pull request and a pull request labeled `ci:full` also select the full set.
 # `gates (windows)` is the one verdict over all of them. See docs/release-ci.md.
 
 on:
@@ -15,11 +15,6 @@ on:
   # The merge queue runs every job on the merge result before it lands, so a pull request that skipped the bulk of the
   # tests is still tested before main moves. It needs the merge_queue rule on main (docs/release-ci.md).
   merge_group:
-  push:
-    branches: [main]
-  # Nightly on the default branch: every Windows job runs, including the installer, whatever changed.
-  schedule:
-    - cron: "23 4 * * *"
   workflow_dispatch:
 
 permissions: {}
@@ -29,8 +24,28 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  approve:
+    name: Approve PR CI
+    # GitHub already holds workflows triggered by the release-please GITHUB_TOKEN for approval.
+    if: github.event_name == 'pull_request' && !(github.actor == 'github-actions[bot]' && github.head_ref == 'release-please--branches--main')
+    runs-on: ubuntu-slim
+    timeout-minutes: 2
+    permissions: {}
+    environment:
+      name: pr-ci-approval
+      deployment: false
+    steps:
+      - run: echo "PR CI approved."
+
   changes:
     name: change selection
+    needs: approve
+    if: >-
+      !cancelled() &&
+      (needs.approve.result == 'success' ||
+       (needs.approve.result == 'skipped' &&
+        (github.event_name != 'pull_request' ||
+         (github.actor == 'github-actions[bot]' && github.head_ref == 'release-please--branches--main'))))
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -46,6 +61,7 @@ jobs:
       smoke: ${{ steps.select.outputs.smoke }}
       macos: ${{ steps.select.outputs.macos }}
       full: ${{ steps.select.outputs.full }}
+      audit: ${{ steps.audit.outputs.run }}
     steps:
       # On a pull request, HEAD is GitHub's merge commit: HEAD^1 is the base and HEAD^2 the head. Full history lets a
       # follow-up push check that its last green commit is an ancestor of the head.
@@ -72,10 +88,73 @@ jobs:
           --head-sha "$PR_HEAD_SHA" --base-sha "$PR_BASE_SHA" --pr "$PR_NUMBER" --branch "$PR_BRANCH"
           --repo "$REPO" >> "$GITHUB_OUTPUT"
 
+      - name: Select dependency audit
+        id: audit
+        if: github.event_name == 'pull_request'
+        run: |
+          audit=$(node scripts/ci/dependency-audit-paths.mjs)
+          printf 'run=%s\n' "$audit" >> "$GITHUB_OUTPUT"
+
+  aec-contract:
+    needs: changes
+    if: "!cancelled() && needs.changes.result == 'success' && github.event_name == 'pull_request'"
+    permissions:
+      contents: read
+    uses: ./.github/workflows/aec-contract.yml
+
+  audit:
+    needs: changes
+    if: "!cancelled() && needs.changes.result == 'success' && needs.changes.outputs.audit == 'true'"
+    permissions:
+      contents: read
+    uses: ./.github/workflows/audit.yml
+
+  catalog:
+    needs: changes
+    if: "!cancelled() && needs.changes.result == 'success' && github.event_name == 'pull_request'"
+    permissions:
+      contents: read
+    uses: ./.github/workflows/catalog-validate.yml
+
+  lint:
+    name: lint
+    needs: changes
+    if: "!cancelled() && needs.changes.result == 'success' && github.event_name == 'pull_request'"
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
+    uses: ./.github/workflows/lint.yml
+
+  policy:
+    needs: changes
+    if: "!cancelled() && needs.changes.result == 'success' && github.event_name == 'pull_request'"
+    permissions:
+      contents: read
+      issues: write
+    uses: ./.github/workflows/policy.yml
+
+  pr-validate:
+    needs: changes
+    if: "!cancelled() && needs.changes.result == 'success' && github.event_name == 'pull_request'"
+    permissions:
+      contents: read
+      pull-requests: read
+    uses: ./.github/workflows/pr-validate.yml
+
+  security:
+    name: security
+    needs: changes
+    if: "!cancelled() && needs.changes.result == 'success' && github.event_name == 'pull_request'"
+    permissions:
+      actions: read
+      contents: read
+    uses: ./.github/workflows/security.yml
+
   harness:
     name: "windows: harness"
     needs: changes
-    if: always()
+    if: "!cancelled() && needs.changes.result != 'skipped'"
     runs-on: windows-2025
     timeout-minutes: 30
     permissions:
@@ -136,7 +215,7 @@ jobs:
   engine-build:
     name: "windows: engine build"
     needs: changes
-    if: needs.changes.outputs.engine == 'true'
+    if: "!cancelled() && needs.changes.result == 'success' && needs.changes.outputs.engine == 'true'"
     runs-on: windows-2025
     timeout-minutes: 120
     permissions:
@@ -226,7 +305,7 @@ jobs:
         run: node scripts/ci/prune-target.mjs --target-dir "$RUNNER_TEMP/target" --dir .
 
       - name: Save the Cargo cache
-        if: ${{ success() && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.cache.outputs.cache-hit != 'true' }}
+        if: ${{ success() && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && steps.cache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -247,7 +326,7 @@ jobs:
   engine-daemon-tests:
     name: "windows: daemon (${{ matrix.shard }})"
     needs: changes
-    if: needs.changes.outputs.engine == 'true' && needs.changes.outputs.full == 'true'
+    if: "!cancelled() && needs.changes.result == 'success' && needs.changes.outputs.engine == 'true' && needs.changes.outputs.full == 'true'"
     runs-on: windows-2025
     timeout-minutes: 120
     strategy:
@@ -361,7 +440,7 @@ jobs:
   engine-store-tests:
     name: "windows: store (${{ matrix.shard }}/7)"
     needs: changes
-    if: needs.changes.outputs.engine == 'true' && needs.changes.outputs.full == 'true'
+    if: "!cancelled() && needs.changes.result == 'success' && needs.changes.outputs.engine == 'true' && needs.changes.outputs.full == 'true'"
     runs-on: windows-2025
     timeout-minutes: 120
     strategy:
@@ -450,7 +529,7 @@ jobs:
   engine-tests-a:
     name: "windows: engine tests (a)"
     needs: changes
-    if: needs.changes.outputs.engine == 'true' && needs.changes.outputs.full == 'true'
+    if: "!cancelled() && needs.changes.result == 'success' && needs.changes.outputs.engine == 'true' && needs.changes.outputs.full == 'true'"
     runs-on: windows-2025
     timeout-minutes: 120
     permissions:
@@ -537,7 +616,7 @@ jobs:
         run: node scripts/ci/prune-target.mjs --target-dir "$RUNNER_TEMP/target" --dir .
 
       - name: Save the Cargo cache
-        if: ${{ success() && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.cache.outputs.cache-hit != 'true' }}
+        if: ${{ success() && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && steps.cache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -558,7 +637,7 @@ jobs:
   engine-tests-b:
     name: "windows: engine tests (b)"
     needs: changes
-    if: needs.changes.outputs.engine == 'true' && needs.changes.outputs.full == 'true'
+    if: "!cancelled() && needs.changes.result == 'success' && needs.changes.outputs.engine == 'true' && needs.changes.outputs.full == 'true'"
     runs-on: windows-2025
     timeout-minutes: 120
     permissions:
@@ -645,7 +724,7 @@ jobs:
         run: node scripts/ci/prune-target.mjs --target-dir "$RUNNER_TEMP/target" --dir .
 
       - name: Save the Cargo cache
-        if: ${{ success() && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.cache.outputs.cache-hit != 'true' }}
+        if: ${{ success() && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && steps.cache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -666,7 +745,7 @@ jobs:
   tauri-build:
     name: "windows: tauri build"
     needs: changes
-    if: needs.changes.outputs.tauri == 'true'
+    if: "!cancelled() && needs.changes.result == 'success' && needs.changes.outputs.tauri == 'true'"
     runs-on: windows-2025
     timeout-minutes: 120
     permissions:
@@ -745,7 +824,7 @@ jobs:
         run: node scripts/ci/prune-target.mjs --target-dir "$RUNNER_TEMP/target" --dir apps/desktop/src-tauri
 
       - name: Save the Cargo cache
-        if: ${{ success() && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.cache.outputs.cache-hit != 'true' }}
+        if: ${{ success() && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && steps.cache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -766,7 +845,7 @@ jobs:
   tauri-tests:
     name: "windows: tauri tests (${{ matrix.shard }}/2)"
     needs: changes
-    if: needs.changes.outputs.tauri == 'true' && needs.changes.outputs.full == 'true'
+    if: "!cancelled() && needs.changes.result == 'success' && needs.changes.outputs.tauri == 'true' && needs.changes.outputs.full == 'true'"
     runs-on: windows-2025
     timeout-minutes: 120
     strategy:
@@ -858,7 +937,7 @@ jobs:
         run: node scripts/ci/prune-target.mjs --target-dir "$RUNNER_TEMP/target" --dir apps/desktop/src-tauri
 
       - name: Save the Cargo cache
-        if: ${{ success() && matrix.shard == 1 && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.cache.outputs.cache-hit != 'true' }}
+        if: ${{ success() && matrix.shard == 1 && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && steps.cache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -879,7 +958,7 @@ jobs:
   desktop:
     name: "windows: desktop (${{ matrix.shard }}/4)"
     needs: changes
-    if: needs.changes.outputs.desktop == 'true' && needs.changes.outputs.full == 'true'
+    if: "!cancelled() && needs.changes.result == 'success' && needs.changes.outputs.desktop == 'true' && needs.changes.outputs.full == 'true'"
     runs-on: windows-2025
     timeout-minutes: 60
     # The vitest suite is CPU-bound on the two-core Windows runner: three shards run it in about a third of the time.
@@ -938,7 +1017,7 @@ jobs:
   desktop-package:
     name: "windows: desktop package"
     needs: changes
-    if: needs.changes.outputs.package == 'true' && needs.changes.outputs.full == 'true'
+    if: "!cancelled() && needs.changes.result == 'success' && needs.changes.outputs.package == 'true' && needs.changes.outputs.full == 'true'"
     runs-on: windows-2025
     timeout-minutes: 120
     permissions:
@@ -1017,7 +1096,7 @@ jobs:
         run: node scripts/ci/prune-target.mjs --target-dir "$RUNNER_TEMP/target" --dir . --dir apps/desktop/src-tauri
 
       - name: Save the Cargo cache
-        if: ${{ success() && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.cache.outputs.cache-hit != 'true' }}
+        if: ${{ success() && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && steps.cache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -1036,7 +1115,7 @@ jobs:
           retention-days: 30
 
   # The one Windows verdict, and the check name branch protection watches. Each job must succeed when its group
-  # was selected and must be skipped (or succeed) when it was not. The harness always runs.
+  # was selected and must be skipped (or succeed) when it was not.
   gates-windows:
     name: gates (windows)
     needs: [changes, harness, engine-build, engine-daemon-tests, engine-tests-a, engine-store-tests, engine-tests-b, tauri-build, tauri-tests, desktop, desktop-package]
@@ -1048,12 +1127,19 @@ jobs:
     env:
       NEEDS: ${{ toJSON(needs) }}
     steps:
+      # GitHub treats a skipped required job as passing. Fail without checking out an unapproved revision.
+      - name: Require successful change selection
+        if: needs.changes.result != 'success'
+        run: exit 1
+
       - name: Check out
+        if: needs.changes.result == 'success'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
       - name: Verdict over the Windows jobs
+        if: needs.changes.result == 'success'
         run: node scripts/ci/windows-jobs.mjs verdict
 
   # The macOS gates run as parallel legs of one matrix job (the table is MACOS_JOBS in scripts/ci/windows-jobs.mjs).
@@ -1063,7 +1149,7 @@ jobs:
   macos:
     name: "macos: ${{ matrix.job }}"
     needs: changes
-    if: needs.changes.result == 'success' && needs.changes.outputs.macos != '[]'
+    if: "!cancelled() && needs.changes.result == 'success' && needs.changes.outputs.macos != '[]'"
     runs-on: macos-15
     timeout-minutes: 30
     strategy:
@@ -1120,7 +1206,7 @@ jobs:
         run: node scripts/ci/windows-jobs.mjs macos-cache "$LEG" >> "$GITHUB_OUTPUT"
 
       # One cache for every macOS leg: their third-party crates overlap. Not restored for a tag (release builds stay
-      # hermetic). Saved only by the one leg `macos-cache` names, from a push to main, see below.
+      # hermetic). Saved only by the one leg `macos-cache` names, from a manual run on main.
       - name: Restore the Cargo cache
         id: cache
         if: ${{ steps.leg.outputs.restore == 'true' && !startsWith(github.ref, 'refs/tags/') }}
@@ -1175,11 +1261,11 @@ jobs:
             --target-from-cache
 
       - name: Prune the local packages from the target
-        if: ${{ success() && steps.leg.outputs.save == 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.cache.outputs.cache-hit != 'true' }}
+        if: ${{ success() && steps.leg.outputs.save == 'true' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && steps.cache.outputs.cache-hit != 'true' }}
         run: node scripts/ci/prune-target.mjs --target-dir "$RUNNER_TEMP/target" --dir .
 
       - name: Save the Cargo cache
-        if: ${{ success() && steps.leg.outputs.save == 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.cache.outputs.cache-hit != 'true' }}
+        if: ${{ success() && steps.leg.outputs.save == 'true' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && steps.cache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |

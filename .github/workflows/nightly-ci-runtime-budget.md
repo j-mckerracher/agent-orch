@@ -1,13 +1,8 @@
 ---
 name: Nightly CI Runtime Budget
-description: Nightly audit that ensures all CI workflows complete within 5 minutes and opens a PR when optimizations are needed.
+description: Audit CI runtimes on demand and open a PR when optimizations are needed.
 strict: true
 on:
-  schedule:
-    # GitHub Actions cron uses UTC; 23:59 US Central is 04:59 UTC (CDT) and 05:59 UTC (CST).
-    # Both fire and the workflow prompt gates execution on the current America/Chicago clock.
-    - cron: "59 4 * * *"
-    - cron: "59 5 * * *"
   workflow_dispatch:
 concurrency:
   group: nightly-ci-runtime-budget
@@ -29,6 +24,8 @@ tools:
     mode: gh-proxy
     toolsets: [repos, actions, issues, pull_requests]
   bash: ["*"]
+# With gh-aw v0.86.2, set the generated safe_outputs checkout's persist-credentials
+# to false after compiling. The following credential setup authenticates PR publication.
 safe-outputs:
   messages:
     body-header: |
@@ -79,14 +76,6 @@ safe-outputs:
 
 Ensure every CI workflow in `${{ github.repository }}` completes within the **5-minute (300-second) runtime budget** without weakening any verification gate.
 
-## Time-Window Gate (23:59 US Central)
-
-Because GitHub Actions `schedule` runs in UTC and US Central shifts between CDT (`UTC-5`) and CST (`UTC-6`), two cron entries fire at `04:59 UTC` and `05:59 UTC`.
-
-- If triggered by `schedule` (not `workflow_dispatch`), first run `TZ=America/Chicago date +%H:%M` in bash.
-- Proceed only when the Central clock is between `23:55` and `00:20` (that is, `23:55`–`23:59` or `00:00`–`00:20`, accounting for GitHub Actions cron dispatch delay while rejecting the opposite CST/CDT slot at `22:59`–`23:20` or `00:59`–`01:20`).
-- Outside `23:55`–`00:20` America/Chicago, immediately call `noop` with reason `Outside 23:59 America/Chicago window (DST offset slot)` and stop.
-
 ## Non-Negotiable Guardrails
 
 - Read `STRATEGY.md` first. Never weaken any verification gate, remove or skip tests or checks, drop required platforms, or edit gate-policy/verdict files (`scripts/ci/assignment-profile.mjs`, `scripts/ci/gates.mjs`, `scripts/ci/parse.mjs`, `scripts/ci/verdict.mjs`, `scripts/ci/macos-test-names.json`, `scripts/ci/windows-test-names.json`), test-runner configs (`apps/desktop/vitest.config.*`), or package manifests (`Cargo.toml`, `apps/desktop/package.json`).
@@ -111,7 +100,7 @@ For workflows exceeding 5 minutes:
 - Drill into the slowest critical-path job(s) and step(s) using `gh run view <run-id> --json jobs` and job logs.
 - Distinguish **code/script/test bottlenecks** (slow tests, serial runners in `scripts/ci/`, unsharded test batches, redundant builds, slow Vitest/Cargo config) from **workflow YAML bottlenecks** (`.github/workflows/*.yml` job topology, missing caches, runner sizing).
 - When a single test set, gate group, or shard exceeds 5 minutes and cannot be brought under 5 minutes by fixing slow tests alone, **split it into smaller parallel test sets** sized so each shard finishes well under 5 minutes (preserving every test, every prerequisite gate order, and the aggregator verdict).
-- Pick one bounded, high-impact optimization or test-split slice per nightly run so the resulting PR stays focused and reviewable.
+- Pick one bounded, high-impact optimization or test-split slice per run so the resulting PR stays focused and reviewable.
 
 ### 3. Implement and Verify (When Fixable Inside Allowed Paths)
 
@@ -129,4 +118,4 @@ Choose the narrowest outcome that matches what you found:
   - Use Conventional Commits for commits and PR title: `perf(ci): <Short description>` (capital letter after colon, no trailing period, no Jira key).
   - Build the PR body from the org template at `crates/orchestrator-git/tests/fixtures/org_pr_template.md` (drop `<details>` and HTML comments; start at `## Summary`). `safe-outputs.messages.body-header` prepends the `internal-maintenance` exemption block automatically; include `## Ticket` noting the exemption, a timing breakdown table (workflow, job, step, observed duration vs. 5-minute budget), exact commands and before/after timings under `## Testing`, `N/A` under `## Workflow Runs (AI Agents only)`, which `STRATEGY.md` alignment criterion the change meets, and check all required checkboxes.
 - **Open a report issue (`create_issue`)** when a CI workflow exceeds 5 minutes and the bottleneck requires changes outside the allowed paths (such as `.github/workflows/*.yml`, runner sizing, or architectural changes). Include the timing breakdown table, critical-path analysis, and a concrete recommended diff/plan.
-- **Call `noop`** with a brief reason when outside the 23:59 America/Chicago window, when all CI workflows are within the 5-minute budget, or when an existing open PR/issue already covers the same bottleneck.
+- **Call `noop`** with a brief reason when all CI workflows are within the 5-minute budget or when an existing open PR or issue already covers the same bottleneck.

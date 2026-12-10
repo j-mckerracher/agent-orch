@@ -1,13 +1,11 @@
 name: release-please
 
-# Opens or updates the release pull request on every push to main. Merging that pull request is the
-# release: release-please then creates a draft release, and this workflow creates the annotated v* tag
-# it names and starts release.yml on that tag, which builds and publishes the release.
+# Run on main to open or update the release pull request. Run again after merging that pull
+# request to create a draft release, create the annotated v* tag, and start release.yml on it.
 # release-please publishes nothing itself. See docs/RELEASE.md.
 
 on:
-  push:
-    branches: [main]
+  workflow_dispatch:
 
 permissions: {}
 
@@ -18,6 +16,7 @@ concurrency:
 jobs:
   release-please:
     name: release-please (release pull request)
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     # The action works through the API, so the job needs no checkout. issues: write lets it label
@@ -35,7 +34,7 @@ jobs:
         id: release
         uses: googleapis/release-please-action@45996ed1f6d02564a971a2fa1b5860e934307cf7 # v5.0.0
         with:
-          token: ${{ secrets.GH_CROSS_REPO_TOKEN || github.token }}
+          token: ${{ github.token }}
           config-file: release-please-config.json
           manifest-file: .release-please-manifest.json
 

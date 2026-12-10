@@ -3,16 +3,13 @@ name: Repository policy
 # Policy implementation stays in mc-ci-reusable-workflows. This caller is deliberately small:
 # updates to the pinned release are reviewable, while applications cannot edit the Rego controls.
 on:
-  pull_request:
-    types: [opened, synchronize, reopened, labeled, unlabeled]
-  push:
-    branches: [main]
+  workflow_call:
   workflow_dispatch:
 
 permissions: {}
 
 concurrency:
-  group: policy-${{ github.head_ref || github.ref }}
+  group: policy-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 # Opt in to one default-branch findings issue. To opt out, use repository-policy.yml

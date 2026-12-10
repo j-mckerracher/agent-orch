@@ -5,16 +5,13 @@ name: Lint
 # the primary language selected in the repository request; the shared validators cover repository
 # configuration and security-sensitive files in every generated repository.
 on:
-  pull_request:
-    types: [opened, synchronize, reopened, labeled, unlabeled]
-  push:
-    branches: [main]
+  workflow_call:
   workflow_dispatch:
 
 permissions: {}
 
 concurrency:
-  group: lint-${{ github.head_ref || github.ref }}
+  group: lint-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -29,20 +26,36 @@ jobs:
   lint:
     name: Lint repository
     needs: exception
-    if: needs.exception.outputs.approved != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
       contents: read
       actions: read
+      pull-requests: read
     steps:
+      # Reruns can replay an event payload that still lists a revoked exception.
+      - name: Confirm the hotfix exception label is still present
+        id: hotfix
+        if: needs.exception.outputs.approved == 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          if present="$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" \
+            --jq 'any(.labels[]?; .name == "ci:hotfix-exception")')" && [[ "$present" == true ]]; then
+            echo "approved=true" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Check out the repository
+        if: steps.hotfix.outputs.approved != 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
 
       - name: Set up Node
+        if: needs.exception.outputs.approved != 'true'
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 22.20.0
@@ -51,6 +64,7 @@ jobs:
       # Lets a follow-up push that changes no Markdown, YAML or workflow file skip the validators below.
       - name: Check whether Lint is needed
         id: delta
+        if: needs.exception.outputs.approved != 'true'
         env:
           EVENT_NAME: ${{ github.event_name }}
           EVENT_ACTION: ${{ github.event.action }}
@@ -61,7 +75,7 @@ jobs:
           REPO: ${{ github.repository }}
           GH_TOKEN: ${{ github.token }}
         run: >-
-          node scripts/ci/pr-delta.mjs check --workflow lint.yml --mode lint --event "$EVENT_NAME"
+          node scripts/ci/pr-delta.mjs check --workflow ci.yml --mode lint --event "$EVENT_NAME"
           --action "$EVENT_ACTION" --head-sha "$PR_HEAD_SHA" --base-sha "$PR_BASE_SHA" --pr "$PR_NUMBER"
           --branch "$PR_BRANCH" --repo "$REPO" >> "$GITHUB_OUTPUT"
 
@@ -69,7 +83,7 @@ jobs:
       # Enforce the important invariant locally instead: each known reusable workflow reference is
       # an immutable full commit SHA, and all references resolve to the same reviewed release.
       - name: Validate reusable workflow refs
-        if: steps.delta.outputs.run == 'true'
+        if: steps.hotfix.outputs.approved != 'true' && (needs.exception.outputs.approved == 'true' || steps.delta.outputs.run == 'true')
         shell: bash
         run: |
 
@@ -102,7 +116,7 @@ jobs:
 
 
       - name: Super-linter
-        if: steps.delta.outputs.run == 'true'
+        if: steps.hotfix.outputs.approved != 'true' && (needs.exception.outputs.approved == 'true' || steps.delta.outputs.run == 'true')
         uses: super-linter/super-linter/slim@2da136927bd4a73596db63044b504547c62cb854 # v9.0.0
         env:
           # Keeping GITHUB_TOKEN out prevents zizmor from enabling online audits that cannot access

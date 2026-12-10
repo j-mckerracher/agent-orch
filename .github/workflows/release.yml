@@ -3,12 +3,11 @@ name: release
 # Release builds for macOS and Windows, and for a `v*` tag the GitHub release that carries them. The
 # build jobs build artifacts only. This workflow does not re-run ci.yml or audit.yml: the release pull
 # request's own checks are the gate, and a new advisory or a flaky test must not stop the installers
-# for a commit that already merged. A release starts on a `v*` tag, from either of two runs: a tag push,
-# or the run that release-please dispatches on the tag it created when its release pull request merged
-# (dispatch with publish=true). The publish job checks the tag against the app version, uploads the
-# installers to the draft release release-please made (or creates the release), and publishes it. A
-# prerelease while any installer is unsigned. A run on a branch never publishes; a manual run publishes
-# only when publish is set on a `v*` tag. Signing is parameterized by secrets of the `release`
+# for a commit that already merged. Dispatch this workflow on a `v*` tag with publish=true to publish.
+# After a release pull request merges, a manually started release-please run creates the tag and
+# dispatches this workflow. The publish job checks the tag against the app version, uploads the
+# installers to the draft release release-please made (or creates the release), and publishes it as
+# a prerelease while any installer is unsigned. A branch run never publishes. Signing is parameterized by secrets of the `release`
 # environment; when they are absent the job still builds, warns, and labels the artifact UNSIGNED (see
 # scripts/release/signing.mjs) for a manual run. A `v*` tag build FAILS without signing secrets unless
 # the repository variable ALLOW_UNSIGNED_RELEASE is "true". Set REQUIRE_SIGNING (input or repository
@@ -18,8 +17,6 @@ name: release
 # See docs/release-ci.md.
 
 on:
-  push:
-    tags: ["v*"]
   workflow_dispatch:
     inputs:
       require_signing:
@@ -27,7 +24,7 @@ on:
         type: boolean
         default: false
       publish:
-        description: Publish the release for a v* tag ref (release-please sets this; a tag push publishes without it)
+        description: Publish the release for a v* tag ref
         type: boolean
         default: false
 
@@ -58,7 +55,7 @@ jobs:
       CI: "true"
       RUST_TOOLCHAIN: ${{ matrix.rust }}
       # The updater key reaches the Package step only on a run that can publish; no other step or branch build gets it.
-      UPDATER_RUN_ELIGIBLE: ${{ startsWith(github.ref, 'refs/tags/v') && (github.event_name == 'push' || inputs.publish) }}
+      UPDATER_RUN_ELIGIBLE: ${{ startsWith(github.ref, 'refs/tags/v') && inputs.publish }}
     steps:
       - name: Configure git
         run: |
@@ -158,9 +155,8 @@ jobs:
 
   publish:
     name: publish (GitHub release)
-    # Only on a `v*` tag, after both builds passed (signed or unsigned), and only for a tag push or a run
-    # that set publish. A manual run on a branch, or without publish, never reaches this job.
-    if: startsWith(github.ref, 'refs/tags/v') && (github.event_name == 'push' || inputs.publish)
+    # A branch run or a tag run without publish never reaches this job.
+    if: startsWith(github.ref, 'refs/tags/v') && inputs.publish
     needs: [build]
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -217,9 +213,8 @@ jobs:
           MCAO_UPDATER_PUBLIC_KEY: ${{ vars.MCAO_UPDATER_PUBLIC_KEY }}
         run: node scripts/release/verify-updater.mjs "$RUNNER_TEMP/publish/assets"
 
-      # The only step that sees the token. release-please makes the draft release when its pull request
-      # merges; a tag push has none yet, so the release is created as a draft first. The assets are
-      # uploaded before the release goes public. --verify-tag stops it from publishing a tag that was not pushed.
+      # The only step that sees the token. When there is no release-please draft, create one first.
+      # Upload the assets before the release goes public. --verify-tag requires the tag to exist.
       # release-state.mjs first compares with what exists: a published release with exactly these assets is left
       # untouched, one that differs fails, and a draft may only hold assets this build also has.
       - name: Publish the GitHub release

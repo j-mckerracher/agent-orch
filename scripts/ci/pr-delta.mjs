@@ -1,7 +1,7 @@
 // Incremental CI for the follow-up pushes of a pull request. A `synchronize` event runs only the gates its own change
-// reaches, measured from the newest successful run of the same workflow on the same pull request. Every doubt runs
-// everything: no verified baseline, a base that moved since that run, a head that does not descend from it, a delta git
-// cannot read, or a path no table maps. The functions are tested in pr-delta.test.mjs. The CLI is what
+// reaches, measured from the newest successful run that verified the gate on the same pull request. The gate runs
+// whenever the baseline is missing, the base moved, the head does not descend from the baseline, git cannot read the
+// delta, or a path is unknown. The functions are tested in pr-delta.test.mjs. The CLI is what
 // .github/workflows/security.yml and lint.yml call:
 //
 //   node scripts/ci/pr-delta.mjs check --workflow <file> --mode <security|lint> --event <name> [--action <type>]
@@ -95,9 +95,8 @@ export function deltaFilesFromGit(lastGreenSha, headSha, cwd = process.cwd()) {
   }
 }
 
-// Checks whether a workflow run actually executed `requiredJob` with `conclusion === "success"` (not skipped).
-async function runVerifiedJob({ repo, runId, requiredJob, headers, fetchImpl }) {
-  if (!requiredJob) return true;
+async function runVerifiedJobs({ repo, runId, requiredJobs, headers, fetchImpl }) {
+  if (!requiredJobs) return true;
   if (!runId) return false;
   const response = await fetchImpl(
     `https://api.github.com/repos/${repo}/actions/runs/${runId}/jobs?per_page=100`,
@@ -105,7 +104,10 @@ async function runVerifiedJob({ repo, runId, requiredJob, headers, fetchImpl }) 
   );
   if (!response.ok) return false;
   const { jobs } = await response.json();
-  return Array.isArray(jobs) && jobs.some((job) => job.name === requiredJob && job.conclusion === "success");
+  return Array.isArray(jobs) && requiredJobs.every(({ name, step }) => jobs.some((job) =>
+    job.name === name && job.conclusion === "success" &&
+    job.steps?.some((item) => item.name === step && item.conclusion === "success"),
+  ));
 }
 
 // The head of the newest successful run of `workflow` on this pull request that can serve as a baseline, or null.
@@ -115,7 +117,7 @@ async function runVerifiedJob({ repo, runId, requiredJob, headers, fetchImpl }) 
 // shortcut: a base commit pushed with an older committer date, or a retarget to a branch with an older tip, is not seen
 // as a move; upgrade when GitHub reports the base each run was created against.
 export async function findLastGreenSha({
-  workflow, repo, branch, prNumber, headSha, baseSha, allowSameSha = false, requiredJob, token, cwd, fetchImpl = fetch,
+  workflow, repo, branch, prNumber, headSha, baseSha, allowSameSha = false, requiredJobs, token, cwd, fetchImpl = fetch,
 }) {
   if (!SHA.test(baseSha)) return null;
   try {
@@ -138,7 +140,7 @@ export async function findLastGreenSha({
       if (!run.pull_requests?.some((pr) => pr.number === Number(prNumber))) continue;
       if (!SHA.test(run.head_sha)) continue;
       if (!(Date.parse(run.created_at) > baseCommitted)) return null;
-      if (await runVerifiedJob({ repo, runId: run.id, requiredJob, headers, fetchImpl })) return run.head_sha;
+      if (await runVerifiedJobs({ repo, runId: run.id, requiredJobs, headers, fetchImpl })) return run.head_sha;
     }
     return null;
   } catch {
@@ -153,22 +155,31 @@ export async function lastGreenDelta(options) {
 }
 
 const MODES = { security: shouldRunSecurityForDelta, lint: shouldRunLintForDelta };
-const REQUIRED_JOB = { lint: "Lint repository" };
+// A green CI run with skipped verification is not evidence. The Jobs API prefixes reusable jobs with their caller name.
+const REQUIRED_JOBS = {
+  lint: [{ name: "lint / Lint repository", step: "Super-linter" }],
+  security: ["macos-15", "windows-2025"].map((os) => ({
+    name: `security / security gate (${os})`,
+    step: "Scan pull request change set and full repository",
+  })),
+};
 
-// Whether a workflow's gate runs for this event. A follow-up push, or a label change on the same head, reuses the last
-// green run where the delta leaves the gate's inputs alone. Every other event runs the gate.
+// Lint must run again after a hotfix label change, even if this head already passed.
 export async function checkRun({
   mode, workflow, event, action, repo, branch, prNumber, headSha, baseSha, token, cwd, fetchImpl,
 }) {
   const decide = MODES[mode];
   if (!decide) throw new Error(`unknown mode '${mode}': use security or lint`);
+  if (mode === "lint" && event === "pull_request" && ["labeled", "unlabeled"].includes(action)) {
+    return { run: true, baseline: "none", reason: "hotfix label changed: Lint runs" };
+  }
   if (event !== "pull_request" || !["synchronize", "labeled", "unlabeled"].includes(action)) {
     return { run: true, baseline: "none", reason: "not a follow-up push: the gate runs" };
   }
   const { baseline, files } = await lastGreenDelta({
     workflow, repo, branch, prNumber, headSha, baseSha,
     allowSameSha: action !== "synchronize",
-    requiredJob: REQUIRED_JOB[mode],
+    requiredJobs: REQUIRED_JOBS[mode],
     token, cwd, fetchImpl,
   });
   return { ...decide(files), baseline: baseline ?? "none" };

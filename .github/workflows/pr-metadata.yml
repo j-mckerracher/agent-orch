@@ -1,0 +1,44 @@
+name: PR Metadata
+
+on:
+  pull_request:
+    types: [edited, labeled, unlabeled]
+
+permissions: {}
+
+concurrency:
+  # An unrelated metadata edit must not cancel a pending hotfix recheck.
+  group: pr-metadata-${{ github.ref }}-${{ github.event.label.name == 'ci:hotfix-exception' && 'hotfix' || 'validate' }}
+  cancel-in-progress: true
+
+jobs:
+  approve:
+    name: Approve PR metadata checks
+    if: github.head_ref != 'release-please--branches--main' || github.event.label.name == 'ci:hotfix-exception'
+    runs-on: ubuntu-slim
+    timeout-minutes: 2
+    permissions: {}
+    environment:
+      name: pr-ci-approval
+      deployment: false
+    steps:
+      - run: echo "PR metadata checks approved."
+
+  # Match the CI caller job names so these runs report the same check contexts.
+  pr-validate:
+    needs: approve
+    if: needs.approve.result == 'success'
+    permissions:
+      contents: read
+      pull-requests: read
+    uses: ./.github/workflows/pr-validate.yml
+
+  lint:
+    name: lint
+    needs: approve
+    if: needs.approve.result == 'success' && github.event.label.name == 'ci:hotfix-exception'
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
+    uses: ./.github/workflows/lint.yml
