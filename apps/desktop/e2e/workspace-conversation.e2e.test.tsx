@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -451,9 +452,9 @@ describe("Workspace conversation with a launchable agent (deterministic fake)", 
   it("runs an orchestrator action on its own on the real daemon and creates the workstream once", async () => {
     // The fake agent reads its reply from this file: prose, then one trailing action block (DPES-1105).
     const dir = mkdtempSync(join(tmpdir(), "orch-actions-reply-"));
+    const repoDir = join(dir, "repo");
+    execFileSync("git", ["init", repoDir]);
     const replyFile = join(dir, "reply.txt");
-    const block = { mcao_actions: 1, actions: [{ kind: "workstream.create", ref: "a", title: "Post-MVP work", summary: "" }] };
-    writeFileSync(replyFile, ["Post-MVP work can be its own workstream.", "```mcao-actions", JSON.stringify(block), "```"].join("\n"));
     window.localStorage.setItem(CHOICE_PREFERENCE_KEY, JSON.stringify({ agent: "codex" }));
     const t = await prepare({
       ...fakeAgentEnv(),
@@ -461,6 +462,13 @@ describe("Workspace conversation with a launchable agent (deterministic fake)", 
       AGENT_ORCH_ENV_PASSTHROUGH: "FAKE_AGENT_LOG,FAKE_AGENT_REPLY",
     });
     try {
+      const registered = await t.direct((api) => api.projectsRegister(repoDir));
+      const code = `p-${createHash("sha256").update(registered.id).digest("hex").slice(0, 8)}`;
+      const block = {
+        mcao_actions: 1,
+        actions: [{ kind: "workstream.create", ref: "a", title: "Post-MVP work", summary: "", repositories: [code] }],
+      };
+      writeFileSync(replyFile, ["Post-MVP work can be its own workstream.", "```mcao-actions", JSON.stringify(block), "```"].join("\n"));
       await until(async () => (await t.direct((api) => api.agentsCatalog())).some((c) => c.agent === "codex" && c.state === "available"), "catalog warm");
       render(
         <ServicesProvider services={t.services}>

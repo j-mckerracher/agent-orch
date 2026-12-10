@@ -365,10 +365,12 @@ fn format_selected_chat_model(choice: &Choice) -> String {
 /// when none fits, so no repository gets a coordinator of its own.
 const ROUTING_RULE: &str =
     "Routing: coordinator.route goes only to a workstream, never to a repository. \
-    Route work that fits a listed workstream to it with workstream_id. When none fits, create one \
-    with workstream.create, a ref and repositories (the p-xxxxxxxx codes the work needs, so its \
-    coordinator can act in them without approval cards), and route to it with workstream_ref in \
-    the same block.";
+    Workstreams are organized by repository or group of repositories, never by a ticket, epic, or \
+    batch of requested work. Route work to a listed workstream whose repositories cover it with \
+    workstream_id. When no workstream covers those repositories, create one for that repository \
+    or group of repositories with workstream.create, a ref and their p-xxxxxxxx codes in \
+    repositories, and route to it with workstream_ref in the same block. If you do not yet know \
+    which repositories the work touches, propose a task to find out first.";
 /// The rule an "always decide and log" orchestrator follows (DPES-1108 Section G): it decides
 /// choices itself and logs them instead of calling `decision.ask`.
 const ALWAYS_DECIDE_RULE: &str = "Always decide and log: decide choices yourself and log them in the decision log instead of calling decision.ask. Every decision.ask is refused; actions needing the user's word still wait in Review & Decisions.";
@@ -2679,7 +2681,7 @@ mod tests {
         propose(
             &store,
             "t1",
-            r#"{"kind": "workstream.create", "ref": "a", "title": "Exports"},
+            r#"{"kind": "workstream.create", "ref": "a", "title": "Exports", "repositories": ["p-3fa9c1d2"]},
                {"kind": "coordinator.route", "workstream_ref": "a", "work": "Fix the nightly export."},
                {"kind": "coordinator.route", "workstream_id": "ws-9", "work": "Plan the archive."}"#,
         );
@@ -2695,10 +2697,13 @@ mod tests {
         assert!(
             global.lines().any(|line| line
                 == "Routing: coordinator.route goes only to a workstream, never to a repository. \
-                    Route work that fits a listed workstream to it with workstream_id. When none \
-                    fits, create one with workstream.create, a ref and repositories (the p-xxxxxxxx \
-                    codes the work needs, so its coordinator can act in them without approval \
-                    cards), and route to it with workstream_ref in the same block."),
+                    Workstreams are organized by repository or group of repositories, never by a \
+                    ticket, epic, or batch of requested work. Route work to a listed workstream \
+                    whose repositories cover it with workstream_id. When no workstream covers those \
+                    repositories, create one for that repository or group of repositories with \
+                    workstream.create, a ref and their p-xxxxxxxx codes in repositories, and route \
+                    to it with workstream_ref in the same block. If you do not yet know which \
+                    repositories the work touches, propose a task to find out first."),
             "{global}"
         );
         for line in [

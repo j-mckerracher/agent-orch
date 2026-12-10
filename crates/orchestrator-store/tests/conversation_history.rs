@@ -21,7 +21,8 @@ const GLOBAL_MESSAGE: &str = "MARKER-GLOBAL-MESSAGE-7f3a";
 const GLOBAL_REPLY: &str = "MARKER-GLOBAL-REPLY-91bc";
 const WORKSTREAM_MESSAGE: &str = "MARKER-WORKSTREAM-MESSAGE-0b6c";
 const ACTION_MARKER: &str = "MARKER-ACTION-TITLE-4d7e";
-const MARKED_CREATE: &str = r#"{"kind": "workstream.create", "title": "MARKER-ACTION-TITLE-4d7e"}"#;
+const MARKED_CREATE: &str =
+    r#"{"kind": "workstream.create", "title": "MARKER-ACTION-TITLE-4d7e", "repositories": ["p-3fa9c1d2"]}"#;
 
 fn store_path(directory: &Path) -> PathBuf {
     directory.join("store.sqlite")

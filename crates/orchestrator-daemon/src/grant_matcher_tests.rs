@@ -532,7 +532,7 @@ fn a_grant_never_covers_a_never_grantable_kind() {
         json!({}),
     );
     let actions = [
-        r#"{"kind": "workstream.create", "title": "Beta"}"#.to_owned(),
+        r#"{"kind": "workstream.create", "title": "Beta", "repositories": ["p-3fa9c1d2"]}"#.to_owned(),
         r#"{"kind": "task.cancel", "task_id": "task-1"}"#.to_owned(),
         r#"{"kind": "task.revise", "task_id": "task-1", "added_intent": "More."}"#.to_owned(),
         format!(r#"{{"kind": "project.remove", "project": "{code}"}}"#),

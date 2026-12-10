@@ -4787,7 +4787,7 @@ fn insert_failed_proposal(f: &Fixture, turn_id: &str, code: &str, detail: Option
     use orchestrator_core::orchestrator_action::{parse_block, BlockScope};
     use orchestrator_store::{ActionOutcome, TurnBlock};
     let block = parse_block(
-        "```mcao-actions\n{\"mcao_actions\": 1, \"actions\": [{\"kind\": \"workstream.create\", \"title\": \"Retry target\"}]}\n```",
+        "```mcao-actions\n{\"mcao_actions\": 1, \"actions\": [{\"kind\": \"workstream.create\", \"title\": \"Retry target\", \"repositories\": [\"p-3fa9c1d2\"]}]}\n```",
         BlockScope::Global,
     )
     .unwrap();
@@ -4871,7 +4871,7 @@ fn parent_failed_and_pause_refusals_do_not_wake_for_action_failure() {
             .begin_conversation_turn(&ConversationTarget::Global, &turn_id, "go", "codex", "1")
             .unwrap();
         let block = parse_block(
-            "```mcao-actions\n{\"mcao_actions\": 1, \"actions\": [{\"kind\": \"workstream.create\", \"title\": \"Policy blocked\"}]}\n```",
+            "```mcao-actions\n{\"mcao_actions\": 1, \"actions\": [{\"kind\": \"workstream.create\", \"title\": \"Policy blocked\", \"repositories\": [\"p-3fa9c1d2\"]}]}\n```",
             BlockScope::Global,
         )
         .unwrap();
@@ -4895,7 +4895,7 @@ fn parent_failed_and_pause_refusals_do_not_wake_for_action_failure() {
         .unwrap();
     let cascade_block = parse_block(
         "```mcao-actions\n{\"mcao_actions\": 1, \"actions\": [\
-            {\"kind\": \"workstream.create\", \"ref\": \"w1\", \"title\": \"Parent\"},\
+            {\"kind\": \"workstream.create\", \"ref\": \"w1\", \"title\": \"Parent\", \"repositories\": [\"p-3fa9c1d2\"]},\
             {\"kind\": \"objective.add\", \"workstream_ref\": \"w1\", \"title\": \"Child\"}\
         ]}\n```",
         BlockScope::Global,

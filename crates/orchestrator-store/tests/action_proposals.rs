@@ -25,7 +25,8 @@ use sqlx::migrate::Migrator;
 use sqlx::sqlite::SqliteConnectOptions;
 use sqlx::Connection;
 
-const CREATE_ALPHA: &str = r#"{"kind": "workstream.create", "ref": "w1", "title": "Alpha"}"#;
+const CREATE_ALPHA: &str =
+    r#"{"kind": "workstream.create", "ref": "w1", "title": "Alpha", "repositories": ["p-3fa9c1d2"]}"#;
 const PLAN_ALPHA: &str = r#"{"kind": "objective.add", "workstream_ref": "w1", "title": "Plan"}"#;
 
 // The four task kinds. PROPOSE_TASK passes the chat envelope; the pull request variants do
@@ -221,7 +222,7 @@ fn a_changed_request_supersedes_the_older_pending_one_with_an_event() {
         .unwrap();
     // Same title, so the same subject, but a different summary, so a different digest.
     let revised =
-        r#"{"kind": "workstream.create", "ref": "w1", "title": "Alpha", "summary": "Revised"}"#;
+        r#"{"kind": "workstream.create", "ref": "w1", "title": "Alpha", "summary": "Revised", "repositories": ["p-3fa9c1d2"]}"#;
     begin(&store, &target, "t2");
     let second = store
         .complete_conversation_turn(
@@ -735,7 +736,7 @@ fn proposals_list_by_scope_newest_first_and_get_by_id() {
             "t3",
             accepted(
                 BlockScope::Global,
-                r#"{"kind": "workstream.create", "title": "Beta"}"#,
+                r#"{"kind": "workstream.create", "title": "Beta", "repositories": ["p-3fa9c1d2"]}"#,
             ),
         )
         .unwrap();
@@ -990,12 +991,12 @@ fn approved_proposals_list_only_approved_oldest_first() {
     let second = one_pending(
         &store,
         "t2",
-        r#"{"kind": "workstream.create", "title": "Beta"}"#,
+        r#"{"kind": "workstream.create", "title": "Beta", "repositories": ["p-3fa9c1d2"]}"#,
     );
     let third = one_pending(
         &store,
         "t3",
-        r#"{"kind": "workstream.create", "title": "Gamma"}"#,
+        r#"{"kind": "workstream.create", "title": "Gamma", "repositories": ["p-3fa9c1d2"]}"#,
     );
     assert!(store.approved_action_proposals().unwrap().is_empty());
 
