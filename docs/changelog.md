@@ -5,6 +5,48 @@
 Release-please writes each release's section from the conventional commit subjects that reach `main`.
 Do not edit a generated section by hand. See [RELEASE.md](RELEASE.md#changelog).
 
+## [0.1.121](https://github.com/mc-innersource/motif-mcao/compare/v0.1.120...v0.1.121) (2026-12-10)
+
+
+### Features
+
+* **cloud:** DPES-940 - Consolidate cloud agent settings and expose cloud_execution ([#2172](https://github.com/mc-innersource/motif-mcao/issues/2172)) ([e172121](https://github.com/mc-innersource/motif-mcao/commit/e1721211f75e80a84e66c6c70408989e5782059d))
+* **daemon:** DPES-940 - Detect default check commands from repository manifests ([1dcca00](https://github.com/mc-innersource/motif-mcao/commit/1dcca00d985ea5982bd06ff34df630f854ac32e0))
+* **defaults:** DPES-940 - Provide repository-detected default check commands ([c206a51](https://github.com/mc-innersource/motif-mcao/commit/c206a513a8bbfb2736c6bc0db969b4906c463a44))
+* **desktop:** DPES-940 - Filter workstream repositories and exclude worktrees ([ca62336](https://github.com/mc-innersource/motif-mcao/commit/ca62336224398020c82e96a6db94a57ad545f43c))
+* **desktop:** DPES-940 - Filter workstream repositories and exclude worktrees ([de2c309](https://github.com/mc-innersource/motif-mcao/commit/de2c3091bd10b453a99aa6d19e67f589dddf6153))
+* **desktop:** DPES-940 - Pre-fill detected default check commands in repository defaults ([99c32e9](https://github.com/mc-innersource/motif-mcao/commit/99c32e9248b88aab56c05a226816185651afa33f))
+
+
+### Bug Fixes
+
+* **daemon:** DPES-1370 - Give the 16 KiB list-cut test a 30 s reply timeout ([6a1feb5](https://github.com/mc-innersource/motif-mcao/commit/6a1feb5c6b7f8f0ec8b383938c5d13b1c3c9ac8d))
+* **daemon:** DPES-1370 - Give the 16 KiB list-cut test a 30 s reply timeout ([27ae170](https://github.com/mc-innersource/motif-mcao/commit/27ae1701c06b0ea1d8140c5c6aabd17758f62c86))
+* **daemon:** DPES-940 - Harden manifest reads, Windows wrappers, and standalone Rakefile detection ([782c185](https://github.com/mc-innersource/motif-mcao/commit/782c1852498cb1201d2f44e7ff89bc5404bbc69e))
+* **desktop:** DPES-1292 - Address review feedback on browser launch, fallback, stale clicks, and status region ([140843d](https://github.com/mc-innersource/motif-mcao/commit/140843d7b9aaee6c89343b03b9837ec17329e9ed))
+* **desktop:** DPES-1292 - Open GitHub device link in browser and copy code ([82ee9d3](https://github.com/mc-innersource/motif-mcao/commit/82ee9d3399c7608b4ccbe3da494fa886848be95f))
+* **desktop:** DPES-1292 - Open GitHub device link in browser and copy code ([#2168](https://github.com/mc-innersource/motif-mcao/issues/2168)) ([a54add5](https://github.com/mc-innersource/motif-mcao/commit/a54add51fb6cd0a7d89644af23588e7f9e4840cf))
+* **desktop:** DPES-1292 - Scope Unix browser launcher under cfg(unix) ([ff73e6f](https://github.com/mc-innersource/motif-mcao/commit/ff73e6fcfc2334a4229ac787720aa3309cac6f17))
+* **desktop:** DPES-940 - Hide linked worktrees in Settings Repositories ([b41278d](https://github.com/mc-innersource/motif-mcao/commit/b41278df658c7c9666bd831c53922651bec77542))
+* **desktop:** DPES-940 - Hide linked worktrees in Settings Repositories ([e3d8489](https://github.com/mc-innersource/motif-mcao/commit/e3d84890c06158d985455c61cdd596f871b3349c))
+* **desktop:** DPES-940 - Narrow path-based worktree exclusion to known pool containers ([4c057bd](https://github.com/mc-innersource/motif-mcao/commit/4c057bdfc72d2d29d39700e75f48a6ef65592627))
+* **orchestrator:** DPES-940 - Require repository-based workstreams ([109a7da](https://github.com/mc-innersource/motif-mcao/commit/109a7da2c84ebf3ae7be8251ae58ffb79442108b))
+* **orchestrator:** DPES-940 - Require repository-based workstreams ([942a0c2](https://github.com/mc-innersource/motif-mcao/commit/942a0c24e58f08df6505fc15aa361fd953f890bd))
+
+
+### Tests
+
+* **desktop:** DPES-1292 - Wait for stop-waiting to settle before reconnecting ([c7ddf15](https://github.com/mc-innersource/motif-mcao/commit/c7ddf152b12fd03fb706ddc0e93bf3e11e522138))
+* **desktop:** DPES-940 - Register repository in workstream.create e2e test ([3b783f5](https://github.com/mc-innersource/motif-mcao/commit/3b783f54685c27882deb57994d03e70500adedea))
+* **orchestrator:** DPES-940 - Update remaining workstream.create test fixtures and routing assertion ([ecc45dd](https://github.com/mc-innersource/motif-mcao/commit/ecc45ddf054cd13197fbaccf35cdda9d27f6b67c))
+
+
+### CI
+
+* **gates:** DPES-1370 - Classify merge-queue groups by their changes ([3b3c204](https://github.com/mc-innersource/motif-mcao/commit/3b3c20404bfb38c8dbc1d0591abcda9c1eef0610))
+* **gates:** DPES-1370 - Run ci in the merge queue ([9b69bea](https://github.com/mc-innersource/motif-mcao/commit/9b69bea3eeabecf6b3b7e4d44f5e8828af2a5c69))
+* **gates:** DPES-1370 - Run ci in the merge queue ([21143aa](https://github.com/mc-innersource/motif-mcao/commit/21143aa126e8323b619aeecf1eb761e709b63067))
+
 ## [0.1.120](https://github.com/mc-innersource/motif-mcao/compare/v0.1.119...v0.1.120) (2026-12-10)
 
 
