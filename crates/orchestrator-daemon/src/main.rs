@@ -32,6 +32,7 @@ mod skill_inventory;
 mod skill_validate;
 mod steer;
 mod stop_signals;
+mod suggested_checks;
 mod task_view;
 mod tool_audit;
 mod turn_command;

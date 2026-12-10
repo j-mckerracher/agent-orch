@@ -3,8 +3,9 @@
 //!
 //! - `projects.get_defaults` takes `{project_id}` and is open to any session with the
 //!   `projects` capability. It answers `{defaults: {mode, base_branch, branch_prefix, checks,
-//!   focused_checks, merge_method}}`; a project with no row reads as `local-only` with the rest
-//!   empty.
+//!   focused_checks, merge_method, configured, suggested_checks}}`; a project with no row reads
+//!   as `local-only` with the rest empty. `configured` is true once a row is saved, and
+//!   `suggested_checks` are the checks the root's manifests imply (a read never stores them).
 //! - `projects.set_defaults` is user-only: the transport refuses a session that did not prove
 //!   the approver secret before this handler runs. It takes the whole row plus an
 //!   `idempotency_key`. A bad mode, check, focused check, prefix or base branch name is
@@ -223,7 +224,12 @@ fn revise_grant_denial(envelope: &Authorization, old: &TaskContract) -> Option<D
     }
 }
 
-fn defaults_wire(row: &ProjectDefaultsRow, cloud_overflow: bool) -> Value {
+fn defaults_wire(
+    row: &ProjectDefaultsRow,
+    cloud_overflow: bool,
+    configured: bool,
+    suggested_checks: &[Vec<String>],
+) -> Value {
     json!({
         "mode": row.mode,
         "base_branch": row.base_branch,
@@ -235,6 +241,8 @@ fn defaults_wire(row: &ProjectDefaultsRow, cloud_overflow: bool) -> Value {
         "cloud_overflow": cloud_overflow,
         "agent": row.agent,
         "rules": row.rules,
+        "configured": configured,
+        "suggested_checks": suggested_checks,
     })
 }
 
@@ -256,15 +264,20 @@ impl DaemonApi {
             .store
             .get_project(&request.project_id)
             .map_err(map_store_error)?;
-        let row = self
+        let stored = self
             .store
-            .project_defaults_or_local(&project.id)
+            .project_defaults(&project.id)
             .map_err(map_store_error)?;
+        let configured = stored.is_some();
+        let row = stored.unwrap_or_else(|| ProjectDefaultsRow::local(&project.id));
         let cloud_overflow = self
             .store
             .cloud_overflow(&project.id)
             .map_err(map_store_error)?;
-        Ok(json!({"defaults": defaults_wire(&row, cloud_overflow)}))
+        let root = Path::new(&project.root_path);
+        let suggested_checks = crate::suggested_checks::suggest_checks(root);
+        let defaults = defaults_wire(&row, cloud_overflow, configured, &suggested_checks);
+        Ok(json!({"defaults": defaults}))
     }
 
     /// The delivery and verification a task gets (DPES-692): its own choice, else the project's
@@ -477,7 +490,10 @@ impl DaemonApi {
                     .store
                     .cloud_overflow(&project.id)
                     .map_err(map_store_error)?;
-                Ok(json!({"defaults": defaults_wire(&saved, cloud_overflow)}))
+                let root = Path::new(&project.root_path);
+                let suggested_checks = crate::suggested_checks::suggest_checks(root);
+                let defaults = defaults_wire(&saved, cloud_overflow, true, &suggested_checks);
+                Ok(json!({"defaults": defaults}))
             },
         )
     }

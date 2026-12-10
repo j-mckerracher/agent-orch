@@ -9,11 +9,14 @@ import {
   MERGE_OPTIONS,
   MODE_OPTIONS,
   byteLength,
+  commandsOf,
   defaultsOf,
   draftOf,
   hasErrors,
+  isUsingSuggestedChecks,
   normalizeRules,
   saveFailureText,
+  suggestedCheckLines,
   validateDraft,
   type DefaultsDraft,
 } from "../sources/surfaces/projectDefaults";
@@ -80,6 +83,11 @@ export function ProjectDefaultsSection({ projectId, loaded }: { projectId: strin
         : null;
   const update = (patch: Partial<DefaultsDraft>) => setTyped({ ...draft, ...patch });
   const setCheck = (index: number, line: string) => update({ checks: draft.checks.map((item, i) => (i === index ? line : item)) });
+  // No checks would fail full verification, so the detected checks fill an empty list instead.
+  const setMode = (mode: string) => {
+    const detected = mode === "no-mistakes" && commandsOf(draft).length === 0 && (saved.suggestedChecks?.length ?? 0) > 0;
+    update(detected ? { mode, checks: suggestedCheckLines(saved) } : { mode });
+  };
   const known = (options: ReadonlyArray<{ value: string }>, value: string) => options.some((option) => option.value === value);
 
   const save = async () => {
@@ -121,7 +129,7 @@ export function ProjectDefaultsSection({ projectId, loaded }: { projectId: strin
                   checked={draft.mode === option.value}
                   disabled={locked}
                   aria-describedby={describedBy(`${ids.mode}-${option.value}`, locked && ids.reason)}
-                  onChange={() => update({ mode: option.value })}
+                  onChange={() => setMode(option.value)}
                 />{" "}
                 {option.label}
               </label>
@@ -176,6 +184,9 @@ export function ProjectDefaultsSection({ projectId, loaded }: { projectId: strin
           <p id={ids.checks} className="muted">
             {CHECKS_HINT}
           </p>
+          {isUsingSuggestedChecks(saved, draft) && (
+            <p className="muted">Suggested from this repository. Save to apply, edit it, or add more.</p>
+          )}
           {draft.checks.length === 0 && <p className="muted">No checks. Full verification needs at least one.</p>}
           <ul className="ps-steps">
             {draft.checks.map((line, index) => (
@@ -208,6 +219,18 @@ export function ProjectDefaultsSection({ projectId, loaded }: { projectId: strin
           >
             Add check command
           </Button>
+          {draft.checks.length === 0 && (saved.suggestedChecks?.length ?? 0) > 0 && (
+            <>
+              {" "}
+              <Button
+                disabled={locked}
+                aria-describedby={describedBy(locked && ids.reason)}
+                onClick={() => update({ checks: suggestedCheckLines(saved) })}
+              >
+                Use default check
+              </Button>
+            </>
+          )}
           {errors.checks !== null && (
             <Notice tone="bad" id={`${ids.checks}-error`} role="alert">
               {errors.checks}

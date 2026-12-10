@@ -174,6 +174,8 @@ fn a_project_with_no_defaults_behaves_exactly_as_before() {
             "merge_method": "squash",
             "agent": null,
             "rules": null,
+            "configured": false,
+            "suggested_checks": [],
         }})
     );
     assert!(
@@ -458,6 +460,8 @@ fn projects_set_defaults_stores_a_valid_row_once_and_get_returns_it() {
             "merge_method": "squash",
             "agent": null,
             "rules": null,
+            "configured": true,
+            "suggested_checks": [],
         }})
     );
     let read = call(&api, "projects.get_defaults", json!({"project_id": id})).unwrap();
@@ -492,6 +496,26 @@ fn projects_set_defaults_stores_a_valid_row_once_and_get_returns_it() {
         ),
         Err(RpcError::NotFound)
     );
+}
+
+#[test]
+fn get_defaults_suggests_the_root_checks_until_the_user_saves() {
+    let (_directory, api) = new_api();
+    let (repository, id) = register_real_project(&api);
+    let manifest = repository.path().join("Cargo.toml");
+    std::fs::write(manifest, "[package]\nname = \"sample\"\n").unwrap();
+
+    let before = call(&api, "projects.get_defaults", json!({"project_id": id})).unwrap();
+    assert_eq!(before["defaults"]["configured"], false);
+    assert_eq!(before["defaults"]["checks"], json!([]));
+    assert_eq!(before["defaults"]["suggested_checks"], json!([["cargo", "test"]]));
+
+    let params = set_params(&id, "suggest-1", json!({}));
+    call(&api, "projects.set_defaults", params).unwrap();
+    let after = call(&api, "projects.get_defaults", json!({"project_id": id})).unwrap();
+    assert_eq!(after["defaults"]["configured"], true);
+    assert_eq!(after["defaults"]["checks"], json!([["cargo", "test"]]));
+    assert_eq!(after["defaults"]["suggested_checks"], json!([["cargo", "test"]]));
 }
 
 #[test]
@@ -939,7 +963,9 @@ fn set_defaults_refuses_invalid_project_config_with_a_reason_and_stores_nothing(
             "focused_checks": [],
             "merge_method": "squash",
             "agent": null,
-            "rules": null
+            "rules": null,
+            "configured": false,
+            "suggested_checks": []
         })
     );
 }

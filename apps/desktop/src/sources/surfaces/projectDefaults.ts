@@ -76,12 +76,23 @@ export interface DefaultsErrors {
   rules: string | null;
 }
 
+/** The check lines the repository's manifests suggest, one command per line as the form shows them. */
+export function suggestedCheckLines(defaults: ProjectDefaults): string[] {
+  return (defaults.suggestedChecks ?? []).map((command) => command.join(" "));
+}
+
+/** What the form starts with: the saved checks, or for a repository never saved, the suggested ones. */
+export function initialChecksOf(defaults: ProjectDefaults): string[] {
+  if (defaults.checks.length > 0) return defaults.checks.map((command) => command.join(" "));
+  return defaults.configured === true ? [] : suggestedCheckLines(defaults);
+}
+
 export function draftOf(defaults: ProjectDefaults): DefaultsDraft {
   return {
     mode: defaults.mode,
     baseBranch: defaults.baseBranch ?? "",
     branchPrefix: defaults.branchPrefix ?? "",
-    checks: defaults.checks.map((command) => command.join(" ")),
+    checks: initialChecksOf(defaults),
     mergeMethod: defaults.mergeMethod,
     agent: defaults.agent ?? "",
     rules: defaults.rules ?? "",
@@ -97,6 +108,11 @@ export function splitCommand(line: string): string[] {
 /** The commands the draft holds; a blank line is no command. */
 export function commandsOf(draft: DefaultsDraft): string[][] {
   return draft.checks.map(splitCommand).filter((command) => command.length > 0);
+}
+
+/** True while the draft holds the detected checks unchanged and nothing is saved yet. */
+export function isUsingSuggestedChecks(saved: ProjectDefaults, draft: DefaultsDraft): boolean {
+  return saved.checks.length === 0 && (saved.suggestedChecks?.length ?? 0) > 0 && JSON.stringify(commandsOf(draft)) === JSON.stringify(saved.suggestedChecks);
 }
 
 /** Mirrors the daemon's branch-name rule: one name made of safe components. */
@@ -205,6 +221,8 @@ export function mapDefaults(wire: ProjectDefaultsWire): ProjectDefaults {
     rules: wire.rules ?? null,
     cloudExecution: wire.cloud_execution,
     cloudOverflow: wire.cloud_overflow,
+    suggestedChecks: wire.suggested_checks,
+    configured: wire.configured,
   };
 }
 
