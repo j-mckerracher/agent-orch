@@ -1,10 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { mkApproval, mkSession, mkTask } from "../../../test/fakeDaemon";
 import { DaemonError } from "../../../daemon/errors";
+import type { ProjectRow } from "../../../daemon/types";
 import { textDependencies } from "./graph";
 import { countStates, measured } from "../../../sources/surfaces/result";
 import type { Workstream, WorkstreamTask } from "../../../sources/surfaces/types";
-import { addableRepositories, declaredRepositories, deriveLiveGroups, groupsFromSource, isRegistered, progressOf, repositoryListState, requiredEvidence, touchedRepositories, workstreamStatus, type WsTask } from "./model";
+import { addableRepositories, declaredRepositories, deriveLiveGroups, filterRepositories, groupsFromSource, isRegistered, isWorktreeProject, progressOf, repositoryListState, requiredEvidence, selectableRepositories, touchedRepositories, workstreamStatus, type WsTask } from "./model";
 
 const A = "/work/alpha";
 const B = "/work/beta";
@@ -253,6 +254,49 @@ describe("workstream repositories", () => {
   it("offers only registered repositories that are not archived and not declared yet", () => {
     expect(addableRepositories([A], registered).map((row) => row.id)).toEqual([B]);
     expect(addableRepositories([], registered).map((row) => row.id)).toEqual([A, B]);
+  });
+
+  it("flags a linked worktree by its daemon flag or known pool container, and keeps primary checkouts under a generic worktrees folder", () => {
+    expect(isWorktreeProject({ id: "/work/alpha-wt", root_state: "linked_worktree" })).toBe(true);
+    expect(isWorktreeProject({ id: "/Users/me/.treehouse/motif-mcao-2e14bb/12/motif-mcao" })).toBe(true);
+    expect(isWorktreeProject({ id: "/Users/me/.local/share/agent-orch/worktrees/t-1/" })).toBe(true);
+    expect(isWorktreeProject({ id: "/work/alpha/.claude/worktrees/fix-parser/" })).toBe(true);
+    expect(isWorktreeProject({ id: "/work/alpha/.git/worktrees/slot-1" })).toBe(true);
+    expect(isWorktreeProject({ id: "/work/alpha/.Worktrees/fix" })).toBe(true);
+    expect(isWorktreeProject({ id: "/work/alpha/.worktrees/fix" })).toBe(true);
+    expect(isWorktreeProject({ id: "C:\\src\\alpha\\.treehouse\\slot-3" })).toBe(true);
+    expect(isWorktreeProject({ id: "/code/worktrees/service" })).toBe(false);
+    expect(isWorktreeProject({ id: "/work/worktrees" })).toBe(false);
+    expect(isWorktreeProject({ id: "C:\\work\\worktrees\\" })).toBe(false);
+    expect(isWorktreeProject({ id: A, root_state: "not_git" })).toBe(false);
+  });
+
+  it("offers only registered repositories that are not archived and not worktrees", () => {
+    const rows: ProjectRow[] = [
+      { id: A },
+      { id: "/work/alpha-wt", root_state: "linked_worktree" },
+      { id: "/work/alpha/.treehouse/slot-3" },
+      { id: "/work/alpha/.claude/worktrees/fix" },
+      { id: "/code/worktrees/service" },
+      { id: "/work/worktrees" },
+      { id: B },
+      { id: "/work/gone", archived: true },
+    ];
+    expect(selectableRepositories(rows).map((row) => row.id)).toEqual([A, "/code/worktrees/service", "/work/worktrees", B]);
+  });
+
+  it("filters repositories by folder name or path, ignoring case and surrounding spaces, and keeps them all for a blank query", () => {
+    const rows: ProjectRow[] = [{ id: "/Work/Alpha" }, { id: B }, { id: "/code/Gamma-Service" }];
+    expect(filterRepositories(rows, "   ").map((row) => row.id)).toEqual(["/Work/Alpha", B, "/code/Gamma-Service"]);
+    expect(filterRepositories(rows, "  ALPHA ").map((row) => row.id)).toEqual(["/Work/Alpha"]);
+    expect(filterRepositories(rows, "/work/").map((row) => row.id)).toEqual(["/Work/Alpha", B]);
+    expect(filterRepositories(rows, "nothing-here")).toEqual([]);
+  });
+
+  it("never offers a linked worktree as an addable repository", () => {
+    const rows: ProjectRow[] = [{ id: A }, { id: B }, { id: "/work/beta/.treehouse/slot-1" }];
+    expect(addableRepositories([], rows).map((row) => row.id)).toEqual([A, B]);
+    expect(addableRepositories([A], rows).map((row) => row.id)).toEqual([B]);
   });
 
   it("lists the touched repositories the workstream does not declare", () => {

@@ -353,9 +353,41 @@ export function declaredRepositories(repositories: readonly string[], registered
   }));
 }
 
+/** Known pool or tool container segments that hold temporary worktrees, never primary checkouts. */
+const WORKTREE_CONTAINER_SEGMENTS = new Set([".treehouse", ".worktrees"]);
+const WORKTREE_CONTAINER_PARENTS = new Set([".git", ".claude", "agent-orch"]);
+
+/**
+ * A linked worktree is not a repository to declare. The daemon confirms live worktrees with
+ * `root_state: "linked_worktree"`; known pool paths also match so deleted slots (`root_state: "missing"`)
+ * and older daemons that omit `root_state` stay excluded without hiding ordinary checkouts under a
+ * generic `worktrees` folder.
+ */
+export function isWorktreeProject(row: Pick<ProjectRow, "id" | "root_state">): boolean {
+  if (row.root_state === "linked_worktree") return true;
+  const parents = row.id.replace(/[/\\]+$/, "").split(/[/\\]/).slice(0, -1).map((segment) => segment.toLowerCase());
+  return parents.some(
+    (segment, index) =>
+      WORKTREE_CONTAINER_SEGMENTS.has(segment) ||
+      (segment === "worktrees" && index > 0 && WORKTREE_CONTAINER_PARENTS.has(parents[index - 1]!)),
+  );
+}
+
+/** The registered repositories a workstream can declare: not archived, and not a linked worktree. */
+export function selectableRepositories(registered: readonly ProjectRow[]): ProjectRow[] {
+  return registered.filter((row) => row.archived !== true && !isWorktreeProject(row));
+}
+
+/** The repositories whose path contains the query, ignoring case and surrounding spaces; a blank query keeps them all. */
+export function filterRepositories(rows: readonly ProjectRow[], query: string): readonly ProjectRow[] {
+  const needle = query.trim().toLowerCase();
+  if (needle === "") return rows;
+  return rows.filter((row) => row.id.toLowerCase().includes(needle));
+}
+
 /** The registered repositories a workstream does not declare yet: the choices of its Add control. */
 export function addableRepositories(repositories: readonly string[], registered: readonly ProjectRow[]): ProjectRow[] {
-  return registered.filter((row) => row.archived !== true && !repositories.includes(row.id));
+  return selectableRepositories(registered).filter((row) => !repositories.includes(row.id));
 }
 
 /** Repositories that linked tasks touch but the workstream does not declare, shown apart so they can be declared. */

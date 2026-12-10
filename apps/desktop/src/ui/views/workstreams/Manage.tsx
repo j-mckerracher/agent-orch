@@ -16,7 +16,7 @@ import { Button, Pill } from "../../theme";
 import { Dialog } from "../../Dialog";
 import { ActionMenu, type MenuItem } from "./ActionMenu";
 import { failureText, Notice } from "../../widgets";
-import { reloadWorkstreams, repositoryListState, taskLabelOf, type WsGroup, type WsTask } from "./model";
+import { filterRepositories, reloadWorkstreams, repositoryListState, selectableRepositories, taskLabelOf, type WsGroup, type WsTask } from "./model";
 
 export type Run = <T>(action: string, send: () => Promise<T>) => Promise<T | null>;
 
@@ -596,12 +596,15 @@ export function NewWorkstreamButton({
   const [title, setTitle] = useState("");
   const [summary, setSummary] = useState("");
   const [repositories, setRepositories] = useState<string[]>([]);
-  const registered = (projects.data ?? []).filter((row) => row.archived !== true);
+  const [repoFilter, setRepoFilter] = useState("");
+  const registered = selectableRepositories(projects.data ?? []);
+  const visible = filterRepositories(registered, repoFilter);
   const close = () => {
     setOpen(false);
     setTitle("");
     setSummary("");
     setRepositories([]);
+    setRepoFilter("");
   };
   const submit = async (event: FormEvent) => {
     event.preventDefault();
@@ -662,22 +665,41 @@ export function NewWorkstreamButton({
               ) : registered.length === 0 ? (
                 <p className="ws-subtle">No repository is registered on this computer yet.</p>
               ) : (
-                registered.map((row) => {
-                  const picked = repositories.includes(row.id);
-                  return (
-                    <label key={row.id}>
-                      <input
-                        type="checkbox"
-                        checked={picked}
-                        disabled={!picked && repositories.length >= MAX_WORKSTREAM_REPOSITORIES}
-                        onChange={(event) =>
-                          setRepositories(event.target.checked ? [...repositories, row.id] : repositories.filter((id) => id !== row.id))
-                        }
-                      />{" "}
-                      {basename(row.id)} <span className="ws-subtle">{row.id}</span>
-                    </label>
-                  );
-                })
+                <>
+                  <input
+                    type="search"
+                    className="ws-checks-search"
+                    aria-label="Filter repositories"
+                    placeholder="Filter repositories"
+                    value={repoFilter}
+                    onChange={(event) => setRepoFilter(event.target.value)}
+                    onKeyDown={(event) => {
+                      if (event.key === "Enter") event.preventDefault();
+                    }}
+                  />
+                  {visible.length === 0 ? (
+                    <p className="ws-subtle" role="status">No repositories match “{repoFilter.trim()}”.</p>
+                  ) : (
+                    <div className="ws-checks-list">
+                      {visible.map((row) => {
+                        const picked = repositories.includes(row.id);
+                        return (
+                          <label key={row.id}>
+                            <input
+                              type="checkbox"
+                              checked={picked}
+                              disabled={!picked && repositories.length >= MAX_WORKSTREAM_REPOSITORIES}
+                              onChange={(event) =>
+                                setRepositories(event.target.checked ? [...repositories, row.id] : repositories.filter((id) => id !== row.id))
+                              }
+                            />{" "}
+                            {basename(row.id)} <span className="ws-subtle">{row.id}</span>
+                          </label>
+                        );
+                      })}
+                    </div>
+                  )}
+                </>
               )}
             </fieldset>
           </form>
