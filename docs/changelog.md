@@ -5,6 +5,13 @@
 Release-please writes each release's section from the conventional commit subjects that reach `main`.
 Do not edit a generated section by hand. See [RELEASE.md](RELEASE.md#changelog).
 
+## [0.1.120](https://github.com/mc-innersource/motif-mcao/compare/v0.1.119...v0.1.120) (2026-12-10)
+
+
+### Bug Fixes
+
+* **daemon:** DPES-1370 - Stop the scheduler thread when an executor drops ([dc91fc2](https://github.com/mc-innersource/motif-mcao/commit/dc91fc25f0ca4099d333295eed76f97a0fd97e67))
+
 ## [0.1.119](https://github.com/mc-innersource/motif-mcao/compare/v0.1.118...v0.1.119) (2026-12-10)
 
 
