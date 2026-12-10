@@ -3948,6 +3948,29 @@ fn restart_reports_the_orphan_it_stopped_and_the_runs_it_interrupted() {
     executor.shutdown();
 }
 
+/// The scheduler thread holds its own reference to the executor's state, so a dropped executor that did not tell it to
+/// stop kept running passes forever (DPES-1370). Here nothing else holds the state, so the count reaching one means
+/// the thread ended.
+#[test]
+fn dropping_an_executor_without_shutdown_ends_its_scheduler_thread() {
+    let fixture = Fixture::new();
+    let data = fixture.data();
+    let store = Arc::new(SqliteStore::new(&data.join("store.sqlite")).unwrap());
+    let executor =
+        Executor::start(store, fixture.config(&data, &succeeding_agent(&fixture))).unwrap();
+    let inner = Arc::clone(executor.inner());
+
+    drop(executor);
+
+    assert!(
+        inner.stop.load(Ordering::SeqCst),
+        "a dropped executor must stop its scheduler"
+    );
+    wait_until("the scheduler thread to end", || {
+        Arc::strong_count(&inner) == 1
+    });
+}
+
 #[cfg(unix)]
 #[test]
 fn shutdown_ends_the_marked_processes_of_a_running_session() {

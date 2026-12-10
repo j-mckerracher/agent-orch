@@ -853,6 +853,17 @@ pub(crate) struct Executor {
     scheduler: Mutex<Option<JoinHandle<()>>>,
 }
 
+/// The scheduler thread holds its own reference to `inner`, so without this it would outlive the
+/// executor and keep running passes against a store that may be gone. It is told to stop and not
+/// joined: the drop may run on any thread, and the pass in progress ends on its own.
+/// [`Executor::shutdown`] is still the full stop, which also ends sessions and waits for workers.
+impl Drop for Executor {
+    fn drop(&mut self) {
+        self.inner.stop.store(true, Ordering::SeqCst);
+        self.inner.request_pass();
+    }
+}
+
 /// The cloud reconciler's pass state (DPES-882 D3): one pass at a time, spaced by its interval,
 /// the rowid the next pass starts after, and the import claims its workers hold.
 #[derive(Default)]
