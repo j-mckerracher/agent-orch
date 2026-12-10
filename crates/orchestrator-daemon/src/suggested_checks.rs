@@ -75,16 +75,19 @@ struct RootEntries {
 }
 
 impl RootEntries {
-    /// `None` when `root` cannot be listed. An entry whose name is not UTF-8 matches no rule.
+    /// `None` when `root` cannot be listed. Ignores non-UTF-8 names, symlinks and special files.
     fn read(root: &Path) -> Option<Self> {
         let mut entries = Self::default();
         for entry in fs::read_dir(root).ok()?.flatten() {
+            let Ok(file_type) = entry.file_type() else {
+                continue;
+            };
             let Ok(name) = entry.file_name().into_string() else {
                 continue;
             };
-            if entry.path().is_dir() {
+            if file_type.is_dir() {
                 entries.dirs.insert(name);
-            } else {
+            } else if file_type.is_file() {
                 entries.files.insert(name);
             }
         }
@@ -159,7 +162,7 @@ fn python_check(entries: &RootEntries) -> Vec<String> {
 /// Maven through the root's wrapper for this platform, else `mvn` on `PATH`.
 fn maven_check(entries: &RootEntries) -> Vec<String> {
     let wrapper = if cfg!(windows) {
-        entries.has_file("mvnw.cmd").then_some("mvnw.cmd")
+        entries.has_file("mvnw.cmd").then_some(r".\mvnw.cmd")
     } else {
         entries.has_file("mvnw").then_some("./mvnw")
     };
@@ -169,21 +172,22 @@ fn maven_check(entries: &RootEntries) -> Vec<String> {
 /// Gradle through the root's wrapper for this platform, else `gradle` on `PATH`.
 fn gradle_check(entries: &RootEntries) -> Vec<String> {
     let wrapper = if cfg!(windows) {
-        entries.has_file("gradlew.bat").then_some("gradlew.bat")
+        entries.has_file("gradlew.bat").then_some(r".\gradlew.bat")
     } else {
         entries.has_file("gradlew").then_some("./gradlew")
     };
     argv(&[wrapper.unwrap_or("gradle"), "test"])
 }
 
-/// RSpec when the root has a `spec` directory, else `rake test` for a Rakefile.
+/// RSpec when a bundled root has a `spec` directory, else `rake test` (bundled only with a Gemfile).
 fn ruby_check(entries: &RootEntries) -> Option<Vec<String>> {
-    if !entries.has_any_file(&["Gemfile", "Rakefile"]) {
-        None
-    } else if entries.has_dir("spec") {
+    let bundled = entries.has_any_file(&["Gemfile", "gems.rb"]);
+    if bundled && entries.has_dir("spec") {
         Some(argv(&["bundle", "exec", "rspec"]))
-    } else if entries.has_file("Rakefile") {
+    } else if bundled && entries.has_file("Rakefile") {
         Some(argv(&["bundle", "exec", "rake", "test"]))
+    } else if entries.has_file("Rakefile") {
+        Some(argv(&["rake", "test"]))
     } else {
         None
     }
@@ -212,14 +216,25 @@ fn defines_test_target(line: &str) -> bool {
     !rest.trim_start_matches(':').trim_start().starts_with('=')
 }
 
-/// The first `MAX_MANIFEST_BYTES` of `path`, or `None` when it cannot be read.
+/// The first `MAX_MANIFEST_BYTES` of a regular file `path`, or `None` when it is missing,
+/// a symlink, a special file (such as a FIFO), or unreadable.
 fn read_bounded(path: &Path) -> Option<Vec<u8>> {
+    if !fs::symlink_metadata(path).ok()?.file_type().is_file() {
+        return None;
+    }
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW);
+    }
+    let file = options.open(path).ok()?;
+    if !file.metadata().ok()?.is_file() {
+        return None;
+    }
     let mut bytes = Vec::new();
-    fs::File::open(path)
-        .ok()?
-        .take(MAX_MANIFEST_BYTES)
-        .read_to_end(&mut bytes)
-        .ok()?;
+    file.take(MAX_MANIFEST_BYTES).read_to_end(&mut bytes).ok()?;
     Some(bytes)
 }
 
@@ -382,8 +397,12 @@ mod tests {
             commands(&[&["bundle", "exec", "rspec"]])
         );
         assert_eq!(
-            suggest(&[("Rakefile", "")]),
+            suggest(&[("Gemfile", ""), ("Rakefile", "")]),
             commands(&[&["bundle", "exec", "rake", "test"]])
+        );
+        assert_eq!(
+            suggest(&[("Rakefile", "")]),
+            commands(&[&["rake", "test"]])
         );
     }
 
@@ -398,5 +417,35 @@ mod tests {
             suggest(&[("build.gradle", ""), ("gradlew", "")]),
             commands(&[&["./gradlew", "test"]])
         );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn maven_and_gradle_prefer_the_root_wrapper_on_windows() {
+        assert_eq!(
+            suggest(&[("pom.xml", ""), ("mvnw.cmd", "")]),
+            commands(&[&[r".\mvnw.cmd", "test"]])
+        );
+        assert_eq!(
+            suggest(&[("build.gradle", ""), ("gradlew.bat", "")]),
+            commands(&[&[r".\gradlew.bat", "test"]])
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_fifo_or_symlink_manifest_is_skipped_without_blocking() {
+        use std::ffi::CString;
+        use std::os::unix::ffi::OsStrExt;
+        use std::os::unix::fs::symlink;
+
+        let root = tempfile::tempdir().unwrap();
+        let fifo = root.path().join("package.json");
+        let c_fifo = CString::new(fifo.as_os_str().as_bytes()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(c_fifo.as_ptr(), 0o600) }, 0);
+        symlink(&fifo, root.path().join("Makefile")).unwrap();
+
+        assert!(suggest_checks(root.path()).is_empty());
+        assert!(read_bounded(&fifo).is_none());
     }
 }
