@@ -165,6 +165,12 @@ describe("plain-language copy", () => {
     expect(refusalText("github_account_mismatch")).toContain("different account");
   });
 
+  it("tells the owner to sign in again when this machine's cloud sign-in is missing or expired", () => {
+    expect(refusalText("cloud_sign_in_required")).toBe(
+      "The cloud sign-in on this machine is missing or expired. Run gcloud auth login, then try again.",
+    );
+  });
+
   it("reads a code with no sentence as the generic failure", () => {
     expect(refusalText("source_budget_exhausted")).toBe("GitHub did not complete the request. Try again.");
   });

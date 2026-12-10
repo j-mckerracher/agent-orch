@@ -42,6 +42,8 @@ const FALLBACK_TEXT = "GitHub did not complete the request. Try again.";
 const REFUSAL_TEXT: Partial<Record<string, string>> = {
   github_source_off: UNAVAILABLE_TEXT.source_off,
   cloud_not_configured: UNAVAILABLE_TEXT.cloud_not_configured,
+  cloud_sign_in_required:
+    "The cloud sign-in on this machine is missing or expired. Run gcloud auth login, then try again.",
   github_not_connected: "No GitHub account is connected. Connect one first.",
   github_authorization_expired: "The GitHub authorization has expired. Connect again to renew it.",
   github_account_mismatch:
