@@ -31,6 +31,7 @@ const percent = (value: number): string => `${Math.round(value)}%`;
 
 /** The clause after "because", worded from the structured fields. An unknown reason code gets the generic clause. */
 export function reasonBody(reason: PlacementReason): string {
+  if (reason.source === "cloud_first") return "the Workspace is set to try cloud first";
   switch (reason.reasonCode) {
     case "cpu_over_threshold":
       return `CPU ${percent(reason.observed)} is over the ${percent(reason.limit)} limit`;
@@ -50,7 +51,8 @@ const PREFIX: Readonly<Record<PlacementPhase, string>> = { running: RUNNING_PREF
 /** The reason line for a placed task. A missing reason says so and invents no numbers. */
 export function placementReasonLine(reason: PlacementReason | null, phase: PlacementPhase): string {
   if (reason === null) return REASON_NOT_RECORDED;
-  return `${PREFIX[phase]}${reasonBody(reason)}. Held ${heldDuration(reason.heldMs)}.`;
+  const sentence = `${PREFIX[phase]}${reasonBody(reason)}.`;
+  return reason.source === "cloud_first" ? sentence : `${sentence} Held ${heldDuration(reason.heldMs)}.`;
 }
 
 /** The cloud agent, model and thinking. A name the daemon did not send is left out, never invented. */

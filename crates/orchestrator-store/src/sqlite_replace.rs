@@ -42,6 +42,7 @@ pub struct TaskReplacement {
     /// Sources that have not started. Each one's non-terminal attempts are cancelled first.
     pub cancel: Vec<String>,
     pub replacements: Vec<ReplacementTask>,
+    pub orchestrator_proposed: bool,
     /// Journal `policy.changed` on each replaced task, naming its replacement.
     pub journal_policy_change: bool,
     /// The most cloud tasks the queue may hold: the effective bound (DPES-882). The batch's cloud
@@ -107,7 +108,13 @@ async fn apply_replacement(
     for replacement in &replace.replacements {
         let task_id = replacement.contract.id.as_str();
         validate_task_id(&replacement.source_task_id)?;
-        create_in(transaction, &replacement.contract, &replacement.assignment).await?;
+        create_in(
+            transaction,
+            &replacement.contract,
+            &replacement.assignment,
+            replace.orchestrator_proposed,
+        )
+        .await?;
         if is_cloud(&replacement.contract) {
             apply_task_event_with_fields_in(
                 transaction,

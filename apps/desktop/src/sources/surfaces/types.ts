@@ -1049,6 +1049,7 @@ export interface GroupsPatch {
   workerLimits?: WorkerLimits;
   /** Overflow to cloud. A key left out is unchanged. */
   cloudOverflow?: CloudOverflowPatch;
+  cloudFirst?: boolean;
   /** Whether a local pull-request task that succeeds gets its branch pushed and a pull request opened. */
   autoCreatePullRequests?: boolean;
   /** Whether all orchestrators are paused from assigning work to agents. */
@@ -1115,6 +1116,7 @@ export interface SettingsSnapshot {
   workerLimits?: WorkerLimits;
   /** Overflow to cloud. Absent from a daemon that cannot change it. */
   cloudOverflow?: CloudOverflowSettings;
+  cloudFirst?: boolean;
   /** Whether a local pull-request task that succeeds gets its branch pushed and a pull request opened. Absent from a daemon that cannot change it. */
   autoCreatePullRequests?: boolean;
   /** Whether all orchestrators are paused from assigning work to agents. Absent from a daemon that cannot change it. */

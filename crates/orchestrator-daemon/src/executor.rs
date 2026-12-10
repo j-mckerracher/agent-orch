@@ -471,7 +471,12 @@ pub(crate) fn local_scheduler_records(store: &SqliteStore) -> Result<Vec<TaskRec
         .collect();
     for id in cloud_dependencies {
         match store.get(&id) {
-            Ok(record) => records.push(record),
+            Ok(mut record) => {
+                if record.state != TaskState::Succeeded {
+                    record.state = TaskState::Created;
+                }
+                records.push(record);
+            }
             Err(StoreError::NotFound(_) | StoreError::InvalidTaskId(_)) => {}
             Err(error) => return Err(error),
         }
@@ -1971,11 +1976,18 @@ impl Inner {
         };
         let registered: BTreeSet<&str> =
             projects.iter().map(|project| project.id.as_str()).collect();
+        let (open_questions, resumable, suspended) = holds;
+        let forced = std::mem::take(&mut *lock(&self.forced));
+        let cloud_first = self.place_cloud_first(&open_questions, &suspended, &forced);
         let snapshots: Vec<_> = tasks
             .iter()
             .map(|task| TaskSnapshot {
                 contract: &task.contract,
-                state: local_scheduler_state(task),
+                state: if cloud_first.contains(&task.contract.id) {
+                    TaskState::Created
+                } else {
+                    local_scheduler_state(task)
+                },
                 // A retried task owns one workspace per attempt; the newest
                 // is the one that can conflict with other running work.
                 workspace: workspaces
@@ -1993,6 +2005,7 @@ impl Inner {
         ) {
             Ok(scheduler) => scheduler,
             Err(error) => {
+                lock(&self.forced).extend(forced);
                 diag.error(
                     LOG,
                     "scheduler_snapshot_refused",
@@ -2006,8 +2019,6 @@ impl Inner {
         // submission; a task may start only while its project is registered.
         let authorization = |project_id: &str, _task_id: &str| registered.contains(project_id);
         // A closed load gate leaves every task Queued; running tasks are not touched.
-        let (open_questions, resumable, suspended) = holds;
-        let forced = std::mem::take(&mut *lock(&self.forced));
         let now = self.config.clock.now();
         let gate = self.config.load.start_gate(now);
         let scheduler = scheduler

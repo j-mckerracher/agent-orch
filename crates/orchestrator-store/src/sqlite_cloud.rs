@@ -7,6 +7,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::Ordering;
 
+use orchestrator_core::contract::CloudOverflowConsent;
 use orchestrator_core::task::{AttemptState, AuditEvent, TaskEvent, TaskState};
 use serde_json::json;
 
@@ -52,6 +53,35 @@ pub struct CloudPlacement {
     pub base_commit: String,
     /// The reason as JSON text, the same text the task row keeps.
     pub reason_json: String,
+}
+
+impl CloudPlacement {
+    pub fn cloud_first(base_commit: String) -> Self {
+        Self {
+            base_commit,
+            reason_json: json!({"source": "cloud_first"}).to_string(),
+        }
+    }
+
+    pub fn is_cloud_first(&self) -> bool {
+        Self::cloud_first_reason(&self.reason_json)
+    }
+
+    pub fn cloud_first_reason(reason: &str) -> bool {
+        serde_json::from_str::<serde_json::Value>(reason)
+            .is_ok_and(|reason| reason["source"] == "cloud_first")
+    }
+
+    pub fn consent(
+        reason: Option<&str>,
+        overflow: Option<&CloudOverflowConsent>,
+    ) -> Option<CloudOverflowConsent> {
+        if reason.is_some_and(Self::cloud_first_reason) {
+            Some(CloudOverflowConsent::standing())
+        } else {
+            overflow.cloned()
+        }
+    }
 }
 
 /// A task placed on the cloud (DPES-1296) with the reason it was placed with, for the operator views.
@@ -224,6 +254,21 @@ impl SqliteStore {
             {
                 transaction.commit().await?;
                 return Ok(existing);
+            }
+            let has_messages: bool = sqlx::query_scalar(
+                "SELECT EXISTS (SELECT 1 FROM tasks JOIN task_messages ON task_messages.task_id = tasks.id \
+                 WHERE tasks.id = ? AND tasks.placement = 'cloud' \
+                 AND json_extract(tasks.placement_reason_json, '$.source') = 'cloud_first' \
+                 AND task_messages.delivered_session_id IS NULL)",
+            )
+            .bind(&task_id)
+            .fetch_one(&mut *transaction)
+            .await?;
+            if has_messages {
+                return Err(StoreError::InvalidPlacement {
+                    field: "task_messages",
+                    reason: "queued messages need a local agent",
+                });
             }
             let collision: Option<i64> = sqlx::query_scalar(
                 "SELECT 1 FROM cloud_requests WHERE request_uuid = ? \
@@ -748,9 +793,8 @@ impl SqliteStore {
         })
     }
 
-    /// Places a queued local task on the cloud (DPES-1296). The compare-and-set and its `placement.overflowed` row
-    /// commit together. It requires a queued, unplaced task with no pending or running attempt or undelivered
-    /// decision. Both the task and its project must consent to overflow, and the project must allow cloud execution.
+    /// Places a queued local task and commits its placement event atomically. The setting and
+    /// repository grant must still authorize it, and tasks with an open or undelivered decision stay local.
     pub fn place_on_cloud(
         &self,
         task_id: &str,
@@ -765,6 +809,7 @@ impl SqliteStore {
         }
         let task_id = task_id.to_owned();
         let placement = placement.clone();
+        let cloud_first = placement.is_cloud_first();
         let queued = encode(&TaskState::Queued)?;
         let pending = encode(&AttemptState::Pending)?;
         let running = encode(&AttemptState::Running)?;
@@ -777,20 +822,29 @@ impl SqliteStore {
                 "UPDATE tasks SET placement = 'cloud', placement_base = ?, placement_reason_json = ?, placement_wait = NULL \
                  WHERE id = ? AND state = ? AND placement IS NULL AND overflow_ineligible = 0 \
                  AND json_extract(contract_json, '$.execution_target') = 'local' \
-                 AND json_type(contract_json, '$.cloud_overflow') = 'object' \
+                 AND CASE WHEN ? THEN \
+                     orchestrator_proposed = 1 AND json_extract(contract_json, '$.kind') = 'Implement' \
+                     AND NOT EXISTS (SELECT 1 FROM task_messages WHERE task_messages.task_id = tasks.id \
+                         AND task_messages.delivered_session_id IS NULL) \
+                     ELSE json_type(contract_json, '$.cloud_overflow') = 'object' END \
                  AND NOT EXISTS (SELECT 1 FROM attempts WHERE attempts.task_id = tasks.id AND attempts.state IN (?, ?)) \
                  AND NOT EXISTS (SELECT 1 FROM decision_holds h WHERE h.subject_id = tasks.id \
                      AND h.subject_kind = 'question' AND h.state = 'active') \
-                 AND EXISTS (SELECT 1 FROM orchestrator_settings WHERE id = 1 AND cloud_overflow_enabled = 1) \
+                 AND EXISTS (SELECT 1 FROM orchestrator_settings WHERE id = 1 \
+                     AND CASE WHEN ? THEN cloud_first ELSE cloud_overflow_enabled END = 1) \
                  AND EXISTS (SELECT 1 FROM project_defaults WHERE project_defaults.project_id = tasks.project_id \
-                     AND project_defaults.cloud_execution = 1 AND project_defaults.cloud_overflow = 1)",
+                     AND project_defaults.cloud_execution = 1 AND project_defaults.mode != 'local-only' \
+                     AND (? OR project_defaults.cloud_overflow = 1))",
             )
             .bind(&placement.base_commit)
             .bind(&placement.reason_json)
             .bind(&task_id)
             .bind(queued)
+            .bind(cloud_first)
             .bind(pending)
             .bind(running)
+            .bind(cloud_first)
+            .bind(cloud_first)
             .execute(&mut *transaction)
             .await?;
             if placed.rows_affected() != 1 {
@@ -805,7 +859,7 @@ impl SqliteStore {
                 &mut transaction,
                 &task_id,
                 None,
-                "placement.overflowed",
+                if cloud_first { "placement.cloud_first" } else { "placement.overflowed" },
                 &payload,
             )
             .await?;
@@ -923,8 +977,7 @@ impl SqliteStore {
         })
     }
 
-    /// One keyset page of queued placed tasks that have no cloud request row yet, oldest rowid first (DPES-1296).
-    /// A pass with no machine hold may take these back to the local queue.
+    /// One keyset page of unsubmitted load-based placements to take back when local pressure clears.
     pub fn unrequested_placed_page(
         &self,
         after_rowid: i64,
@@ -937,6 +990,7 @@ impl SqliteStore {
                 "SELECT rowid, id FROM tasks \
                  WHERE COALESCE(placement, json_extract(contract_json, '$.execution_target')) = 'cloud' \
                  AND state = ? AND placement IS NOT NULL AND rowid > ? \
+                 AND COALESCE(json_extract(placement_reason_json, '$.source'), '') != 'cloud_first' \
                  AND NOT EXISTS (SELECT 1 FROM cloud_requests WHERE cloud_requests.task_id = tasks.id) \
                  ORDER BY rowid LIMIT ?",
             )

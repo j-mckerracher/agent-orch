@@ -997,6 +997,103 @@ impl Inner {
         }
     }
 
+    /// Claims eligible proposals for the cloud before the local scheduler can launch them.
+    pub(crate) fn place_cloud_first(
+        &self,
+        questions: &BTreeSet<String>,
+        suspended: &BTreeSet<String>,
+        forced_local: &BTreeSet<String>,
+    ) -> BTreeSet<String> {
+        let mut placed = BTreeSet::new();
+        if !self
+            .store
+            .orchestrator_settings()
+            .is_ok_and(|settings| settings.cloud_first)
+            || self.config.cloud_run.is_err()
+            || ensure_transfer_configured(&self.config.cloud).is_err()
+        {
+            return placed;
+        }
+        let mut room = self.overflow_room();
+        if room == 0 {
+            return placed;
+        }
+        let candidates = match self.store.cloud_first_candidates() {
+            Ok(candidates) => candidates,
+            Err(error) => {
+                self.config.diagnostics.error(
+                    "cloud",
+                    "cloud_first_unreadable",
+                    &[("error", &error.to_string())],
+                );
+                return placed;
+            }
+        };
+        for task_id in candidates {
+            if questions.contains(&task_id)
+                || suspended.contains(&task_id)
+                || forced_local.contains(&task_id)
+            {
+                continue;
+            }
+            let Ok(task) = self.store.get(&task_id) else {
+                continue;
+            };
+            if !matches!(dependencies_ready(&self.store, &task), Ok(true)) {
+                continue;
+            }
+            let project_id = task.contract.project_id.as_str();
+            let Ok(project) = self.store.get_project(project_id) else {
+                continue;
+            };
+            if project.is_in_place()
+                || !matches!(self.store.project_is_archived(project_id), Ok(false))
+            {
+                continue;
+            }
+            let Some(base) = task
+                .assignment
+                .and_then(|assignment| assignment.base_commit)
+            else {
+                continue;
+            };
+            let root = Path::new(&project.root_path);
+            if origin_repository_of(root).is_err() {
+                self.refuse_overflow(&task_id, "origin_repository");
+                continue;
+            }
+            match commit_on_origin(root, &base) {
+                Ok(true) => {}
+                Ok(false) => {
+                    self.refuse_overflow(&task_id, "base_not_pushed");
+                    continue;
+                }
+                Err(_) => continue,
+            }
+            match self
+                .store
+                .place_on_cloud(&task_id, &CloudPlacement::cloud_first(base))
+            {
+                Ok(true) => {
+                    placed.insert(task_id);
+                    room -= 1;
+                    if room == 0 {
+                        break;
+                    }
+                }
+                Ok(false) => {}
+                Err(error) => {
+                    self.config.diagnostics.error(
+                        "cloud",
+                        "cloud_first_placement_failed",
+                        &[("task_id", &task_id), ("error", &error.to_string())],
+                    );
+                }
+            }
+        }
+        placed
+    }
+
     /// One overflow pass (DPES-1296), run after the local launches and before cloud dispatch. It advances the dwell
     /// clocks, places the held tasks the cloud can take, and takes back placed tasks once the machine is clear.
     #[allow(clippy::too_many_arguments)]
@@ -1567,26 +1664,27 @@ fn held_back(
     if held.contains(task_id) || (!overflow_enabled && unrequested_placement(store, task_id)?) {
         return Ok(true);
     }
+    dependencies_ready(store, &task).map(|ready| !ready)
+}
+
+fn dependencies_ready(store: &SqliteStore, task: &TaskRecord) -> Result<bool, RpcError> {
     for dependency in &task.contract.dependencies {
         match store.get(dependency) {
             Ok(record) if record.state == TaskState::Succeeded => {}
             Ok(_) | Err(StoreError::NotFound(_)) | Err(StoreError::InvalidTaskId(_)) => {
-                return Ok(true)
+                return Ok(false)
             }
             Err(error) => return Err(map_store_error(error)),
         }
     }
-    Ok(false)
+    Ok(true)
 }
 
-/// Whether `task_id` is placed on the cloud with no cloud request row, so no run exists for it (DPES-1296).
+/// Whether a load-based placement has no cloud request row yet.
 fn unrequested_placement(store: &SqliteStore, task_id: &str) -> Result<bool, RpcError> {
-    if store
-        .cloud_placement(task_id)
-        .map_err(map_store_error)?
-        .is_none()
-    {
-        return Ok(false);
+    match store.cloud_placement(task_id).map_err(map_store_error)? {
+        Some(placement) if !placement.is_cloud_first() => {}
+        _ => return Ok(false),
     }
     Ok(store
         .cloud_request_uuid(task_id)
@@ -2009,17 +2107,35 @@ pub(super) fn submit_cloud_run_with<U: Uploader>(
         DispatchGate::Wait(_) => return,
         DispatchGate::Proceed => {}
     }
+    let cloud_first = placement
+        .as_ref()
+        .is_some_and(CloudPlacement::is_cloud_first);
     let failure = match launch(store, config, task_id, &task, placement.as_ref(), connect) {
         Ok(None) => return,
         Ok(Some(run_id)) => match start_submitted_run(store, config, task_id, &run_id) {
             Ok(_) => return,
             Err(error) => LaunchFailure::Fault(map_store_error(error)),
         },
-        Err(LaunchFailure::Refused(refusal)) if refusal.retryable() => return,
+        Err(LaunchFailure::Refused(refusal)) if refusal.retryable() && !cloud_first => return,
         Err(failure) => failure,
     };
-    // A placed task the cloud refused before any run existed goes back to the local queue (DPES-1296).
-    if let LaunchFailure::Refused(refusal) = &failure {
+    if cloud_first {
+        let fallback = match &failure {
+            LaunchFailure::Refused(CloudRefusal::AwaitingSettlement) => Ok(false),
+            LaunchFailure::Refused(refusal) => {
+                store.revert_refused_placement(task_id, refusal_code(refusal))
+            }
+            LaunchFailure::Fault(_) => {
+                store.revert_refused_placement(task_id, "cloud_preparation_failed")
+            }
+        };
+        if matches!(fallback, Ok(true)) {
+            return;
+        }
+        if matches!(&failure, LaunchFailure::Refused(refusal) if refusal.retryable()) {
+            return;
+        }
+    } else if let LaunchFailure::Refused(refusal) = &failure {
         if placement.is_some() && revert_refused_overflow(store, diag, task_id, refusal) {
             return;
         }
@@ -2186,18 +2302,17 @@ fn derive_submit(
     };
     // A placed task runs the agent, model and thinking level its consent names (DPES-1296).
     let (harness, model, thinking) = match placement {
-        Some(_) => match &contract.cloud_overflow {
-            Some(consent) => (
-                consent.agent.clone(),
-                Some(consent.model.clone()),
-                Some(consent.thinking.clone()),
-            ),
-            None => {
+        Some(placed) => {
+            let Some(consent) = CloudPlacement::consent(
+                Some(&placed.reason_json),
+                contract.cloud_overflow.as_ref(),
+            ) else {
                 return Err(LaunchFailure::Fault(RpcError::InvalidParamsDetail(
-                    "the placed task has no cloud overflow consent".to_owned(),
-                )))
-            }
-        },
+                    "the placed task has no cloud consent".to_owned(),
+                )));
+            };
+            (consent.agent, Some(consent.model), Some(consent.thinking))
+        }
         None => (
             contract.agent.clone(),
             contract

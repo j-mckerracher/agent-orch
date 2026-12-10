@@ -4,18 +4,11 @@
  * an unknown `placement` is `unrecognised`, never cloud or local; a missing or malformed reason is `null`; an
  * unknown `reason_code` is kept as text and worded generically by `cloudOverflowCopy`.
  */
-import type { PlacementReasonWire, TaskRecord } from "./types";
+import type { TaskRecord } from "./types";
 
-export type PlacementSource = "load" | "admission";
-
-export interface PlacementReason {
-  source: PlacementSource;
-  /** Any code the daemon sends. The copy module words the codes it knows and degrades the rest. */
-  reasonCode: string;
-  observed: number;
-  limit: number;
-  heldMs: number;
-}
+export type PlacementReason =
+  | { source: "cloud_first" }
+  | { source: "load" | "admission"; reasonCode: string; observed: number; limit: number; heldMs: number };
 
 /** The cloud agent, model and thinking a placed task runs with. */
 export interface PlacementTarget {
@@ -37,11 +30,14 @@ const isText = (value: unknown): value is string => typeof value === "string" &&
 
 /** The reason, or null when it is missing or does not have the wire shape. Never invents a number. */
 export function parsePlacementReason(value: unknown): PlacementReason | null {
-  if (typeof value !== "object" || value === null) return null;
-  const wire = value as Partial<PlacementReasonWire>;
-  if (wire.source !== "load" && wire.source !== "admission") return null;
-  if (!isText(wire.reason_code) || !isFiniteNumber(wire.observed) || !isFiniteNumber(wire.limit) || !isWholeMs(wire.held_ms)) return null;
-  return { source: wire.source, reasonCode: wire.reason_code, observed: wire.observed, limit: wire.limit, heldMs: wire.held_ms };
+  if (typeof value !== "object" || value === null || !("source" in value)) return null;
+  const { source } = value;
+  if (source === "cloud_first") return { source };
+  if (source !== "load" && source !== "admission") return null;
+  if (!("reason_code" in value && "observed" in value && "limit" in value && "held_ms" in value)) return null;
+  const { reason_code: reasonCode, observed, limit, held_ms: heldMs } = value;
+  if (!isText(reasonCode) || !isFiniteNumber(observed) || !isFiniteNumber(limit) || !isWholeMs(heldMs)) return null;
+  return { source, reasonCode, observed, limit, heldMs };
 }
 
 /** The target, or null when it is missing or any of its names is not text. */

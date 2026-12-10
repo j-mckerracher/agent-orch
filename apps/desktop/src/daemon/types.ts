@@ -192,13 +192,9 @@ export interface TaskStallWire {
 }
 
 /** Why a task runs on the cloud (DPES-1296). `observed` and `limit` are percents for cpu, memory and disk, and counts for running agents. */
-export interface PlacementReasonWire {
-  source: string;
-  reason_code: string;
-  observed: number;
-  limit: number;
-  held_ms: number;
-}
+export type PlacementReasonWire =
+  | { source: "cloud_first" }
+  | { source: "load" | "admission"; reason_code: string; observed: number; limit: number; held_ms: number };
 
 /** The cloud agent, model and thinking a placed task runs with (DPES-1296). `null` on a task that is not placed. */
 export interface PlacementTargetWire {
@@ -1401,6 +1397,7 @@ export interface SettingsWire {
   worker_limits?: WorkerLimitsWire;
   /** DPES-1296. Overflow to cloud: the daemon-wide switch, the wait before it, and the named cloud agent. Absent from an older daemon. */
   cloud_overflow?: CloudOverflowWire;
+  cloud_first?: boolean;
   /** Whether a local pull-request task that succeeds gets its branch pushed and a pull request opened. Absent from an older daemon. */
   auto_create_pull_requests?: boolean;
   /** Whether all orchestrators are paused from assigning work to agents. Absent from an older daemon. */
@@ -1519,6 +1516,7 @@ export interface SettingsPatchWire {
   low_battery_threshold_percent?: number | null;
   /** DPES-1296. Overflow to cloud, sent with `enabled`, `after_seconds`, or both. */
   cloud_overflow?: CloudOverflowPatchWire;
+  cloud_first?: boolean;
 }
 
 /** How long each kind of record is kept (DPES-1220). `null` is Forever, Off or Never, as the field's choices say. */

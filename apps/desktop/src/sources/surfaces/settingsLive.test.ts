@@ -284,4 +284,14 @@ describe("live D17 settings adapter", () => {
     await source.setGroups({ workPaused: true });
     expect(fake.callsTo("settings.set")[0]?.params).toEqual({ idempotency_key: expect.any(String), work_paused: true });
   });
+
+  it("reads and updates cloud-first dispatch independently of overflow", async () => {
+    const fake = new FakeDaemon();
+    fake.stub("settings.get", { ...WIRE, cloud_first: false });
+    fake.stub("settings.set", { ...WIRE, cloud_first: true });
+    const source = await settingsOf(fake);
+    expect(await source.get()).toMatchObject({ status: "ok", data: { cloudFirst: false } });
+    expect(await source.setGroups({ cloudFirst: true })).toMatchObject({ snapshot: { cloudFirst: true } });
+    expect(fake.callsTo("settings.set")[0]?.params).toEqual({ idempotency_key: expect.any(String), cloud_first: true });
+  });
 });

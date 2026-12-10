@@ -2877,13 +2877,17 @@ mod overflow_placement {
 
         /// Creates a queued local task of the project that consents to overflow, and returns its id.
         fn queued_task(&self, id: &str) -> String {
+            self.queue_task(id, TaskKind::Implement, false)
+        }
+
+        fn queue_task(&self, id: &str, kind: TaskKind, proposed: bool) -> String {
             let contract = TaskContract {
-                cloud_overflow: Some(consent()),
+                cloud_overflow: (!proposed).then(consent),
                 id: id.into(),
                 project_id: PROJECT.into(),
                 parent_id: None,
                 objective: "Add a unit test.".into(),
-                kind: TaskKind::Implement,
+                kind,
                 agent: "codex".into(),
                 dependencies: Vec::new(),
                 verification: VerificationPolicy::None,
@@ -2900,7 +2904,14 @@ mod overflow_placement {
             let assignment =
                 TaskAssignment::provisional(AssignmentProfile::Standard, &contract, &self.base)
                     .expect("a provisional assignment");
-            self.api.store.create(&contract, &assignment).unwrap();
+            if proposed {
+                self.api
+                    .store
+                    .create_from_orchestrator(&contract, &assignment)
+                    .unwrap();
+            } else {
+                self.api.store.create(&contract, &assignment).unwrap();
+            }
             self.api.store.transition(id, TaskEvent::Admit).unwrap();
             id.to_owned()
         }
@@ -3032,6 +3043,110 @@ mod overflow_placement {
             self.0.borrow_mut().push(run_id.to_owned());
             Ok(json!({}))
         }
+    }
+
+    #[test]
+    fn cloud_first_tries_eligible_proposals_without_a_local_load_hold_or_overflow_consent() {
+        let rig = Overflow::new();
+        rig.push_base();
+        let ready = rig.queue_task("first", TaskKind::Implement, true);
+        let manual = rig.queued_task("manual");
+        let scout = rig.queue_task("scout", TaskKind::Investigate, true);
+        let forced = rig.queue_task("forced", TaskKind::Implement, true);
+        let ambiguous = rig.queue_task("ambiguous", TaskKind::Implement, true);
+        let run_pass = || {
+            rig.executor.inner().place_cloud_first(
+                &BTreeSet::new(),
+                &BTreeSet::new(),
+                &BTreeSet::from([forced.clone()]),
+            )
+        };
+        assert!(run_pass().is_empty());
+        rig.api
+            .store
+            .update_orchestrator_settings(&SettingsPatch {
+                cloud_first: Some(true),
+                cloud_overflow_enabled: Some(false),
+                ..SettingsPatch::default()
+            })
+            .unwrap();
+        rig.api.store.set_cloud_overflow(PROJECT, false).unwrap();
+        assert_eq!(
+            run_pass(),
+            BTreeSet::from([ready.clone(), ambiguous.clone()])
+        );
+        assert_eq!(
+            rig.api
+                .store
+                .list_local_tasks()
+                .unwrap()
+                .into_iter()
+                .map(|task| task.contract.id)
+                .collect::<BTreeSet<_>>(),
+            BTreeSet::from([manual.clone(), scout, forced.clone()])
+        );
+        rig.pass(rig.start, &[], &[]);
+        assert!(rig.placement(&ready).is_some());
+        let uploader = rig.submit(&ready, || Err(http("invalid_request")));
+        assert_eq!(uploader.sent.borrow().len(), 1);
+        assert!(rig.placement(&ready).is_none());
+        rig.api
+            .store
+            .ensure_cloud_request(&ambiguous, &submit::new_request_id())
+            .unwrap();
+        rig.api
+            .store
+            .set_cloud_outcome_unknown(&ambiguous, true)
+            .unwrap();
+        rig.submit(&ambiguous, || Err(http("invalid_request")));
+        assert!(rig.placement(&ambiguous).is_some());
+        assert!(rig.api.store.cloud_outcome_unknown(&ambiguous).unwrap());
+        assert!(run_pass().is_empty());
+    }
+
+    #[test]
+    fn cloud_first_keeps_queued_messages_with_the_local_task() {
+        let rig = Overflow::new();
+        rig.push_base();
+        rig.api
+            .store
+            .update_orchestrator_settings(&SettingsPatch {
+                cloud_first: Some(true),
+                ..SettingsPatch::default()
+            })
+            .unwrap();
+        let before = rig.queue_task("message-before-placement", TaskKind::Implement, true);
+        let after = rig.queue_task("message-after-placement", TaskKind::Implement, true);
+        let reserved = rig.queue_task("message-after-reservation", TaskKind::Implement, true);
+        let queue_message = |id: &str| {
+            rig.api.store.queue_task_message(
+                id,
+                id,
+                "Use the new acceptance criteria.",
+                MessageAuthor::User,
+            )
+        };
+        queue_message(&before).unwrap();
+        let empty = BTreeSet::new();
+        assert_eq!(
+            rig.executor.inner().place_cloud_first(&empty, &empty, &empty),
+            BTreeSet::from([after.clone(), reserved.clone()])
+        );
+        queue_message(&after).unwrap();
+        let uploader = rig.submit(&after, || Ok(json!({"run_id": "unexpected"})));
+        assert_eq!(uploader.sent.borrow().len(), 0);
+        for id in [before, after] {
+            assert!(rig.placement(&id).is_none());
+            assert!(rig.api.store.has_undelivered_task_messages(&id).unwrap());
+        }
+        rig.api
+            .store
+            .ensure_cloud_request(&reserved, &submit::new_request_id())
+            .unwrap();
+        assert_eq!(
+            WaitError::of(&queue_message(&reserved).unwrap_err()),
+            Some(WaitError::CloudSubmitting)
+        );
     }
 
     #[test]

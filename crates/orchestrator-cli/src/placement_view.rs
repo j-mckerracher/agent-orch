@@ -41,13 +41,16 @@ const NOT_RECORDED: &str = "Placed on the cloud; the reason was not recorded.";
 /// The reason line for a task placed on the cloud, built from its stored reason JSON. The prefix follows the
 /// task's state. A missing or malformed reason gets the fixed sentence, with no numbers invented.
 pub fn reason_line(state: TaskState, reason_json: Option<&str>) -> String {
-    let Some(reason) = reason_json.and_then(parse_reason) else {
-        return NOT_RECORDED.to_owned();
-    };
     let prefix = match state {
         TaskState::Running => "Running in the cloud because",
         TaskState::Queued => "Queued for the cloud because",
         _ => "Placed on the cloud because",
+    };
+    if reason_json.is_some_and(orchestrator_store::CloudPlacement::cloud_first_reason) {
+        return format!("{prefix} the Workspace is set to try cloud first.");
+    }
+    let Some(reason) = reason_json.and_then(parse_reason) else {
+        return NOT_RECORDED.to_owned();
     };
     format!(
         "{prefix} {}. Held {}.",

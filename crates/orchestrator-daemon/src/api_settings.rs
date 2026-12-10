@@ -99,6 +99,8 @@ struct SetParams {
     /// default. A loosening, so only this user-only method sets it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     chat_pr_delivery: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    cloud_first: Option<bool>,
     /// DPES-1296: the daemon-wide cloud overflow switch (flat form). Set by the user only; off stops new placements.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     cloud_overflow_enabled: Option<bool>,
@@ -485,6 +487,7 @@ impl DaemonApi {
             && request.supervision.is_none()
             && request.wake_limits.is_none()
             && request.chat_pr_delivery.is_none()
+            && request.cloud_first.is_none()
             && request.cloud_overflow_enabled.is_none()
             && request.cloud_overflow_after_seconds.is_none()
             && request.cloud_overflow.is_none()
@@ -683,6 +686,7 @@ impl DaemonApi {
                     // `settings.set` never sets the mode.
                     mode: None,
                     chat_pr_delivery: request.chat_pr_delivery,
+                    cloud_first: request.cloud_first,
                     cloud_overflow_enabled,
                     cloud_overflow_after_seconds,
                     mcp: request
@@ -723,6 +727,9 @@ impl DaemonApi {
                 );
                 if let Some(value) = request.chat_pr_delivery {
                     fields.push(("chat_pr_delivery", value.to_string()));
+                }
+                if let Some(value) = request.cloud_first {
+                    fields.push(("cloud_first", value.to_string()));
                 }
                 if let Some(value) = cloud_overflow_enabled {
                     fields.push(("cloud_overflow_enabled", value.to_string()));
@@ -832,6 +839,9 @@ impl DaemonApi {
                     self.wake_executor();
                     self.poke_grant_matcher();
                 }
+                if saved.is_ok() && request.cloud_first.is_some() {
+                    self.wake_executor();
+                }
                 self.finish(saved, request.load.is_some(), &fields)
             },
         )
@@ -928,6 +938,7 @@ impl DaemonApi {
                 "daily_token_budget": settings.wake_limits.daily_tokens,
             },
             "chat_pr_delivery": settings.chat_pr_delivery,
+            "cloud_first": settings.cloud_first,
             "cloud_overflow": {
                 "enabled": settings.cloud_overflow_enabled,
                 "after_seconds": settings.cloud_overflow_after_seconds,

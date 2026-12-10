@@ -88,6 +88,7 @@ fn policy_replace() -> TaskReplacement {
             note: NOTE.into(),
             routed_request: None,
         }],
+        orchestrator_proposed: false,
         journal_policy_change: true,
         cloud_queue_limit: 100,
     }

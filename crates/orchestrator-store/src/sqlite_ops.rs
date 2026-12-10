@@ -1896,6 +1896,7 @@ pub(crate) async fn create_in(
     transaction: &mut Transaction<'_, Sqlite>,
     contract: &TaskContract,
     assignment: &TaskAssignment,
+    orchestrator_proposed: bool,
 ) -> Result<(), StoreError> {
     validate_contract(contract)?;
     validate_task_id(&contract.id)?;
@@ -1904,7 +1905,8 @@ pub(crate) async fn create_in(
     let contract_json = encode(contract)?;
     let assignment_json = encode(assignment)?;
     let inserted = sqlx::query(
-        "INSERT INTO tasks (id, project_id, parent_id, state, contract_json, version, assignment_json) VALUES (?, ?, ?, ?, ?, 1, ?) ON CONFLICT(id) DO NOTHING",
+        "INSERT INTO tasks (id, project_id, parent_id, state, contract_json, version, assignment_json, orchestrator_proposed) \
+         VALUES (?, ?, ?, ?, ?, 1, ?, ?) ON CONFLICT(id) DO NOTHING",
     )
     .bind(&contract.id)
     .bind(&contract.project_id)
@@ -1912,6 +1914,7 @@ pub(crate) async fn create_in(
     .bind(state)
     .bind(contract_json)
     .bind(assignment_json)
+    .bind(orchestrator_proposed)
     .execute(&mut **transaction)
     .await?;
     if inserted.rows_affected() == 0 {
@@ -1978,14 +1981,7 @@ impl Store for SqliteStore {
         contract: &TaskContract,
         assignment: &TaskAssignment,
     ) -> Result<(), StoreError> {
-        let contract = contract.clone();
-        let assignment = assignment.clone();
-        self.call(move |pool| async move {
-            let mut transaction = pool.begin_with("BEGIN IMMEDIATE").await?;
-            create_in(&mut transaction, &contract, &assignment).await?;
-            transaction.commit().await?;
-            Ok(())
-        })
+        self.create_task(contract, assignment, false)
     }
 
     fn get(&self, task_id: &str) -> Result<TaskRecord, StoreError> {
@@ -2355,6 +2351,55 @@ pub struct TaskSummary {
 }
 
 impl SqliteStore {
+    pub fn create_from_orchestrator(
+        &self,
+        contract: &TaskContract,
+        assignment: &TaskAssignment,
+    ) -> Result<(), StoreError> {
+        self.create_task(contract, assignment, true)
+    }
+
+    fn create_task(
+        &self,
+        contract: &TaskContract,
+        assignment: &TaskAssignment,
+        orchestrator_proposed: bool,
+    ) -> Result<(), StoreError> {
+        let contract = contract.clone();
+        let assignment = assignment.clone();
+        self.call(move |pool| async move {
+            let mut transaction = pool.begin_with("BEGIN IMMEDIATE").await?;
+            create_in(
+                &mut transaction,
+                &contract,
+                &assignment,
+                orchestrator_proposed,
+            )
+            .await?;
+            transaction.commit().await?;
+            Ok(())
+        })
+    }
+
+    pub fn cloud_first_candidates(&self) -> Result<Vec<String>, StoreError> {
+        let queued = encode(&TaskState::Queued)?;
+        self.call_read(move |pool| async move {
+            Ok(sqlx::query_scalar(
+                "SELECT tasks.id FROM tasks JOIN project_defaults USING (project_id) \
+                 WHERE tasks.state = ? AND tasks.orchestrator_proposed = 1 \
+                 AND COALESCE(tasks.placement, json_extract(tasks.contract_json, '$.execution_target')) = 'local' \
+                 AND tasks.overflow_ineligible = 0 AND json_extract(tasks.contract_json, '$.kind') = 'Implement' \
+                 AND NOT EXISTS (SELECT 1 FROM task_messages WHERE task_messages.task_id = tasks.id \
+                     AND task_messages.delivered_session_id IS NULL) \
+                 AND project_defaults.cloud_execution = 1 AND project_defaults.mode != 'local-only' \
+                 ORDER BY tasks.rowid",
+            )
+            .bind(queued)
+            .fetch_all(&pool)
+            .await?)
+        })
+    }
+
     /// Every task whose effective target is local, in task-id order. The local scheduler reads
     /// these and no other cloud-target record (DPES-882, DPES-1296).
     pub fn list_local_tasks(&self) -> Result<Vec<TaskRecord>, StoreError> {

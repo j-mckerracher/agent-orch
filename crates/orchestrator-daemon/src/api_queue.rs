@@ -49,7 +49,7 @@ use orchestrator_core::load_gate::LoadHold;
 use orchestrator_core::scheduler::{
     RejectionReason, SchedulerLimits, SchedulerSnapshot, StartGate, WaitingReason,
 };
-use orchestrator_store::{PlacedTask, TaskRecord};
+use orchestrator_store::{CloudPlacement, PlacedTask, TaskRecord};
 
 use super::*;
 
@@ -121,10 +121,12 @@ impl PlacementView {
             placement_wait: None,
             placement: Some("cloud"),
             placement_reason: reason_json.and_then(|json| serde_json::from_str(json).ok()),
-            placement_target: consent.map(|consent| PlacementTarget {
-                agent: consent.agent.clone(),
-                model: consent.model.clone(),
-                thinking: consent.thinking.clone(),
+            placement_target: CloudPlacement::consent(reason_json, consent).map(|consent| {
+                PlacementTarget {
+                    agent: consent.agent,
+                    model: consent.model,
+                    thinking: consent.thinking,
+                }
             }),
         }
     }
@@ -423,15 +425,18 @@ pub(super) fn build_snapshot(
                 .placed
                 .iter()
                 .filter(|placed| placed.record.state == TaskState::Running)
-                .map(|placed| RunningEntry {
-                    task_id: placed.record.contract.id.clone(),
-                    project_id: placed.record.contract.project_id.clone(),
-                    agent: placed.record.contract.cloud_overflow.as_ref().map_or_else(
-                        || placed.record.contract.agent.clone(),
-                        |consent| consent.agent.clone(),
-                    ),
-                    stalled: None,
-                    placement: PlacementView::of(placed),
+                .map(|placed| {
+                    let placement = PlacementView::of(placed);
+                    RunningEntry {
+                        task_id: placed.record.contract.id.clone(),
+                        project_id: placed.record.contract.project_id.clone(),
+                        agent: placement.placement_target.as_ref().map_or_else(
+                            || placed.record.contract.agent.clone(),
+                            |target| target.agent.clone(),
+                        ),
+                        stalled: None,
+                        placement,
+                    }
                 }),
         )
         .collect();

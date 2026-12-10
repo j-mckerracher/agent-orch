@@ -41,6 +41,7 @@ import { QuestionGroup, type QuestionGroupItem } from "./QuestionCard";
 import { useQuestions } from "../review/useQuestions";
 import { CliPermissionCard, useGrantHold } from "./CliPermissionCard";
 import { detectBlockedClisInEntries, GUARDED_CLIS_DEFAULT } from "../settings/cliPermissionsModel";
+import { CloudFirstSwitch } from "./CloudFirstSwitch";
 import { ConversationActions } from "./ConversationActions";
 import { ConversationTargetPicker } from "./ConversationTargetPicker";
 import { MonitoringChip } from "./MonitoringChip";
@@ -1128,6 +1129,9 @@ function Conversation({
             <CoordinatorStrip key={option.key} snapshot={transcript.status === "ok" ? transcript.data : null} />
           )}
         </ConversationActions>
+        {(!live || gate.can("settings")) && (
+          <CloudFirstSwitch canChange={!live || (gate.connected && gate.connection.approver)} />
+        )}
         <ReturnBrief />
       </header>
 

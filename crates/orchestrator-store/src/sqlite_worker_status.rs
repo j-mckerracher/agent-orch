@@ -285,6 +285,7 @@ pub enum WaitError {
     /// The task's record was pruned by retention (DPES-1220). Its agent session is gone, so it
     /// cannot be continued; a new task carries the work on.
     TaskPruned,
+    CloudSubmitting,
     /// A message with pictures reached a task that takes none in its state: a running, unstarted, verifying or
     /// pruned task takes its messages text-only. Nothing is written.
     PicturesNotQueueable,
@@ -304,6 +305,7 @@ impl fmt::Display for WaitError {
             Self::BadLine => "a status line or a worker question is not accepted",
             Self::NoSession => "the task has no agent session to continue",
             Self::TaskPruned => "the task was pruned by retention and cannot be continued",
+            Self::CloudSubmitting => "this task is already being sent to a cloud agent and cannot take a queued message",
             Self::PicturesNotQueueable => "pictures go only to a task waiting for its next message",
             Self::PicturesFull => {
                 "the pictures waiting for the task would take more than one frame's budget"
@@ -812,6 +814,19 @@ impl SqliteStore {
                 return Err(WaitError::TaskPruned.into());
             }
             let state = current_task_state(&mut transaction, &task_id).await?;
+            if matches!(state, TaskState::Queued | TaskState::Running) {
+                let cloud_submitting: bool = sqlx::query_scalar(
+                    "SELECT EXISTS (SELECT 1 FROM tasks JOIN cloud_requests ON cloud_requests.task_id = tasks.id \
+                     WHERE tasks.id = ? AND tasks.placement = 'cloud' \
+                     AND json_extract(tasks.placement_reason_json, '$.source') = 'cloud_first')",
+                )
+                .bind(&task_id)
+                .fetch_one(&mut *transaction)
+                .await?;
+                if cloud_submitting {
+                    return Err(WaitError::CloudSubmitting.into());
+                }
+            }
             if !images.is_empty() && !takes_pictures(&state) {
                 return Err(WaitError::PicturesNotQueueable.into());
             }

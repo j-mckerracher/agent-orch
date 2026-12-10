@@ -625,6 +625,7 @@ impl DaemonApi {
                 objective_id,
                 cancel,
                 replacements,
+                orchestrator_proposed: matches!(admission, Admission::Action { .. }),
                 journal_policy_change,
                 cloud_queue_limit: self.config.cloud_caps.max_queued,
             })

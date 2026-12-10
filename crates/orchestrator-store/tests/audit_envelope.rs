@@ -571,6 +571,7 @@ fn replace_task_by_policy(store: &SqliteStore, source: &str, replacement: &str) 
                 note: "execution policy changed".into(),
                 routed_request: None,
             }],
+            orchestrator_proposed: false,
             journal_policy_change: true,
             cloud_queue_limit: 100,
         })

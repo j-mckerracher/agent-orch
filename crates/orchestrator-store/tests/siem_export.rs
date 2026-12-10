@@ -380,6 +380,7 @@ fn synthetic_sensitive_content_never_reaches_the_receiver_on_any_attempt() {
                 note: NOTE.into(),
                 routed_request: None,
             }],
+            orchestrator_proposed: false,
             journal_policy_change: true,
             cloud_queue_limit: 100,
         })

@@ -598,7 +598,7 @@ fn machine_load(load: &LoadReading) -> String {
         .collect();
     let meters = meters.join(", ");
     if load.status.hold.is_some() {
-        format!("Machine load: gate closed. {meters}. New tasks wait until load drops.")
+        format!("Machine load: gate closed. {meters}. New local tasks wait until load drops.")
     } else {
         format!("Machine load: gate open. {meters}.")
     }
@@ -1117,27 +1117,28 @@ fn projects(store: &SqliteStore, roots: &dyn ProjectRoots) -> Block {
                 .collect();
             // The home directory's project is where the model puts a task whose project is
             // unclear. It comes first, so a long list never trims it away.
-            let home = store
-                .orchestrator_settings()
-                .ok()
-                .and_then(|settings| settings.home_directory);
+            let settings = store.orchestrator_settings().ok();
+            let home = settings
+                .as_ref()
+                .and_then(|settings| settings.home_directory.as_deref());
+            let cloud_first = settings
+                .as_ref()
+                .is_some_and(|settings| settings.cloud_first);
             projects.sort_by_key(|project| {
-                (
-                    home.as_deref() != Some(project.id.as_str()),
-                    !cloud_allowed.contains(&project.id),
-                )
+                let allowed = cloud_allowed.contains(&project.id) && !project.is_in_place();
+                (home != Some(project.id.as_str()), !allowed)
             });
-            let items: Vec<String> = projects
+            let mut items: Vec<String> = projects
                 .iter()
                 .map(|project| {
                     let mut notes = Vec::new();
                     if let Some(mode) = modes.get(&project.id) {
                         notes.push(format!("mode: {mode}"));
                     }
-                    if cloud_allowed.contains(&project.id) {
+                    if cloud_allowed.contains(&project.id) && !project.is_in_place() {
                         notes.push("cloud: allowed".to_owned());
                     }
-                    if home.as_deref() == Some(project.id.as_str()) {
+                    if home == Some(project.id.as_str()) {
                         notes
                             .push("home: where a task goes when no repository is clear".to_owned());
                     }
@@ -1155,8 +1156,24 @@ fn projects(store: &SqliteStore, roots: &dyn ProjectRoots) -> Block {
                     }
                 })
                 .collect();
+            let mut head = format!("Repositories ({}):", items.len());
+            if cloud_first {
+                head.push_str("\nCloud first is on. The daemon tries cloud before local for eligible implementation proposals. Investigations stay local.");
+                let visible = projects
+                    .iter()
+                    .take(REPOSITORY_LINES)
+                    .take_while(|project| {
+                        home == Some(project.id.as_str())
+                            || (cloud_allowed.contains(&project.id) && !project.is_in_place())
+                    })
+                    .count();
+                for row in items.drain(..visible) {
+                    head.push('\n');
+                    head.push_str(&row);
+                }
+            }
             Block {
-                head: format!("Repositories ({}):", items.len()),
+                head,
                 total: items.len(),
                 items,
                 rank: RANK_PROJECTS,
@@ -3267,6 +3284,32 @@ mod tests {
     }
 
     #[test]
+    fn cloud_first_keeps_repository_codes_when_no_ranked_rows_fit() {
+        let (_directory, store) = store();
+        let cloud = "/work/cloud";
+        let home = "/work/home";
+        let local = "/work/local";
+        for root in [cloud, local, home] {
+            make_project(&store, root, root, json!({}));
+        }
+        set_defaults_row(&store, cloud, "direct-pr", true);
+        store
+            .update_orchestrator_settings(&orchestrator_store::SettingsPatch {
+                cloud_first: Some(true),
+                home_directory: Some(Some(home.to_owned())),
+                ..Default::default()
+            })
+            .unwrap();
+        let repositories = projects(&store, &FakeRoots::new());
+        let budget = repositories.head.len() + more_len(repositories.total) + 1;
+        let snapshot = lay_out(vec![repositories], budget);
+        assert!(snapshot.contains(&project_label(cloud)), "{snapshot}");
+        assert!(snapshot.contains(&project_label(home)), "{snapshot}");
+        assert!(!snapshot.contains(&project_label(local)), "{snapshot}");
+        assert!(snapshot.len() <= budget, "{snapshot}");
+    }
+
+    #[test]
     fn project_settings_are_not_included() {
         let (_directory, store) = store();
         make_project(
@@ -3875,7 +3918,7 @@ mod tests {
         assert_eq!(
             load_line(&snapshot),
             "Machine load: gate closed. CPU 91 percent (limit 80), memory 62 percent \
-             (limit 85), disk unknown (limit 90). New tasks wait until load drops."
+             (limit 85), disk unknown (limit 90). New local tasks wait until load drops."
         );
 
         let open = fed(42.0, 61.0, Some(40.0));

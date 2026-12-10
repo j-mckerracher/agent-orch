@@ -1220,7 +1220,8 @@ impl ProposeExec {
                     self.unattended,
                 )?;
                 Self::cloud_guard(api, &checked.contract)?;
-                api.store.create(&checked.contract, &checked.assignment)?;
+                api.store
+                    .create_from_orchestrator(&checked.contract, &checked.assignment)?;
                 (true, checked.contract.execution_target)
             }
         };

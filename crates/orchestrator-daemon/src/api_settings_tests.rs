@@ -596,6 +596,34 @@ fn settings_set_stores_the_retention_group_and_settings_get_returns_it() {
 }
 
 #[test]
+fn cloud_first_is_off_by_default_and_can_be_changed_without_touching_overflow() {
+    let directory = tempfile::tempdir().unwrap();
+    let api = DaemonApi::new(directory.path()).unwrap();
+    assert_eq!(get(&api)["cloud_first"], false);
+    let overflow = get(&api)["cloud_overflow"].clone();
+    let enabled = api
+        .dispatch(
+            "settings.set",
+            json!({"idempotency_key": "cloud-first-on", "cloud_first": true}),
+        )
+        .unwrap();
+    assert_eq!(enabled["cloud_first"], true);
+    assert_eq!(enabled["cloud_overflow"], overflow);
+    drop(api);
+
+    let restarted = DaemonApi::new(directory.path()).unwrap();
+    assert_eq!(get(&restarted)["cloud_first"], true);
+    let disabled = restarted
+        .dispatch(
+            "settings.set",
+            json!({"idempotency_key": "cloud-first-off", "cloud_first": false}),
+        )
+        .unwrap();
+    assert_eq!(disabled["cloud_first"], false);
+    assert_eq!(disabled["cloud_overflow"], overflow);
+}
+
+#[test]
 fn the_unattended_worker_and_auto_pr_settings_round_trip_apply_live_and_survive_a_restart() {
     let directory = tempfile::tempdir().unwrap();
     let api = DaemonApi::new(directory.path()).unwrap();

@@ -2341,14 +2341,15 @@ impl DaemonApi {
             .as_ref()
             .and_then(|placed| serde_json::from_str::<Value>(&placed.reason_json).ok())
             .unwrap_or(Value::Null);
-        value["placement_target"] = match (&placement, &record.contract.cloud_overflow) {
-            (Some(_), Some(consent)) => json!({
-                "agent": consent.agent,
-                "model": consent.model,
-                "thinking": consent.thinking,
-            }),
-            _ => Value::Null,
-        };
+        value["placement_target"] = placement
+            .as_ref()
+            .and_then(|placed| {
+                orchestrator_store::CloudPlacement::consent(
+                    Some(&placed.reason_json),
+                    record.contract.cloud_overflow.as_ref(),
+                )
+            })
+            .map_or(Value::Null, |consent| json!(consent));
         let delivery = self
             .store
             .delivery_record(&record.contract.id)
@@ -3823,6 +3824,7 @@ fn map_wait_error(error: StoreError) -> RpcError {
             | WaitError::TaskPruned,
         ) => RpcError::Conflict,
         Some(WaitError::BadLine) => RpcError::InvalidParams,
+        Some(error @ WaitError::CloudSubmitting) => RpcError::InvalidParamsDetail(error.to_string()),
         Some(WaitError::PicturesNotQueueable) => {
             RpcError::InvalidParamsDetail(conversation_images::task_images_not_queueable_message())
         }
