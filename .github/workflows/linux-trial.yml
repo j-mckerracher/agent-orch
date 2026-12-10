@@ -1,0 +1,118 @@
+name: linux trial
+
+# A trial, not a gate: do the Rust workspace's tests build and pass on Linux? If they do, the Windows and macOS legs
+# that only repeat portable tests can move to Linux, which costs a fraction per minute. No branch protection rule
+# requires this check, and a failing test does not fail it: the job lists the failed tests in its summary and warns.
+# It runs nightly, on demand, and on a pull request that edits this file. See docs/release-ci.md.
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/linux-trial.yml
+  schedule:
+    - cron: "41 4 * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: linux-trial-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tests:
+    name: "linux trial: ${{ matrix.leg.name }}"
+    runs-on: ubuntu-24.04
+    # The daemon leg took 100 minutes on its first run.
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        # The daemon and store crates hold most of the test time, so each gets its own leg.
+        leg:
+          - { name: daemon, args: "-p orchestrator-daemon" }
+          - { name: store, args: "-p orchestrator-store" }
+          - { name: rest, args: "--workspace --exclude orchestrator-daemon --exclude orchestrator-store" }
+    permissions:
+      contents: read
+    env:
+      CI: "true"
+      RUST_TOOLCHAIN: "1.96.0"
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_TERM_COLOR: never
+      RUST_BACKTRACE: "1"
+    steps:
+      # Tests commit into scratch repositories, and git on the hosted Linux image has no identity: "Author identity unknown".
+      - name: Configure git
+        run: |
+          git config --global user.name "linux trial"
+          git config --global user.email "linux-trial@users.noreply.github.com"
+
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22.20.0
+          package-manager-cache: false
+
+      - name: Install Rust
+        run: |
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --no-self-update
+          rustup default "$RUST_TOOLCHAIN"
+          rustc -Vv
+          cargo -V
+
+      # The pinned treehouse release for the tests that lease worktrees. prepare-treehouse-sidecar.mjs pins only the
+      # packaged platforms, so the Linux archive is checked here against the pinned upstream checksums.txt.
+      - name: Fetch pinned treehouse
+        env:
+          PIN_DIR: apps/desktop/src-tauri/sidecars/treehouse
+        run: |
+          pin="$PIN_DIR/treehouse-pin.json"
+          echo "$(jq -r .checksumsSha256 "$pin")  $PIN_DIR/checksums.txt" | sha256sum -c -
+          archive="treehouse-v$(jq -r .version "$pin")-linux-amd64.tar.gz"
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/$archive" "$(jq -r .distBase "$pin")$archive"
+          (cd "$RUNNER_TEMP" && grep "  $archive\$" "$GITHUB_WORKSPACE/$PIN_DIR/checksums.txt" | sha256sum -c -)
+          mkdir -p "$RUNNER_TEMP/treehouse"
+          tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP/treehouse" treehouse
+          TREEHOUSE_NO_UPDATE_CHECK=1 "$RUNNER_TEMP/treehouse/treehouse" --version
+          echo "AGENT_ORCH_TREEHOUSE_PROGRAM=$RUNNER_TEMP/treehouse/treehouse" >> "$GITHUB_ENV"
+
+      # Not report-only: a leg that does not build has measured nothing, so it fails.
+      - name: Build the tests
+        env:
+          LEG_ARGS: ${{ matrix.leg.args }}
+        run: |
+          read -ra leg_args <<< "$LEG_ARGS"
+          CARGO_TARGET_DIR="$RUNNER_TEMP/target" cargo test --locked --no-run "${leg_args[@]}"
+
+      - name: Tests
+        env:
+          LEG: ${{ matrix.leg.name }}
+          LEG_ARGS: ${{ matrix.leg.args }}
+        run: |
+          read -ra leg_args <<< "$LEG_ARGS"
+          log="$RUNNER_TEMP/cargo-test.log"
+          set +e
+          CARGO_TARGET_DIR="$RUNNER_TEMP/target" cargo test --locked --no-fail-fast "${leg_args[@]}" 2>&1 | tee "$log"
+          status=${PIPESTATUS[0]}
+          set -e
+          failed=$(sed -nE 's/^test (.+) \.\.\. FAILED$/\1/p' "$log" | sort -u)
+          {
+            echo "## Linux trial: $LEG"
+            echo
+            echo "cargo test exit code: $status"
+            if [ -n "$failed" ]; then
+              echo
+              echo "Failed tests:"
+              echo
+              while read -r name; do echo "- \`$name\`"; done <<< "$failed"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [ "$status" != 0 ]; then echo "::warning title=linux trial ($LEG)::cargo test exited $status; the job summary lists the failed tests"; fi

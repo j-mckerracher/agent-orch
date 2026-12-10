@@ -12,12 +12,17 @@
 //       reads the needs context from NEEDS (JSON) and fails unless every job agrees with the selection
 //   node scripts/ci/windows-jobs.mjs macos-gates <job-id>
 //       the gate names one macOS job runs
+//   node scripts/ci/windows-jobs.mjs macos-env <job-id>
+//       the KEY=value environment one macOS job runs its gates with
+//   node scripts/ci/windows-jobs.mjs macos-cache <job-id>
+//       restore=true|false and save=true|false for $GITHUB_OUTPUT: whether the job restores and saves the macOS Cargo cache
 //
 // Only a pull request is classified by its changed files: a docs-only change runs no group, and any other change runs
 // every group. A follow-up push (`synchronize`) runs the groups that its delta since the last green run reaches instead
 // (scripts/ci/pr-delta.mjs). Every other event (a push to main, a manual run, a release call) runs every Windows gate.
 // The harness job always runs. A job that is not selected is skipped, and the aggregator accepts a skipped job only when
-// its group was not selected; a selected job must succeed.
+// its group was not selected; a selected job must succeed. A pull request runs only the `pr` macOS legs unless it carries
+// the MACOS_LABEL label.
 import { execFileSync } from "node:child_process";
 import { appendFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
@@ -68,29 +73,32 @@ export const JOBS = [
   { id: "desktop-package", group: "package", gates: ["desktop-npm-ci", "desktop-package-win"] },
 ];
 
-// The macOS native gates, split into parallel legs so every leg completes within the 5-minute budget.
-// `daemon-tests` and `store-tests` run as sharded matrix legs (`env.DAEMON_TEST_SHARD` / `env.STORE_TEST_SHARD`).
-// A job runs when any of its groups is selected, by the same rules as the Windows jobs.
+// The macOS native gates, split into parallel legs. `daemon-tests` and `store-tests` run as sharded matrix legs
+// (`env.DAEMON_TEST_SHARD` / `env.STORE_TEST_SHARD`). A job runs when any of its groups is selected, by the same rules
+// as the Windows jobs. Fewer, longer legs cost less: each leg pays for its own runner start, checkout and build.
+// `pr: true`: the leg runs a gate that no Windows job runs, so a pull request runs it without the MACOS_LABEL label.
+// `cache`: "restore" (the default) restores the shared macOS Cargo cache, "save" also saves it from a push to main,
+// "none" skips it (the leg builds no Rust).
 export const MACOS_JOBS = [
-  ...Array.from({ length: 14 }, (_, i) => ({
+  ...Array.from({ length: 7 }, (_, i) => ({
     id: `daemon-unit-${i + 1}`,
     groups: ["engine"],
     gates: ["daemon-tests"],
-    env: { DAEMON_TEST_SHARD: `unit:${i + 1}/14` },
+    env: { DAEMON_TEST_SHARD: `unit:${i + 1}/7` },
+    ...(i === 0 && { cache: "save" }),
   })),
-  { id: "daemon-conv-1", groups: ["engine"], gates: ["daemon-tests"], env: { DAEMON_TEST_SHARD: "conv:1/2" } },
-  { id: "daemon-conv-2", groups: ["engine"], gates: ["daemon-tests"], env: { DAEMON_TEST_SHARD: "conv:2/2" } },
+  { id: "daemon-conv", groups: ["engine"], gates: ["daemon-tests"], env: { DAEMON_TEST_SHARD: "conv:1/1" } },
   {
     id: "daemon-int",
     groups: ["engine"],
     gates: ["daemon-tests", "daemon-lifecycle", "coordinator-review-tests"],
     env: { DAEMON_TEST_SHARD: "other" },
   },
-  ...Array.from({ length: 7 }, (_, i) => ({
+  ...Array.from({ length: 4 }, (_, i) => ({
     id: `store-${i + 1}`,
     groups: ["engine"],
     gates: ["store-tests"],
-    env: { STORE_TEST_SHARD: `${i + 1}/7` },
+    env: { STORE_TEST_SHARD: `${i + 1}/4` },
   })),
   {
     id: "crates",
@@ -100,21 +108,26 @@ export const MACOS_JOBS = [
       "lock-takeover-test", "diagnostics-tests", "runtime-command-line-tests", "cli-command-line-tests", "clippy-scoped",
     ],
   },
-  { id: "workspace-1", groups: ["engine"], gates: ["workspace-tests"], env: { WORKSPACE_TEST_SHARD: "1/2" } },
-  { id: "workspace-2", groups: ["engine"], gates: ["workspace-tests"], env: { WORKSPACE_TEST_SHARD: "2/2" } },
+  { id: "workspace-1", groups: ["engine"], gates: ["workspace-tests"], env: { WORKSPACE_TEST_SHARD: "1/2" }, pr: true },
+  { id: "workspace-2", groups: ["engine"], gates: ["workspace-tests"], env: { WORKSPACE_TEST_SHARD: "2/2" }, pr: true },
   {
     id: "desktop-ui",
     groups: ["desktop"],
     gates: ["desktop-npm-ci", "desktop-tsc", "desktop-build", "desktop-vitest", "desktop-geometry"],
+    pr: true,
+    cache: "none",
   },
-  { id: "desktop-e2e", groups: ["desktop", "engine"], gates: ["daemon-build", "desktop-npm-ci", "desktop-e2e"] },
+  { id: "desktop-e2e", groups: ["desktop", "engine"], gates: ["daemon-build", "desktop-npm-ci", "desktop-e2e"], pr: true },
   {
     id: "tauri",
     groups: ["tauri"],
     gates: ["desktop-npm-ci", "desktop-build", "tauri-build", "tauri-tests", "tauri-clippy-clean", "tauri-clippy"],
   },
-  { id: "desktop-package", groups: ["package"], gates: ["desktop-npm-ci", "desktop-package-mac"] },
+  { id: "desktop-package", groups: ["package"], gates: ["desktop-npm-ci", "desktop-package-mac"], pr: true },
 ];
+
+// The label that makes a pull request run every selected macOS leg.
+export const MACOS_LABEL = "ci:macos";
 
 export const GROUPS = ["engine", "tauri", "desktop", "package", "smoke"];
 
@@ -145,8 +158,51 @@ export function groupOutputs(picked, smokeEnabled = USAGE_SMOKE.enabled) {
   return Object.fromEntries(GROUPS.map((group) => [group, group === "smoke" ? picked.smoke && smokeEnabled : picked[group]]));
 }
 
-// The macOS jobs that the group outputs select, in table order.
-export const macosJobs = (outputs) => MACOS_JOBS.filter((job) => job.groups.some((g) => outputs[g])).map((job) => job.id);
+// The macOS jobs that the group outputs select, in table order. With `all` false, only the `pr` legs.
+export const macosJobs = (outputs, all = true) =>
+  MACOS_JOBS.filter((job) => job.groups.some((g) => outputs[g]) && (all || job.pr)).map((job) => job.id);
+
+// The macOS legs one run starts. `outputs` are the Windows group outputs, which a follow-up push narrows to its delta.
+// A pull request with MACOS_LABEL runs every leg its whole change set reaches instead, so a label added after a green
+// run still covers what the earlier pushes changed. Without the label it runs only the `pr` legs. Labels that cannot be
+// read (null) keep every selected leg: a lost label must not drop coverage.
+export function macosSelection({ eventName, changedFiles, outputs, labels }) {
+  if (eventName !== "pull_request") return { jobs: macosJobs(outputs), reason: "every selected leg" };
+  if (labels === null) return { jobs: macosJobs(outputs), reason: "every selected leg (the labels could not be read)" };
+  if (labels.includes(MACOS_LABEL)) {
+    return { jobs: macosJobs(groupOutputs(selectGroups({ eventName, changedFiles }))), reason: `every leg the change set reaches (${MACOS_LABEL})` };
+  }
+  return {
+    jobs: macosJobs(outputs, false),
+    reason: `only the legs no Windows job covers; add the ${MACOS_LABEL} label and re-run for every leg`,
+  };
+}
+
+const macosJob = (id) => {
+  const job = MACOS_JOBS.find((j) => j.id === id);
+  if (!job) throw new Error(`unknown macOS job '${id}'`);
+  return job;
+};
+
+// The names of a pull request's labels, read live so that a re-run sees a label added after the push.
+// Null when they cannot be read.
+export async function pullRequestLabels({ repo, prNumber, token, fetchImpl = fetch }) {
+  if (!repo || !prNumber) return null;
+  try {
+    const response = await fetchImpl(`https://api.github.com/repos/${repo}/issues/${prNumber}/labels?per_page=100`, {
+      headers: {
+        Accept: "application/vnd.github+json",
+        Authorization: `Bearer ${token}`,
+        "X-GitHub-Api-Version": "2022-11-28",
+      },
+      signal: AbortSignal.timeout(15_000),
+    });
+    if (!response.ok) return null;
+    return (await response.json()).map((label) => label.name);
+  } catch {
+    return null;
+  }
+}
 
 // The verdict over the needs context of the `gates (windows)` aggregator.
 export function windowsVerdict(needs) {
@@ -227,9 +283,10 @@ async function cli(argv) {
     const baselineChangedFiles = delta.baseline && baseSha
       ? changedFilesFromGit(process.cwd(), `${baseSha}...${delta.baseline}`, null)
       : undefined;
+    const changedFiles = pullRequest ? changedFilesFromGit() : null;
     const picked = selectGroups({
       eventName,
-      changedFiles: pullRequest ? changedFilesFromGit() : null,
+      changedFiles,
       eventAction,
       deltaFiles: delta.files,
       baselineChangedFiles,
@@ -237,7 +294,14 @@ async function cli(argv) {
     process.stderr.write(`${picked.reason}\n`);
     const outputs = groupOutputs(picked);
     for (const group of GROUPS) process.stdout.write(`${group}=${outputs[group]}\n`);
-    process.stdout.write(`macos=${JSON.stringify(macosJobs(outputs))}\n`);
+    const labels = pullRequest ? await pullRequestLabels({
+      repo: optionalValue(rest, "--repo"),
+      prNumber: optionalValue(rest, "--pr"),
+      token: process.env.GH_TOKEN ?? process.env.GITHUB_TOKEN,
+    }) : null;
+    const macos = macosSelection({ eventName, changedFiles, outputs, labels });
+    process.stderr.write(`macOS: ${macos.reason}\n`);
+    process.stdout.write(`macos=${JSON.stringify(macos.jobs)}\n`);
     return 0;
   }
   if (command === "gates") {
@@ -247,15 +311,16 @@ async function cli(argv) {
     return 0;
   }
   if (command === "macos-gates") {
-    const job = MACOS_JOBS.find((j) => j.id === rest[0]);
-    if (!job) throw new Error(`unknown macOS job '${rest[0]}'`);
-    process.stdout.write(`${job.gates.join(",")}\n`);
+    process.stdout.write(`${macosJob(rest[0]).gates.join(",")}\n`);
     return 0;
   }
   if (command === "macos-env") {
-    const job = MACOS_JOBS.find((j) => j.id === rest[0]);
-    if (!job) throw new Error(`unknown macOS job '${rest[0]}'`);
-    for (const [k, v] of Object.entries(job.env ?? {})) process.stdout.write(`${k}=${v}\n`);
+    for (const [k, v] of Object.entries(macosJob(rest[0]).env ?? {})) process.stdout.write(`${k}=${v}\n`);
+    return 0;
+  }
+  if (command === "macos-cache") {
+    const cache = macosJob(rest[0]).cache ?? "restore";
+    process.stdout.write(`restore=${cache !== "none"}\nsave=${cache === "save"}\n`);
     return 0;
   }
   if (command === "verdict") {
@@ -265,7 +330,7 @@ async function cli(argv) {
     if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, table);
     return verdict.ok ? 0 : 1;
   }
-  throw new Error("usage: windows-jobs.mjs select --event <name> | gates <job-id> | verdict | macos-gates <job-id> | macos-env <job-id>");
+  throw new Error("usage: windows-jobs.mjs select --event <name> | gates <job-id> | verdict | macos-gates <job-id> | macos-env <job-id> | macos-cache <job-id>");
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {

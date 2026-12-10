@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { gatesFor } from "./gates.mjs";
-import { GROUPS, JOBS, MACOS_JOBS, USAGE_SMOKE, groupOutputs, macosJobs, selectGroups, windowsVerdict } from "./windows-jobs.mjs";
+import { GROUPS, JOBS, MACOS_JOBS, USAGE_SMOKE, groupOutputs, macosJobs, macosSelection, pullRequestLabels, selectGroups, windowsVerdict } from "./windows-jobs.mjs";
 
 const ALL = { engine: true, tauri: true, desktop: true, package: true, smoke: true };
 const NONE = { engine: false, tauri: false, desktop: false, package: false, smoke: false };
@@ -170,6 +170,41 @@ test("the macOS jobs follow the selected groups", () => {
   assert.deepEqual(legs(["crates/orchestrator-daemon/src/main.rs"]), allMacIds, "an engine crate");
   assert.deepEqual(legs(["scripts/ci/gates.mjs"]), allMacIds, "the harness");
   assert.deepEqual(legs(["apps/desktop/src-tauri/sidecars/codeburn/x.mjs"]), allMacIds, "a pinned sidecar");
+});
+
+// Without the label a pull request skips the macOS legs that only repeat Windows gates. A gate that no Windows job
+// runs must still run in one of the legs it keeps, or a pull request would merge it untested.
+test("a pull request without the label keeps every macOS gate that no Windows job runs", () => {
+  const windowsGates = new Set(JOBS.flatMap((j) => j.gates));
+  const outputs = groupOutputs(selectGroups({ eventName: "pull_request", changedFiles: ["crates/orchestrator-daemon/src/main.rs"] }), true);
+  const kept = macosJobs(outputs, false);
+  const keptGates = new Set(MACOS_JOBS.filter((j) => kept.includes(j.id)).flatMap((j) => j.gates));
+  for (const gate of MACOS_JOBS.flatMap((j) => j.gates)) {
+    if (!windowsGates.has(gate)) assert.ok(keptGates.has(gate), `${gate} runs in no Windows job and no pull-request macOS leg`);
+  }
+  assert.ok(kept.length < macosJobs(outputs, true).length, "the label adds no leg");
+  assert.deepEqual(macosJobs(groupOutputs(selectGroups({ eventName: "pull_request", changedFiles: ["docs/cli.md"] }), true), false), []);
+});
+
+test("unreadable labels are null, so the select command runs every macOS leg", async () => {
+  const reply = (ok, body) => async () => ({ ok, json: async () => body });
+  assert.deepEqual(await pullRequestLabels({ repo: "o/r", prNumber: "1", fetchImpl: reply(true, [{ name: "ci:macos" }]) }), ["ci:macos"]);
+  assert.equal(await pullRequestLabels({ repo: "o/r", prNumber: "1", fetchImpl: reply(false, {}) }), null);
+  assert.equal(await pullRequestLabels({ repo: "o/r", prNumber: "1", fetchImpl: async () => { throw new Error("offline"); } }), null);
+});
+
+// A green run without the label is the baseline of the next push. Adding the label and pushing a docs fix must still run
+// the macOS legs for the code the earlier pushes changed, not only for the docs delta.
+test("a label added after a green run covers the whole change set, not the latest delta", () => {
+  const changedFiles = ["crates/orchestrator-daemon/src/main.rs", "docs/cli.md"];
+  const picked = selectGroups({ eventName: "pull_request", changedFiles, eventAction: "synchronize", deltaFiles: ["docs/cli.md"] });
+  const outputs = groupOutputs(picked, true);
+  assert.equal(outputs.engine, false, "the docs delta alone selects no engine group");
+  const select = (labels) => macosSelection({ eventName: "pull_request", changedFiles, outputs, labels }).jobs;
+  assert.deepEqual(select(["ci:macos"]), macosJobs(groupOutputs(selectGroups({ eventName: "pull_request", changedFiles }))));
+  assert.ok(select(["ci:macos"]).includes("daemon-unit-1"));
+  assert.deepEqual(select([]), macosJobs(outputs, false));
+  assert.deepEqual(select(null), macosJobs(outputs), "unreadable labels keep every selected leg");
 });
 
 test("the workflow has a job for each table entry and an aggregator that waits for all of them", () => {
