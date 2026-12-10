@@ -21,11 +21,17 @@ pub fn open_external_url(url: String) -> Result<(), String> {
     launch_browser(parsed.as_str())
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(unix)]
 fn launch_browser(url: &str) -> Result<(), String> {
-    Command::new("/usr/bin/open")
-        .arg("--")
-        .arg(url)
+    #[cfg(target_os = "macos")]
+    let mut cmd = {
+        let mut c = Command::new("/usr/bin/open");
+        c.arg("--");
+        c
+    };
+    #[cfg(not(target_os = "macos"))]
+    let mut cmd = Command::new("xdg-open");
+    cmd.arg(url)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -41,18 +47,6 @@ fn launch_browser(url: &str) -> Result<(), String> {
     Command::new("rundll32")
         .args(["url.dll,FileProtocolHandler", url])
         .creation_flags(CREATE_NO_WINDOW)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .map(|_| ())
-        .map_err(|_| "Could not open the default browser.".to_owned())
-}
-
-#[cfg(all(unix, not(target_os = "macos")))]
-fn launch_browser(url: &str) -> Result<(), String> {
-    Command::new("xdg-open")
-        .arg(url)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
