@@ -163,9 +163,16 @@ fn recent_shows_the_amendment_until_retract_holds_the_task_again() {
 #[test]
 fn an_amendment_queues_once_after_delivery_but_a_running_worker_cannot_be_retracted_in_place() {
     use orchestrator_core::task::{Session, SessionState, WaitReason};
+    use orchestrator_store::SettingsPatch;
 
     let (_directory, api) = new_api();
     register_project(&api, ALPHA);
+    api.store
+        .update_orchestrator_settings(&SettingsPatch {
+            default_task_permission: Some(PermissionLevel::Restricted),
+            ..SettingsPatch::default()
+        })
+        .unwrap();
     let task = super::actions_task_tests::running_task(&api, "revision-delivery");
     wait_for_decision(&api, &task, "q-revision", "Where should I ship?");
     call(

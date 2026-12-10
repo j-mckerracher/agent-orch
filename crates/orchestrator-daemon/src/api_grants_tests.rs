@@ -187,7 +187,10 @@ fn grants_create_replays_by_key_and_list_shows_the_policy() {
             "project.remove",
             "task.cancel",
             "task.revise",
-            "task.discard"
+            "task.discard",
+            "task.cancel_open",
+            "task.interrupt",
+            "workstream.remove_task"
         ])
     );
     let one = call(&api, "grants.list", json!({"limit": 1})).unwrap();

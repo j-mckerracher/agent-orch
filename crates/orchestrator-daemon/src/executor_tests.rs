@@ -5945,6 +5945,7 @@ mod steer_paths {
         store: Arc<SqliteStore>,
         task_id: String,
         monitor: thread::JoinHandle<Result<MonitorOutcome, String>>,
+        _fixture: Fixture,
     }
 
     fn start(task_id: &str, handle: SteerHandle) -> Running {
@@ -6052,6 +6053,7 @@ mod steer_paths {
             store,
             task_id: task_id.to_owned(),
             monitor,
+            _fixture: fixture,
         }
     }
 

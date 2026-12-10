@@ -3345,6 +3345,7 @@ fn a_restarted_daemon_with_a_new_secret_refuses_the_old_one() {
 #[test]
 fn the_approver_secret_is_not_in_the_log_a_snapshot_or_any_error() {
     let layout = Layout::new();
+    seed_project(&layout);
     let secret = layout.approver().to_wire();
     assert_eq!(secret.len(), 64);
     let reply_file = script(&layout, &format!("Held.\n{}", block_titled("Secret work")));

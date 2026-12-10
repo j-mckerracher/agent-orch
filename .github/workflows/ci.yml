@@ -27,7 +27,13 @@ jobs:
   approve:
     name: Approve PR CI
     # GitHub already holds workflows triggered by the release-please GITHUB_TOKEN for approval.
-    if: github.event_name == 'pull_request' && !(github.actor == 'github-actions[bot]' && github.head_ref == 'release-please--branches--main')
+    # 41898282 is github-actions[bot]. Keep this exception in sync with the one in changes.
+    if: >-
+      github.event_name == 'pull_request' &&
+      !(github.event.sender.id == 41898282 &&
+        github.event.pull_request.user.id == 41898282 &&
+        github.event.pull_request.head.repo.full_name == github.repository &&
+        github.head_ref == 'release-please--branches--main')
     runs-on: ubuntu-slim
     timeout-minutes: 2
     permissions: {}
@@ -45,7 +51,10 @@ jobs:
       (needs.approve.result == 'success' ||
        (needs.approve.result == 'skipped' &&
         (github.event_name != 'pull_request' ||
-         (github.actor == 'github-actions[bot]' && github.head_ref == 'release-please--branches--main'))))
+         (github.event.sender.id == 41898282 &&
+          github.event.pull_request.user.id == 41898282 &&
+          github.event.pull_request.head.repo.full_name == github.repository &&
+          github.head_ref == 'release-please--branches--main'))))
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:

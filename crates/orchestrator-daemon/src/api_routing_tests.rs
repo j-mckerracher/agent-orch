@@ -166,7 +166,10 @@ fn a_sub_workstream_snapshot_hides_the_splitting_kinds_and_a_top_level_one_keeps
 
 #[test]
 fn a_workstream_conversation_creates_only_its_own_sub_workstream() {
-    let create = r#"{"kind": "workstream.create", "title": "Child", "repositories": ["p-3fa9c1d2"]}"#;
+    let repository = project_code(ALPHA);
+    let create = format!(
+        r#"{{"kind": "workstream.create", "title": "Child", "repositories": ["{repository}"]}}"#
+    );
     let held = format!("```mcao-actions\n{{\"mcao_actions\": 1, \"actions\": [{create}]}}\n```");
     // A sub-workstream asks for a third level and is refused as the depth cap.
     let parsed = parse_block(&held, BlockScope::SubWorkstream("w-own")).unwrap();
@@ -180,8 +183,9 @@ fn a_workstream_conversation_creates_only_its_own_sub_workstream() {
         [BlockError::DepthCapReached]
     );
     // A top-level workstream may not name another workstream as the parent.
-    let foreign =
-        r#"{"kind": "workstream.create", "title": "Child", "repositories": ["p-3fa9c1d2"], "parent_workstream_id": "w-other"}"#;
+    let foreign = format!(
+        r#"{{"kind": "workstream.create", "title": "Child", "repositories": ["{repository}"], "parent_workstream_id": "w-other"}}"#
+    );
     let held = format!("```mcao-actions\n{{\"mcao_actions\": 1, \"actions\": [{foreign}]}}\n```");
     let parsed = parse_block(&held, BlockScope::Workstream("w-own")).unwrap();
     assert_eq!(
@@ -195,13 +199,14 @@ fn a_workstream_conversation_creates_only_its_own_sub_workstream() {
 
     // A card stored all the same, with no parent, fails at execution, and nothing is created.
     let (_directory, api) = new_api();
+    register_project(&api, ALPHA);
     let own = create_workstream(&api, "Own", "w-1");
     let ids = propose_in(
         &api,
         &workstream_target(&own),
         "t1",
         PermissionLevel::Restricted,
-        create,
+        &create,
     );
     let result = resolve(&api, &ids[0], "approve", "k-1").unwrap();
     assert_failed(&result, "invalid");

@@ -1,5 +1,6 @@
 /** Test-only helpers shared by the D9-D16 test files. Not imported by app code. */
 import { ConnectionManager } from "../../daemon/connection";
+import type { SettingsWire } from "../../daemon/types";
 import { FakeDaemon, mkApproval, mkTask, until } from "../../test/fakeDaemon";
 import { installFakeWorkstreams, type FakeWorkstreams } from "../../test/fakeWorkstreams";
 import { createDerivedSurfaces } from "./derived";
@@ -26,6 +27,11 @@ export function populate(fake: FakeDaemon): FakeDaemon {
   ];
   fake.approvals = [mkApproval("a-1", "t-run"), mkApproval("a-2", "t-done", "approved")];
   fake.stub("host.metrics", HOST_METRICS_WIRE);
+  fake.stub("settings.get", {
+    load: { cpu_percent: 80, memory_percent: 85, disk_percent: 90 },
+    gate: { state: "open", hold: null, meters: [] },
+    cloud_first: false,
+  } satisfies SettingsWire);
   // ws-1 spans both projects and has one objective with a verified and a pending gate;
   // ws-2 is suspended and empty; t-free is linked to nothing.
   WORKSTREAM_STATE.set(
