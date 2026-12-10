@@ -23,16 +23,47 @@ jobs:
   tests:
     name: "linux trial: ${{ matrix.leg.name }}"
     runs-on: ubuntu-24.04
-    # The daemon leg took 100 minutes on its first run.
-    timeout-minutes: 180
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
-        # The daemon and store crates hold most of the test time, so each gets its own leg.
+        # `build` is what `cargo test --no-run` compiles; `run` is the command that runs the tests. The daemon's unit tests
+        # run as 8 shards through cargo-shard.mjs, as the macOS and Windows legs run them: short processes, not one run
+        # of about two hours.
         leg:
-          - { name: daemon, args: "-p orchestrator-daemon" }
-          - { name: store, args: "-p orchestrator-store" }
-          - { name: rest, args: "--workspace --exclude orchestrator-daemon --exclude orchestrator-store" }
+          - name: daemon unit 1/8
+            build: -p orchestrator-daemon --bin orchestrator-daemon
+            run: node scripts/ci/cargo-shard.mjs --pkg orchestrator-daemon --kind unit --target orchestrator-daemon --keep-going --shard 1/8
+          - name: daemon unit 2/8
+            build: -p orchestrator-daemon --bin orchestrator-daemon
+            run: node scripts/ci/cargo-shard.mjs --pkg orchestrator-daemon --kind unit --target orchestrator-daemon --keep-going --shard 2/8
+          - name: daemon unit 3/8
+            build: -p orchestrator-daemon --bin orchestrator-daemon
+            run: node scripts/ci/cargo-shard.mjs --pkg orchestrator-daemon --kind unit --target orchestrator-daemon --keep-going --shard 3/8
+          - name: daemon unit 4/8
+            build: -p orchestrator-daemon --bin orchestrator-daemon
+            run: node scripts/ci/cargo-shard.mjs --pkg orchestrator-daemon --kind unit --target orchestrator-daemon --keep-going --shard 4/8
+          - name: daemon unit 5/8
+            build: -p orchestrator-daemon --bin orchestrator-daemon
+            run: node scripts/ci/cargo-shard.mjs --pkg orchestrator-daemon --kind unit --target orchestrator-daemon --keep-going --shard 5/8
+          - name: daemon unit 6/8
+            build: -p orchestrator-daemon --bin orchestrator-daemon
+            run: node scripts/ci/cargo-shard.mjs --pkg orchestrator-daemon --kind unit --target orchestrator-daemon --keep-going --shard 6/8
+          - name: daemon unit 7/8
+            build: -p orchestrator-daemon --bin orchestrator-daemon
+            run: node scripts/ci/cargo-shard.mjs --pkg orchestrator-daemon --kind unit --target orchestrator-daemon --keep-going --shard 7/8
+          - name: daemon unit 8/8
+            build: -p orchestrator-daemon --bin orchestrator-daemon
+            run: node scripts/ci/cargo-shard.mjs --pkg orchestrator-daemon --kind unit --target orchestrator-daemon --keep-going --shard 8/8
+          - name: daemon integration
+            build: "-p orchestrator-daemon --test *"
+            run: "cargo test --locked --no-fail-fast -p orchestrator-daemon --test *"
+          - name: store
+            build: -p orchestrator-store
+            run: cargo test --locked --no-fail-fast -p orchestrator-store
+          - name: rest
+            build: --workspace --exclude orchestrator-daemon --exclude orchestrator-store
+            run: cargo test --locked --no-fail-fast --workspace --exclude orchestrator-daemon --exclude orchestrator-store
     permissions:
       contents: read
     env:
@@ -87,20 +118,25 @@ jobs:
       # Not report-only: a leg that does not build has measured nothing, so it fails.
       - name: Build the tests
         env:
-          LEG_ARGS: ${{ matrix.leg.args }}
+          LEG_BUILD: ${{ matrix.leg.build }}
         run: |
-          read -ra leg_args <<< "$LEG_ARGS"
-          CARGO_TARGET_DIR="$RUNNER_TEMP/target" cargo test --locked --no-run "${leg_args[@]}"
+          read -ra build_args <<< "$LEG_BUILD"
+          CARGO_TARGET_DIR="$RUNNER_TEMP/target" cargo test --locked --no-run "${build_args[@]}"
+          # Daemon tests such as `conversation_runtime` run the example binaries (`examples/fake_agent`). A plain
+          # `cargo test` builds them; a target filter such as `--test *` does not.
+          if [[ " $LEG_BUILD " == *" -p orchestrator-daemon "* ]]; then
+            CARGO_TARGET_DIR="$RUNNER_TEMP/target" cargo build --locked -p orchestrator-daemon --examples
+          fi
 
       - name: Tests
         env:
           LEG: ${{ matrix.leg.name }}
-          LEG_ARGS: ${{ matrix.leg.args }}
+          LEG_RUN: ${{ matrix.leg.run }}
         run: |
-          read -ra leg_args <<< "$LEG_ARGS"
+          read -ra command <<< "$LEG_RUN"
           log="$RUNNER_TEMP/cargo-test.log"
           set +e
-          CARGO_TARGET_DIR="$RUNNER_TEMP/target" cargo test --locked --no-fail-fast "${leg_args[@]}" 2>&1 | tee "$log"
+          CARGO_TARGET_DIR="$RUNNER_TEMP/target" "${command[@]}" 2>&1 | tee "$log"
           status=${PIPESTATUS[0]}
           set -e
           failed=$(sed -nE 's/^test (.+) \.\.\. FAILED$/\1/p' "$log" | sort -u)
