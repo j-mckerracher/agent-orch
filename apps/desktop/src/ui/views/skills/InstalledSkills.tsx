@@ -122,7 +122,7 @@ export function InstalledSkills({
               <Button onClick={() => setPending(null)} disabled={busy}>
                 Cancel
               </Button>
-              <Button variant="danger" pending={busy} onClick={() => void uninstall(pending)}>
+              <Button variant="danger" data-dialog-default pending={busy} onClick={() => void uninstall(pending)}>
                 Uninstall
               </Button>
             </>

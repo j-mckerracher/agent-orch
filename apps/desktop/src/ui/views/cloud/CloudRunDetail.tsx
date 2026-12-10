@@ -98,7 +98,7 @@ export function CloudRunDetail({ runId }: { runId: string }) {
           footer={
             <>
               <Button disabled={cancel.pending} onClick={() => setCancelAsked(false)}>Keep running</Button>
-              <Button variant="danger" pending={cancel.pending} onClick={() => void cancelRun()}>
+              <Button variant="danger" data-dialog-default pending={cancel.pending} onClick={() => void cancelRun()}>
                 Confirm cancel
               </Button>
             </>

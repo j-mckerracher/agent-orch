@@ -8,11 +8,19 @@ function focusables(root: HTMLElement | null): HTMLElement[] {
   return root ? Array.from(root.querySelectorAll<HTMLElement>(FOCUSABLE)) : [];
 }
 
+/** The enabled button marked `data-dialog-default`, else the first focusable, else the panel. */
+function initialFocus(root: HTMLElement | null): HTMLElement | null {
+  return root?.querySelector<HTMLElement>("[data-dialog-default]:not([disabled])") ?? focusables(root)[0] ?? root;
+}
+
 export interface DialogProps {
   title: string;
   /** Describes what the action changes and what it does not. Read as the dialog's description. */
   children: ReactNode;
-  /** Buttons for the footer. Put the safe choice first: it takes focus when the dialog opens. */
+  /**
+   * Buttons for the footer. Put the safe choice first. Mark the choice the person most likely opened the dialog to make
+   * with `data-dialog-default`: it takes focus when the dialog opens, so Enter chooses it. Unmarked, the first one does.
+   */
   footer: ReactNode;
   /** Escape and the trap's own close paths call this. The caller unmounts the dialog. */
   onClose: () => void;
@@ -35,13 +43,12 @@ export function Dialog({ title, children, footer, onClose }: DialogProps) {
   useEffect(() => {
     const opener = document.activeElement as HTMLElement | null;
     const panel = panelRef.current;
-    const first = focusables(panel)[0] ?? panel;
-    first?.focus();
+    initialFocus(panel)?.focus();
     const pullBack = (event: FocusEvent) => {
       // A dialog opened from this one (the Full confirmation) keeps focus until it closes.
       const inOtherDialog = event.target instanceof Element && event.target.closest(".ui-dialog-backdrop") !== null;
       if (panel && event.target instanceof Node && !panel.contains(event.target) && !inOtherDialog) {
-        (focusables(panel)[0] ?? panel)?.focus();
+        initialFocus(panel)?.focus();
       }
     };
     document.addEventListener("focusin", pullBack);

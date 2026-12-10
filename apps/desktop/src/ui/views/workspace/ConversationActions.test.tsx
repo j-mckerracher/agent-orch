@@ -160,7 +160,7 @@ describe("conversation actions menu", () => {
 });
 
 describe("clear history confirmation", () => {
-  it("names the conversation, puts the safe choice first, and says it cannot be undone", async () => {
+  it("names the conversation, puts the safe choice first, focuses the clear the person asked for, and says it cannot be undone", async () => {
     const u = user();
     actions();
     await openMenu(u);
@@ -169,7 +169,10 @@ describe("clear history confirmation", () => {
     expect(dialog).toHaveAttribute("aria-modal", "true");
     expect(within(dialog).getByText(/cannot be undone/)).toBeVisible();
     expect(within(dialog).getByText(/Other conversations, the repository and its tasks are not changed/)).toBeVisible();
-    expect(screen.getByRole("button", { name: "Cancel" })).toHaveFocus();
+    expect(screen.getByRole("button", { name: "Cancel" }).compareDocumentPosition(screen.getByRole("button", { name: "Clear history permanently" }))).toBe(
+      Node.DOCUMENT_POSITION_FOLLOWING,
+    );
+    expect(screen.getByRole("button", { name: "Clear history permanently" })).toHaveFocus();
     expect(screen.getByRole("button", { name: "Clear history permanently" })).toHaveClass("ui-btn-danger");
   });
 
@@ -228,13 +231,13 @@ describe("clear history confirmation", () => {
     await u.click(screen.getByRole("menuitem", { name: "Clear history…" }));
     const cancel = screen.getByRole("button", { name: "Cancel" });
     const destructive = screen.getByRole("button", { name: "Clear history permanently" });
-    expect(cancel).toHaveFocus();
-    await u.tab();
     expect(destructive).toHaveFocus();
     await u.tab();
     expect(cancel).toHaveFocus();
     await u.tab({ shift: true });
     expect(destructive).toHaveFocus();
+    await u.tab({ shift: true });
+    expect(cancel).toHaveFocus();
   });
 
   it("labels fixture confirmations as placeholder data", async () => {

@@ -160,7 +160,7 @@ export function ConversationActions({
               <Button variant="secondary" disabled={clearAction.pending} onClick={() => setClearing(false)}>
                 Cancel
               </Button>
-              <Button variant="danger" pending={clearAction.pending} onClick={() => void confirm()}>
+              <Button variant="danger" data-dialog-default pending={clearAction.pending} onClick={() => void confirm()}>
                 Clear history permanently
               </Button>
             </>

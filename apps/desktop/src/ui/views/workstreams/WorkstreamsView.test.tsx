@@ -594,7 +594,9 @@ describe("live mutations", () => {
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     expect(paramsOf(fake, "workstreams.update")).toHaveLength(0);
     await chooseAction(user, "Workstream actions", "Archive workstream");
-    await user.click(screen.getByRole("button", { name: "Confirm archive (cannot be undone)" }));
+    // The confirmation the person opened the dialog for takes focus, so Enter archives.
+    expect(screen.getByRole("button", { name: "Confirm archive (cannot be undone)" })).toHaveFocus();
+    await user.keyboard("{Enter}");
     expect(await screen.findByText(/Archive workstream: recorded by the daemon/)).toBeInTheDocument();
     expect(paramsOf(fake, "workstreams.update")).toEqual([
       expect.objectContaining({ workstream_id: "ws-b", state: "archived" }),

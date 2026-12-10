@@ -310,8 +310,7 @@ describe("Review queue against a daemon", () => {
     const { fake } = await connected(questions);
     const row = (await screen.findByText("Which database?")).closest("li")!;
     expect(row).toHaveTextContent("Task: Task for q1");
-    await userEvent.type(within(row).getByRole("textbox"), "  Use SQLite{Enter}then move later  ");
-    await userEvent.click(within(row).getByRole("button", { name: "Send answer" }));
+    await userEvent.type(within(row).getByRole("textbox"), "  Use SQLite{Shift>}{Enter}{/Shift}then move later  {Enter}");
     await waitFor(() => expect(status()).toHaveTextContent("Answered: Task for q1."));
     const params = fake.callsTo("decisions.answer")[0]!.params as Record<string, unknown>;
     expect(params).toMatchObject({ question_id: "q1", answer: "  Use SQLite\nthen move later  " });
@@ -324,7 +323,7 @@ describe("Review queue against a daemon", () => {
   it("does_not_send_a_blank_answer", async () => {
     const { fake } = await connected(questions);
     const row = (await screen.findByText("Which database?")).closest("li")!;
-    await userEvent.type(within(row).getByRole("textbox"), "   ");
+    await userEvent.type(within(row).getByRole("textbox"), "   {Enter}");
     expect(within(row).getByRole("button", { name: "Send answer" })).toBeDisabled();
     expect(fake.callsTo("decisions.answer")).toEqual([]);
   });

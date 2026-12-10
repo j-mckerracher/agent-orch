@@ -365,6 +365,7 @@ export function WorkstreamActions({
               <Button onClick={() => setConfirming(false)}>Keep workstream</Button>
               <Button
                 variant="danger"
+                data-dialog-default
                 onClick={() => {
                   setConfirming(false);
                   void runArchive("Archive workstream", () => surfaces.workstreams.update(target, { state: "archived" }));
@@ -559,6 +560,7 @@ export function ListMenu({ controls, live, onRefresh }: { controls: Controls; li
               <Button onClick={() => setConfirming(false)}>Keep</Button>
               <Button
                 variant="danger"
+                data-dialog-default
                 onClick={() => {
                   setConfirming(false);
                   void run(`Archive ${finished.length} finished tasks`, () => archiveSend(data, finished));

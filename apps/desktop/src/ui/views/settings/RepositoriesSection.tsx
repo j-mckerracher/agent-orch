@@ -223,6 +223,7 @@ export function RepositoriesSection() {
               </Button>
               <Button
                 variant="danger"
+                data-dialog-default
                 pending={remove.pending}
                 disabled={!gate.can("projects") || removeLocked}
                 onClick={() => confirmDelete(confirmRemove)}
@@ -250,6 +251,7 @@ export function RepositoriesSection() {
               </Button>
               <Button
                 variant="danger"
+                data-dialog-default
                 pending={remove.pending}
                 disabled={!gate.can("projects") || removeLocked}
                 onClick={() => removeFlagged(confirmFlagged)}

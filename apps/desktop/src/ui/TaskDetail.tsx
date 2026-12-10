@@ -360,7 +360,7 @@ function TaskView({ projectId, taskId, questionId, record }: { projectId: string
               <Button disabled={discardAction.pending} onClick={() => setDiscardAsked(false)}>
                 Keep changes
               </Button>
-              <Button variant="danger" pending={discardAction.pending} onClick={discardChanges}>
+              <Button variant="danger" data-dialog-default pending={discardAction.pending} onClick={discardChanges}>
                 Confirm discard
               </Button>
             </>

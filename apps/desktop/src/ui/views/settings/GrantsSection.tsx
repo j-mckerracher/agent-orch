@@ -609,7 +609,7 @@ function GrantsBody({ grants, policy, fixture, reload, headingId }: { grants: Gr
               <Button onClick={() => setConfirmDelete(null)} disabled={busy !== null || deleting}>
                 Cancel
               </Button>
-              <Button variant="danger" disabled={locked || busy !== null} pending={deleting} onClick={() => void remove(confirmDelete)}>
+              <Button variant="danger" data-dialog-default disabled={locked || busy !== null} pending={deleting} onClick={() => void remove(confirmDelete)}>
                 Delete
               </Button>
             </>

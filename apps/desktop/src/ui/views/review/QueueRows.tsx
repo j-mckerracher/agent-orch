@@ -321,6 +321,13 @@ function QuestionRow({ item, env }: { item: Extract<QueueItem, { type: "question
   const answering = ours && sent === "answer";
   const deferring = ours && sent === "defer";
   const reason = questions.blocked !== null ? reasonId : undefined;
+  const canSend = !off && text.trim() !== "";
+  const sendAnswer = () => {
+    setSent("answer");
+    void questions.answer(question, text).then((done) => {
+      if (done) setText("");
+    });
+  };
   const label = question.taskTitle || question.taskId || "Conversation decision";
   const sub = [
     projectName(item.projectId),
@@ -362,20 +369,24 @@ function QuestionRow({ item, env }: { item: Extract<QueueItem, { type: "question
         className="rq-answer"
         onSubmit={(event) => {
           event.preventDefault();
-          setSent("answer");
-          void questions.answer(question, text).then((done) => {
-            if (done) setText("");
-          });
+          sendAnswer();
         }}
       >
         <textarea
           id={answerId}
           aria-label={`Your answer for ${label}`}
+          aria-keyshortcuts="Enter"
           placeholder="Your answer"
           rows={2}
           maxLength={MAX_ANSWER_CHARS}
           value={text}
           onChange={(event) => setText(event.target.value)}
+          onKeyDown={(event) => {
+            // Enter that confirms an IME composition is left to the IME; Shift+Enter keeps the newline.
+            if (event.key !== "Enter" || event.shiftKey || event.nativeEvent.isComposing || event.keyCode === 229) return;
+            event.preventDefault();
+            if (canSend) sendAnswer();
+          }}
         />
         <Button type="submit" pending={answering} disabled={(off && !answering) || text.trim() === ""} aria-describedby={reason}>
           Send answer
