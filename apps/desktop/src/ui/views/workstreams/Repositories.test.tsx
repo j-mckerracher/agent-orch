@@ -346,4 +346,67 @@ describe("New workstream dialog repositories", () => {
     expect(await within(dialog).findByRole("alert")).toHaveTextContent(STALE);
     expect(within(dialog).getByRole("checkbox", { name: /alpha/ })).toBeInTheDocument();
   });
+
+  it("leaves linked worktrees out of the repositories the dialog offers", async () => {
+    const fake = daemon();
+    fake.projects = [
+      { id: A },
+      { id: B },
+      { id: "/work/linked-one", root_state: "linked_worktree" },
+      { id: "/work/alpha/.treehouse/slot-3" },
+      { id: "/work/beta/worktrees/fix-parser" },
+    ];
+    const user = await mount(fake);
+    await screen.findAllByTestId("ws-row");
+    await user.click(screen.getByRole("button", { name: "+ New workstream" }));
+    const dialog = await screen.findByRole("dialog", { name: "New workstream" });
+    await within(dialog).findByRole("searchbox", { name: "Filter repositories" });
+    expect(within(dialog).getAllByRole("checkbox")).toHaveLength(2);
+    expect(within(dialog).getByRole("checkbox", { name: /alpha/ })).toBeInTheDocument();
+    expect(within(dialog).getByRole("checkbox", { name: /beta/ })).toBeInTheDocument();
+    expect(within(dialog).queryByRole("checkbox", { name: /linked-one/ })).not.toBeInTheDocument();
+    expect(within(dialog).queryByRole("checkbox", { name: /slot-3/ })).not.toBeInTheDocument();
+    expect(within(dialog).queryByRole("checkbox", { name: /fix-parser/ })).not.toBeInTheDocument();
+  });
+
+  it("narrows the repository checkboxes as the user types, by folder name or path and ignoring case", async () => {
+    const fake = daemon();
+    fake.projects = [{ id: A }, { id: B }, { id: "/code/Gamma-Service" }];
+    const user = await mount(fake);
+    await screen.findAllByTestId("ws-row");
+    await user.click(screen.getByRole("button", { name: "+ New workstream" }));
+    const dialog = await screen.findByRole("dialog", { name: "New workstream" });
+    const filter = await within(dialog).findByRole("searchbox", { name: "Filter repositories" });
+    await user.type(filter, "GAMMA");
+    expect(within(dialog).getAllByRole("checkbox")).toHaveLength(1);
+    expect(within(dialog).getByRole("checkbox", { name: /Gamma-Service/ })).toBeInTheDocument();
+    await user.clear(filter);
+    await user.type(filter, "/WORK/");
+    expect(within(dialog).getAllByRole("checkbox")).toHaveLength(2);
+    await user.clear(filter);
+    await user.type(filter, "zzz");
+    expect(within(dialog).queryByRole("checkbox")).not.toBeInTheDocument();
+    expect(within(dialog).getByRole("status")).toHaveTextContent("No repositories match “zzz”.");
+  });
+
+  it("keeps a checked repository while the filter hides it, and creates the workstream with every checked repository", async () => {
+    const fake = daemon();
+    const user = await mount(fake);
+    await screen.findAllByTestId("ws-row");
+    await user.click(screen.getByRole("button", { name: "+ New workstream" }));
+    const dialog = await screen.findByRole("dialog", { name: "New workstream" });
+    await user.type(within(dialog).getByLabelText("Workstream title"), "Delta stream");
+    await user.click(await within(dialog).findByRole("checkbox", { name: /alpha/ }));
+    const filter = within(dialog).getByRole("searchbox", { name: "Filter repositories" });
+    await user.type(filter, "beta{Enter}");
+    expect(paramsOf(fake, "workstreams.create")).toHaveLength(0);
+    expect(within(dialog).queryByRole("checkbox", { name: /alpha/ })).not.toBeInTheDocument();
+    await user.click(within(dialog).getByRole("checkbox", { name: /beta/ }));
+    await user.clear(filter);
+    expect(within(dialog).getByRole("checkbox", { name: /alpha/ })).toBeChecked();
+    expect(within(dialog).getByRole("checkbox", { name: /beta/ })).toBeChecked();
+    await user.click(within(dialog).getByRole("button", { name: "Create workstream" }));
+    await waitFor(() => expect(paramsOf(fake, "workstreams.create")).toHaveLength(1));
+    expect(paramsOf(fake, "workstreams.create")[0]).toEqual({ title: "Delta stream", repositories: [A, B], idempotency_key: expect.any(String) });
+  });
 });

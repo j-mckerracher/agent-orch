@@ -353,9 +353,31 @@ export function declaredRepositories(repositories: readonly string[], registered
   }));
 }
 
+/** Folder names that hold linked worktrees: Treehouse's pool and the common worktree containers. */
+const WORKTREE_PARENT_SEGMENTS = new Set([".treehouse", "worktrees", ".worktrees"]);
+
+/** A linked worktree is not a repository to declare. The daemon flags it, but older daemons omit the flag, so the folder name counts too. */
+export function isWorktreeProject(row: Pick<ProjectRow, "id" | "root_state">): boolean {
+  if (row.root_state === "linked_worktree") return true;
+  const parents = row.id.replace(/[/\\]+$/, "").split(/[/\\]/).slice(0, -1);
+  return parents.some((segment) => WORKTREE_PARENT_SEGMENTS.has(segment.toLowerCase()));
+}
+
+/** The registered repositories a workstream can declare: not archived, and not a linked worktree. */
+export function selectableRepositories(registered: readonly ProjectRow[]): ProjectRow[] {
+  return registered.filter((row) => row.archived !== true && !isWorktreeProject(row));
+}
+
+/** The repositories whose path contains the query, ignoring case and surrounding spaces; a blank query keeps them all. */
+export function filterRepositories(rows: readonly ProjectRow[], query: string): readonly ProjectRow[] {
+  const needle = query.trim().toLowerCase();
+  if (needle === "") return rows;
+  return rows.filter((row) => row.id.toLowerCase().includes(needle));
+}
+
 /** The registered repositories a workstream does not declare yet: the choices of its Add control. */
 export function addableRepositories(repositories: readonly string[], registered: readonly ProjectRow[]): ProjectRow[] {
-  return registered.filter((row) => row.archived !== true && !repositories.includes(row.id));
+  return selectableRepositories(registered).filter((row) => !repositories.includes(row.id));
 }
 
 /** Repositories that linked tasks touch but the workstream does not declare, shown apart so they can be declared. */

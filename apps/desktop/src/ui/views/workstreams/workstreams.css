@@ -882,6 +882,8 @@
   padding: 6px 8px;
   border: 1px solid var(--control-border);
   border-radius: var(--radius-sm);
+  flex: 1 1 100%;
+  min-width: 0;
 }
 
 .ws-checks legend {
@@ -893,6 +895,18 @@
 .ws-form .ws-checks label {
   display: block;
   font-weight: 400;
+}
+
+.ws-checks-search {
+  width: 100%;
+  margin-bottom: 4px;
+}
+
+.ws-checks-list {
+  display: grid;
+  gap: 4px;
+  max-height: 240px;
+  overflow-y: auto;
 }
 
 .ws-tabs {
