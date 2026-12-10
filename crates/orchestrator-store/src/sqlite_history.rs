@@ -8,6 +8,8 @@
 //! also drops the idempotency fingerprints of the sends it deleted, and writes one
 //! `conversation_audit` row that holds no content.
 
+use std::time::Duration;
+
 use sqlx::{Row, SqliteConnection, SqlitePool};
 
 use crate::{SqliteStore, StoreError};
@@ -82,11 +84,20 @@ impl SqliteStore {
 }
 
 /// Runs a full checkpoint and truncates the log. Used after migrations and after clears.
+/// Retries briefly when a concurrent WAL reader makes the checkpoint busy.
 pub(crate) async fn checkpoint_wal(pool: &SqlitePool) -> Result<(), sqlx::Error> {
-    sqlx::query("PRAGMA wal_checkpoint(TRUNCATE)")
-        .execute(pool)
-        .await
-        .map(|_| ())
+    const MAX_ATTEMPTS: usize = 10;
+    const RETRY_DELAY: Duration = Duration::from_millis(25);
+    for attempt in 0..MAX_ATTEMPTS {
+        let (busy, _, _): (i64, i64, i64) = sqlx::query_as("PRAGMA wal_checkpoint(TRUNCATE)")
+            .fetch_one(pool)
+            .await?;
+        if busy == 0 || attempt + 1 == MAX_ATTEMPTS {
+            break;
+        }
+        tokio::time::sleep(RETRY_DELAY).await;
+    }
+    Ok(())
 }
 
 /// Opens or closes the clear gate. Only a clear transaction calls this with `true`,
@@ -140,4 +151,66 @@ pub(crate) async fn tombstone_conversation_sends(
     .execute(connection)
     .await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{mpsc, Arc};
+    use std::thread;
+    use std::time::Duration;
+
+    use super::*;
+
+    #[test]
+    fn checkpoint_wal_retries_while_reader_holds_transaction_then_truncates() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("store.sqlite");
+        let wal_path = directory.path().join("store.sqlite-wal");
+        let store = Arc::new(SqliteStore::new(&path).unwrap());
+
+        store
+            .call(|pool| async move {
+                sqlx::query("CREATE TABLE checkpoint_probe (id INTEGER PRIMARY KEY, body TEXT)")
+                    .execute(&pool)
+                    .await?;
+                sqlx::query("INSERT INTO checkpoint_probe (id, body) VALUES (1, ?)")
+                    .bind("x".repeat(4096))
+                    .execute(&pool)
+                    .await?;
+                Ok(())
+            })
+            .unwrap();
+        assert!(std::fs::metadata(&wal_path).unwrap().len() > 0);
+
+        let (entered_tx, entered_rx) = mpsc::sync_channel::<()>(1);
+        let (release_tx, release_rx) = mpsc::sync_channel::<()>(1);
+        let reader_store = Arc::clone(&store);
+        let reader = thread::spawn(move || {
+            reader_store
+                .call_read(move |pool| async move {
+                    let mut tx = pool.begin().await?;
+                    let _count: i64 =
+                        sqlx::query_scalar("SELECT COUNT(*) FROM checkpoint_probe")
+                            .fetch_one(&mut *tx)
+                            .await?;
+                    let _ = entered_tx.send(());
+                    let _ = release_rx.recv();
+                    tx.commit().await?;
+                    Ok(())
+                })
+                .unwrap();
+        });
+
+        entered_rx.recv().unwrap();
+        let releaser = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(60));
+            let _ = release_tx.send(());
+        });
+
+        store.checkpoint_wal().unwrap();
+        releaser.join().unwrap();
+        reader.join().unwrap();
+
+        assert_eq!(std::fs::metadata(&wal_path).unwrap().len(), 0);
+    }
 }
