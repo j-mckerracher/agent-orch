@@ -198,6 +198,8 @@ test("a pull request runs only the pull-request jobs unless it is labeled, the r
   const pr = (labels, branch = "feat/DPES-1_x") => fullRun({ eventName: "pull_request", labels, branch }).full;
   assert.equal(fullRun({ eventName: "push", labels: null }).full, true, "a push to main runs every job");
   assert.equal(fullRun({ eventName: "schedule", labels: null }).full, true, "the nightly run runs every job");
+  assert.equal(fullRun({ eventName: "merge_group", labels: null }).full, true, "the merge queue runs every job");
+  assert.deepEqual(pick(selectGroups({ eventName: "merge_group" })), ALL, "the merge queue runs every group");
   assert.equal(pr([]), false);
   assert.equal(pr(["something-else"]), false);
   assert.equal(pr([FULL_LABEL]), true);

@@ -19,14 +19,14 @@
 //
 // Only a pull request is classified by its changed files: a docs-only change runs no group, and any other change runs
 // every group. A follow-up push (`synchronize`) runs the groups that its delta since the last green run reaches instead
-// (scripts/ci/pr-delta.mjs). Every other event (a push to main, a manual run, a release call) runs every Windows gate.
+// (scripts/ci/pr-delta.mjs). Every other event (the merge queue, a push to main, a manual run) runs every Windows gate.
 // The harness job always runs. A job that is not selected is skipped, and the aggregator accepts a skipped job only when
 // its group was not selected; a selected job must succeed.
 //
 // Most tests run after merge (DPES-1370). A pull request runs only the `pr` Windows jobs and `pr` macOS legs: the builds,
-// lints and Windows-only checks, and the macOS-only gates. The other jobs run on the push to main, nightly and manual
-// runs. A pull request with FULL_LABEL, the release pull request, and a pull request whose labels cannot be read run
-// every selected job (`full`).
+// lints and Windows-only checks, and the macOS-only gates. The other jobs run in the merge queue, on the push to main,
+// nightly and on manual runs. A pull request with FULL_LABEL, the release pull request, and a pull request whose labels
+// cannot be read run every selected job (`full`).
 import { execFileSync } from "node:child_process";
 import { appendFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
