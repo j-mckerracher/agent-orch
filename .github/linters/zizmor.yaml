@@ -5,3 +5,15 @@ rules:
     ignore:
       - dependabot-ai-impact.yml:33
       - docs-sync.lock.yml:55
+  self-repository:
+    # These workflow calls already use the caller's commit. Actionlint and mayo-policy do not yet accept $/.
+    ignore:
+      - ci.yml:112
+      - ci.yml:119
+      - ci.yml:126
+      - ci.yml:136
+      - ci.yml:144
+      - ci.yml:152
+      - ci.yml:161
+      - pr-metadata.yml:34
+      - pr-metadata.yml:44
