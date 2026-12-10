@@ -3,9 +3,10 @@
  * available, the connected login, and the code to enter on GitHub while the owner approves. It never shows a token: the
  * daemon sends none. Connect and Disconnect use the one action pattern (ui/action.tsx), so pending and failure read alike.
  */
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type MouseEvent } from "react";
 import { asDaemonError, presentError } from "../../../daemon/errors";
 import type { CloudGithubAuthorizationWire } from "../../../daemon/types";
+import { openExternalUrl } from "../../../native/openExternalUrl";
 import { ActionStatus, useAction, type Outcome } from "../../action";
 import {
   awaitApproval,
@@ -19,15 +20,20 @@ import {
 } from "../../githubAccount";
 import {
   CHECKING_TEXT,
+  CODE_COPIED_TEXT,
   CONNECT_LABEL,
   connectedText,
   CONNECTED_OUTCOME_TEXT,
+  COPY_AND_OPEN_FAILED_TEXT,
+  COPY_FAILED_TEXT,
   DISCONNECT_LABEL,
   DISCONNECTED_TEXT,
   endedText,
   ENTER_CODE_TEXT,
   GITHUB_SECTION_INTRO,
   GITHUB_SECTION_TITLE,
+  LINK_COPY_HINT_TEXT,
+  OPEN_FAILED_TEXT,
   NOT_CONNECTED_TEXT,
   refusalText,
   REVOKE_NOT_CONFIRMED_TEXT,
@@ -38,10 +44,19 @@ import {
 import { Button } from "../../theme";
 import { Notice } from "../../widgets";
 import { Section } from "./SupervisionSection";
-export function GitHubAccountSection({ client, reconnectKey }: { client: GithubAccountClient; reconnectKey?: number }) {
+export function GitHubAccountSection({
+  client,
+  reconnectKey,
+  openUrl = openExternalUrl,
+}: {
+  client: GithubAccountClient;
+  reconnectKey?: number;
+  openUrl?: (url: string) => Promise<void>;
+}) {
   const [availability, setAvailability] = useState<Availability | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [prompt, setPrompt] = useState<CloudGithubAuthorizationWire | null>(null);
+  const [linkNotice, setLinkNotice] = useState<{ kind: "copied" | "failed"; text: string } | null>(null);
   const [statusNonce, setStatusNonce] = useState(0);
   const connect = useAction();
   const disconnect = useAction();
@@ -134,6 +149,33 @@ export function GitHubAccountSection({ client, reconnectKey }: { client: GithubA
     wakeWait.current?.();
   }
 
+  function openVerificationLink(event: MouseEvent<HTMLAnchorElement>, authorization: CloudGithubAuthorizationWire) {
+    event.preventDefault();
+    // Start clipboard write synchronously in the click handler so WebKit keeps user activation.
+    const copyPromise = navigator.clipboard?.writeText
+      ? navigator.clipboard.writeText(authorization.user_code).then(
+          () => true,
+          () => false,
+        )
+      : Promise.resolve(false);
+    const openPromise = openUrl(authorization.verification_uri).then(
+      () => true,
+      () => false,
+    );
+    void Promise.all([copyPromise, openPromise]).then(([copied, opened]) => {
+      if (stopped.current) return;
+      if (copied && opened) {
+        setLinkNotice({ kind: "copied", text: CODE_COPIED_TEXT });
+      } else if (opened) {
+        setLinkNotice({ kind: "failed", text: COPY_FAILED_TEXT });
+      } else if (copied) {
+        setLinkNotice({ kind: "failed", text: OPEN_FAILED_TEXT });
+      } else {
+        setLinkNotice({ kind: "failed", text: COPY_AND_OPEN_FAILED_TEXT });
+      }
+    });
+  }
+
   function failureOutcome(error: unknown): Outcome {
     const code = refusalCode(error);
     if (code === null) {
@@ -162,6 +204,7 @@ export function GitHubAccountSection({ client, reconnectKey }: { client: GithubA
       } catch (error) {
         return failureOutcome(error);
       }
+      setLinkNotice(null);
       setPrompt(authorization);
       try {
         return resultOutcome(await awaitApproval(client, authorization, flowControl));
@@ -183,6 +226,7 @@ export function GitHubAccountSection({ client, reconnectKey }: { client: GithubA
         }
         return failureOutcome(error);
       } finally {
+        setLinkNotice(null);
         setPrompt(null);
       }
     });
@@ -237,10 +281,19 @@ export function GitHubAccountSection({ client, reconnectKey }: { client: GithubA
             </p>
             <p>
               Address:{" "}
-              <a href={prompt.verification_uri} target="_blank" rel="noreferrer">
+              <a
+                href={prompt.verification_uri}
+                target="_blank"
+                rel="noreferrer"
+                onClick={(event) => openVerificationLink(event, prompt)}
+              >
                 {prompt.verification_uri}
               </a>
             </p>
+            <p className="muted">{LINK_COPY_HINT_TEXT}</p>
+            {linkNotice && (
+              <p role={linkNotice.kind === "copied" ? "status" : "alert"}>{linkNotice.text}</p>
+            )}
             <Button variant="quiet" onClick={stopWaiting}>
               {STOP_WAITING_LABEL}
             </Button>

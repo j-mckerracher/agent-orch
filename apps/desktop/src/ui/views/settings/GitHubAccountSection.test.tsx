@@ -1,6 +1,6 @@
 import { cleanup, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { DaemonError } from "../../../daemon/errors";
 import type {
   CloudGithubAuthorizationWire,
@@ -10,11 +10,15 @@ import type {
 } from "../../../daemon/types";
 import type { GithubAccountClient } from "../../githubAccount";
 import {
+  CODE_COPIED_TEXT,
+  COPY_FAILED_TEXT,
   CONNECT_LABEL,
   CONNECTED_OUTCOME_TEXT,
   connectedText,
   DISCONNECT_LABEL,
   endedText,
+  LINK_COPY_HINT_TEXT,
+  OPEN_FAILED_TEXT,
   NOT_CONNECTED_TEXT,
   refusalText,
   REVOKE_NOT_CONFIRMED_TEXT,
@@ -101,6 +105,7 @@ describe("GitHub account card", () => {
     expect(screen.getByRole("link", { name: AUTHORIZATION.verification_uri }).getAttribute("href")).toBe(
       AUTHORIZATION.verification_uri,
     );
+    expect(screen.getByText(LINK_COPY_HINT_TEXT)).toBeTruthy();
 
     poll.current = { status: "connected", login: "octo", github_user_id: 295986266 };
     expect(await screen.findByText(connectedText("octo"))).toBeTruthy();
@@ -155,5 +160,48 @@ describe("GitHub account card", () => {
 
     expect(await screen.findByText(NOT_CONNECTED_TEXT)).toBeTruthy();
     expect(await screen.findByText(REVOKE_NOT_CONFIRMED_TEXT)).toBeTruthy();
+  });
+
+  it("copies the code to the clipboard and opens the link in the default browser when clicked", async () => {
+    const user = userEvent.setup();
+    const openUrl = vi.fn(async () => undefined);
+    render(<GitHubAccountSection client={clientFor({ status: DISCONNECTED })} openUrl={openUrl} />);
+
+    await user.click(await screen.findByRole("button", { name: CONNECT_LABEL }));
+    expect(await screen.findByText(LINK_COPY_HINT_TEXT)).toBeTruthy();
+
+    await user.click(screen.getByRole("link", { name: AUTHORIZATION.verification_uri }));
+
+    expect(openUrl).toHaveBeenCalledWith(AUTHORIZATION.verification_uri);
+    expect(await navigator.clipboard.readText()).toBe(AUTHORIZATION.user_code);
+    expect(await screen.findByText(CODE_COPIED_TEXT)).toBeTruthy();
+  });
+
+  it("still opens the link and warns when copying the code fails", async () => {
+    const user = userEvent.setup();
+    const writeSpy = vi.spyOn(navigator.clipboard, "writeText").mockRejectedValueOnce(new Error("denied"));
+    const openUrl = vi.fn(async () => undefined);
+    render(<GitHubAccountSection client={clientFor({ status: DISCONNECTED })} openUrl={openUrl} />);
+
+    await user.click(await screen.findByRole("button", { name: CONNECT_LABEL }));
+    await user.click(screen.getByRole("link", { name: AUTHORIZATION.verification_uri }));
+
+    expect(openUrl).toHaveBeenCalledWith(AUTHORIZATION.verification_uri);
+    expect((await screen.findByRole("alert")).textContent).toContain(COPY_FAILED_TEXT);
+    writeSpy.mockRestore();
+  });
+
+  it("still copies the code and warns when opening the browser fails", async () => {
+    const user = userEvent.setup();
+    const openUrl = vi.fn(async () => {
+      throw new Error("no browser");
+    });
+    render(<GitHubAccountSection client={clientFor({ status: DISCONNECTED })} openUrl={openUrl} />);
+
+    await user.click(await screen.findByRole("button", { name: CONNECT_LABEL }));
+    await user.click(screen.getByRole("link", { name: AUTHORIZATION.verification_uri }));
+
+    expect(await navigator.clipboard.readText()).toBe(AUTHORIZATION.user_code);
+    expect((await screen.findByRole("alert")).textContent).toContain(OPEN_FAILED_TEXT);
   });
 });

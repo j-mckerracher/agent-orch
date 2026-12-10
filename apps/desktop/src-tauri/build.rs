@@ -7,6 +7,7 @@ fn main() {
             "daemon_close",
             "desktop_update_check",
             "desktop_update_install",
+            "open_external_url",
         ]),
     ))
     .expect("failed to run tauri-build");
