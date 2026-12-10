@@ -5,6 +5,142 @@
 Release-please writes each release's section from the conventional commit subjects that reach `main`.
 Do not edit a generated section by hand. See [RELEASE.md](RELEASE.md#changelog).
 
+## [0.1.119](https://github.com/mc-innersource/motif-mcao/compare/v0.1.118...v0.1.119) (2026-12-10)
+
+
+### Features
+
+* **agents:** DPES-1301 - Split Copilot ACP spend and occupancy ([fdf4fa9](https://github.com/mc-innersource/motif-mcao/commit/fdf4fa93f7f82bab0a2f7f43a949aa8e8ab51402))
+* **agents:** DPES-1301 - Split Copilot ACP spend and occupancy ([c8f7fd5](https://github.com/mc-innersource/motif-mcao/commit/c8f7fd55c35a1b260929d6e9b9bb14c21e05c2f7))
+* **ci:** DPES-1307 - Add local pre-push check script ([57d74ab](https://github.com/mc-innersource/motif-mcao/commit/57d74ab98bcad05e3ffdc057472243d2e9a29f41))
+* **ci:** DPES-1307 - Add local pre-push check script ([9f8eb02](https://github.com/mc-innersource/motif-mcao/commit/9f8eb0205cb00fe3020213a3650380cd6639b503))
+* **cloud:** DPES-1292 - Use the gcloud sign-in when no invoker is set ([9c813f3](https://github.com/mc-innersource/motif-mcao/commit/9c813f371f2acc762a294e9c994bde6dd2770af9))
+* **cloud:** DPES-1292 - Use the gcloud sign-in when no invoker is set ([fe701a0](https://github.com/mc-innersource/motif-mcao/commit/fe701a0a45097383b63e3ad87753971b1d7a1bf8))
+* **conversations:** DPES-1356 - Enable OMP MCP overlay and bounded snapshots ([a353250](https://github.com/mc-innersource/motif-mcao/commit/a353250261ed1e47978c5f76cfed15a951cce042))
+* **conversations:** DPES-1356 - Enable OMP MCP overlay and bounded snapshots ([b98864a](https://github.com/mc-innersource/motif-mcao/commit/b98864a817546e7a8d9121b0133e54ad7ddaef30))
+* **conversations:** DPES-1358 - Use native mid-turn steer for OMP turns ([14effdb](https://github.com/mc-innersource/motif-mcao/commit/14effdbd09916dc0fc91479cf4fea3e63179dea6))
+* **conversations:** DPES-1358 - Use native mid-turn steer for OMP turns ([dbf6652](https://github.com/mc-innersource/motif-mcao/commit/dbf6652fc5af066ff5764063b98aaafc7352aa8f))
+* **conversations:** DPES-1359 - Add daemon-owned per-turn action outcome ledger ([18cffc1](https://github.com/mc-innersource/motif-mcao/commit/18cffc1f48cc3c6f10e7d40c35385f77943f3f31))
+* **conversations:** DPES-1359 - Add daemon-owned per-turn action outcome ledger ([f1453b4](https://github.com/mc-innersource/motif-mcao/commit/f1453b41500ce0bae27119c709164293a3de88ee))
+* **conversations:** DPES-1360 - Expose action proposals as in-turn MCP tools ([a097e33](https://github.com/mc-innersource/motif-mcao/commit/a097e337d719101210ad31615d361f334062feb6))
+* **conversations:** DPES-1360 - Expose action proposals as in-turn MCP tools ([6f62172](https://github.com/mc-innersource/motif-mcao/commit/6f621721f28eab96f5e4f2367c171f5983fc3908))
+* **conversations:** DPES-1360 - Record in-turn action outcomes in the ledger ([4e26d54](https://github.com/mc-innersource/motif-mcao/commit/4e26d5471bd70b4d7fd38b0831dd81a1d29e01be))
+* **desktop:** DPES-1292 - Default the daemon to the dev cloud stack ([e36d2b5](https://github.com/mc-innersource/motif-mcao/commit/e36d2b51a30dae2def0d177124e2a600096f4e93))
+* **desktop:** DPES-1292 - Default the daemon to the dev cloud stack ([a7526f6](https://github.com/mc-innersource/motif-mcao/commit/a7526f622284eabacae2290c9da7a262511af0d9))
+* **desktop:** DPES-1317 - Link running queue rows to Agents view ([4230bcc](https://github.com/mc-innersource/motif-mcao/commit/4230bccb54e82f74cdbf65823d2f0f607eb735a0))
+* **desktop:** DPES-1317 - Link running queue rows to Agents view ([0f3f11c](https://github.com/mc-innersource/motif-mcao/commit/0f3f11c9e942bdea840f7575d7e4e5aae1c46b3a))
+* **usage:** DPES-1300 - Record fresh Copilot CLI token receipts ([c627bb7](https://github.com/mc-innersource/motif-mcao/commit/c627bb76be1fa8b7b032338152dafc5d5d540943))
+* **usage:** DPES-1300 - Record fresh Copilot CLI token receipts ([dd94654](https://github.com/mc-innersource/motif-mcao/commit/dd94654de1e3010c04714dab16eec58a23768cf5))
+* **wake:** DPES-1313 - Add Stop banner and deferred wake rerun ([8b8a130](https://github.com/mc-innersource/motif-mcao/commit/8b8a130f89e8a7ada68da0374044bb4f2b676417))
+* **wake:** DPES-1313 - Add Stop banner and deferred wake rerun ([b29886a](https://github.com/mc-innersource/motif-mcao/commit/b29886a733393d974fcfe56f77b6746de77b5c98))
+* **workspace:** DPES-1347 - Add Dismiss and Retry to error notices ([acba7f9](https://github.com/mc-innersource/motif-mcao/commit/acba7f9b41d8374699bec536b362291835da51b8))
+* **workspace:** DPES-1347 - Add Dismiss and Retry to error notices ([a006b92](https://github.com/mc-innersource/motif-mcao/commit/a006b92e9140d6123cf687068f5f96fe85b6f9a8))
+
+
+### Bug Fixes
+
+* **agents:** DPES-1301 - Answer Copilot review on ACP spend and frames ([9c3bc05](https://github.com/mc-innersource/motif-mcao/commit/9c3bc054d519fb85e8bb1a284c2ff46c14e632b2))
+* **agents:** DPES-1301 - Bound Copilot spend by samples between prompts ([376ad56](https://github.com/mc-innersource/motif-mcao/commit/376ad56122fbe85f4704cd12203ff40bcb558409))
+* **agents:** DPES-1301 - Fix Copilot spend receipts and occupancy ([3e27f0b](https://github.com/mc-innersource/motif-mcao/commit/3e27f0ba37c720a263176441847885b6db588d51))
+* **agents:** DPES-1301 - Judge Copilot frames buffered between turns ([ae743a0](https://github.com/mc-innersource/motif-mcao/commit/ae743a06e5cc1c60e5bd538701df55b75d6e7b28))
+* **agents:** DPES-1301 - Keep partial Copilot turn spend standalone ([edcfdbc](https://github.com/mc-innersource/motif-mcao/commit/edcfdbc658f87bceddfbeecffe70880a668cfe19))
+* **agents:** DPES-1301 - Keep setup cost samples out of receipts ([945ef6b](https://github.com/mc-innersource/motif-mcao/commit/945ef6b318ab352237cad374a6d51522dd322c43))
+* **authority:** DPES-1354 - Address PR review findings for UserWord proposals ([c15f760](https://github.com/mc-innersource/motif-mcao/commit/c15f76092b1c93a7691d51855daddb7acc5bfb35))
+* **authority:** DPES-1354 - Keep UserWord proposals pending in Review ([e794cbf](https://github.com/mc-innersource/motif-mcao/commit/e794cbf1c54f72a98a874be9c46b74bce89c10c0))
+* **authority:** DPES-1354 - Keep UserWord proposals pending in Review ([1674ec1](https://github.com/mc-innersource/motif-mcao/commit/1674ec1b91c8114b26e3b893dfb77a6ea78f0678))
+* **ci:** DPES-1307 - Harden pre-push checks found in review ([361f0a3](https://github.com/mc-innersource/motif-mcao/commit/361f0a36532a4c22ef957abfc88437681310779e))
+* **cloud:** DPES-1292 - Reuse gcloud tokens and report missing sign-in ([9981b67](https://github.com/mc-innersource/motif-mcao/commit/9981b6750991b3eab9ab8cd460682dae8a5817a0))
+* **cloud:** DPES-1292 - Send the gcloud ID token intact to the control API ([68c9f68](https://github.com/mc-innersource/motif-mcao/commit/68c9f686d6b96dd0d1a9e718c18b9899dda4a7f6))
+* **cloud:** DPES-1292 - Send the gcloud ID token intact to the control API ([967f5e3](https://github.com/mc-innersource/motif-mcao/commit/967f5e3d0b38ef9a32e94b32016dce7bb4b9d296))
+* **cloud:** DPES-1292 - Stop deriving Debug for the ID token ([c2f1697](https://github.com/mc-innersource/motif-mcao/commit/c2f16971ba4a2044f7895979e40dc10106ce9093))
+* **conversations:** DPES-1355 - Fix overflow fence filtering, merge main ([c6d975d](https://github.com/mc-innersource/motif-mcao/commit/c6d975d12ad8a0698fefe4c89f1a846aab298356))
+* **conversations:** DPES-1355 - Merge main after DPES-1353 ([c8a662e](https://github.com/mc-innersource/motif-mcao/commit/c8a662e20613a9d7b98ce5d20366ab2941e7d3c6))
+* **conversations:** DPES-1355 - Persist action rejection reasons and canonical SHAs ([96a44c1](https://github.com/mc-innersource/motif-mcao/commit/96a44c1a2e2f8da2907a088f85d3694b3cc26e09))
+* **conversations:** DPES-1355 - Persist action rejection reasons and canonical SHAs ([8d268de](https://github.com/mc-innersource/motif-mcao/commit/8d268def36ea74ea8f6f8652292697b756b7abee))
+* **conversations:** DPES-1356 - Address PR [#2146](https://github.com/mc-innersource/motif-mcao/issues/2146) review findings ([881f5db](https://github.com/mc-innersource/motif-mcao/commit/881f5db670c3eada8d3d5a869670c5a4ead7478d))
+* **conversations:** DPES-1356 - Merge main after DPES-1358 ([1a10ed5](https://github.com/mc-innersource/motif-mcao/commit/1a10ed50c880eedf2edd8335bef51a862e93dd77))
+* **conversations:** DPES-1356 - Use platform path join in OMP MCP test ([2204ce8](https://github.com/mc-innersource/motif-mcao/commit/2204ce8de0e8b08ba12f17b5de04f42740b7c768))
+* **conversations:** DPES-1358 - Address PR [#2145](https://github.com/mc-innersource/motif-mcao/issues/2145) review findings ([07bca3a](https://github.com/mc-innersource/motif-mcao/commit/07bca3adef4f1fc90106a45c7243b6aa58149160))
+* **conversations:** DPES-1358 - Wait for steer route ready in test ([3325020](https://github.com/mc-innersource/motif-mcao/commit/3325020d2c05b15863bae7b21b04f77129a5821c))
+* **conversations:** DPES-1359 - Merge main after DPES-1356 and DPES-1357 ([e90bfbe](https://github.com/mc-innersource/motif-mcao/commit/e90bfbe130fcc172046d12b33d9c19a63eb54e7c))
+* **conversations:** DPES-1359 - Update tests for outcome ledger ([ec10a90](https://github.com/mc-innersource/motif-mcao/commit/ec10a906a28bfdd43b5ec43a85bc6d189183bef4))
+* **conversations:** DPES-1360 - Address PR [#2152](https://github.com/mc-innersource/motif-mcao/issues/2152) review findings ([b401ff8](https://github.com/mc-innersource/motif-mcao/commit/b401ff8b6dcd27d3624527fef87b1f14dfa6b2da))
+* **conversations:** DPES-1360 - Preserve idempotent proposal IDs on replay ([147d3ec](https://github.com/mc-innersource/motif-mcao/commit/147d3ecd62a4e347acd1637072f4d80d08c418cb))
+* **daemon:** DPES-1301 - Ack usage before retirement and refuse busy clears ([23093f8](https://github.com/mc-innersource/motif-mcao/commit/23093f892133502ea295a83e584b6802a5876a39))
+* **daemon:** DPES-1301 - Keep the session when a clear is refused ([bc42291](https://github.com/mc-innersource/motif-mcao/commit/bc42291fc41e79fd0146186cca8316858eca61bb))
+* **daemon:** DPES-1301 - Record late Copilot usage at retirement ([93cc498](https://github.com/mc-innersource/motif-mcao/commit/93cc4980e81968fb974ea916b28b0b2eeacddb43))
+* **daemon:** DPES-1301 - Settle Copilot usage before each turn and clear ([36cd0cf](https://github.com/mc-innersource/motif-mcao/commit/36cd0cfdc9447bed59043e5776eb55423e691bef))
+* **daemon:** DPES-1314 - Filter quiet turns on every light page ([44afe99](https://github.com/mc-innersource/motif-mcao/commit/44afe99d6174e16e74d232b7d2c6f1faf40e7495))
+* **desktop:** DPES-1314 - Fix sparse history loss and oversized pages ([bf1e644](https://github.com/mc-innersource/motif-mcao/commit/bf1e6441f632e6b5b9b51437aa82238c2f50697a))
+* **desktop:** DPES-1314 - Fix transcript livelock and cold-load paging ([1a1dbd4](https://github.com/mc-innersource/motif-mcao/commit/1a1dbd46514172326df7591145e54676b3f02b39))
+* **desktop:** DPES-1314 - Fix transcript livelock and cold-load paging ([11e3be8](https://github.com/mc-innersource/motif-mcao/commit/11e3be867ccb07bd02dbd01f5fe25871b4362636))
+* **engine:** DPES-1304 - Check worktree attachment before running Git ([a096144](https://github.com/mc-innersource/motif-mcao/commit/a096144c09bf420d5cd8b5c67d29defe0c5555b0))
+* **engine:** DPES-1304 - Check worktree attachment before running Git ([750dae0](https://github.com/mc-innersource/motif-mcao/commit/750dae0f703c6f714f0e030c7df390c7d164c0da))
+* **engine:** DPES-1304 - Read gitfile paths the way Git does ([cd1edd8](https://github.com/mc-innersource/motif-mcao/commit/cd1edd8a82bdaca85d770d2c2e6f617915004f4a))
+* **git:** DPES-1292 - Name the taskkill command for the no-console check ([ad33441](https://github.com/mc-innersource/motif-mcao/commit/ad334417c2d72187d9a8982f64992b1d902138b6))
+* **ipc:** DPES-1303 - Require desktop approver proof for tasks.steer ([a666bb5](https://github.com/mc-innersource/motif-mcao/commit/a666bb5e398e18dbbd5a48d83ff63a5c2a72e7f8))
+* **ipc:** DPES-1303 - Require desktop approver proof for tasks.steer ([ee4dfcd](https://github.com/mc-innersource/motif-mcao/commit/ee4dfcdad6b048f0a1fc14454a5de96f56da0c31))
+* **usage:** DPES-1300 - Keep cancelled Copilot usage and unique keys ([4a93c1f](https://github.com/mc-innersource/motif-mcao/commit/4a93c1fb7c7ae1abebb334cb4eb37b5fa0ac1604))
+* **verification:** DPES-1353 - Address review findings for not_run runs ([0e3effb](https://github.com/mc-innersource/motif-mcao/commit/0e3effb50d61f633e65d097d36027e209a7af808))
+* **verification:** DPES-1353 - Address review findings for not_run verification ([e7ce861](https://github.com/mc-innersource/motif-mcao/commit/e7ce861ed2b9025f97e74541cc68666ff4777b08))
+* **verification:** DPES-1353 - Filter skipped evidence and scout default ([74b4308](https://github.com/mc-innersource/motif-mcao/commit/74b430859593fca39bce9ed613d0f221170f984e))
+* **verification:** DPES-1353 - Record empty verification runs as not_run ([fb4d10a](https://github.com/mc-innersource/motif-mcao/commit/fb4d10a61da5576fa6c96a1c5f3794e34af4be73))
+* **verification:** DPES-1353 - Record empty verification runs as not_run ([c7d867a](https://github.com/mc-innersource/motif-mcao/commit/c7d867a10c5ba77a0f8618964c71a4c689d2db21))
+* **verification:** DPES-1353 - Use real temp root in LocalOnly proposal test ([aa97bff](https://github.com/mc-innersource/motif-mcao/commit/aa97bff6e7ffe3c05daa3bb933b765b0e00bb917))
+* **wake:** DPES-1313 - Keep Stop deferral across restarts and claims ([d1de2a5](https://github.com/mc-innersource/motif-mcao/commit/d1de2a554416b8902adee27e3ec3ef6df8cfcfad))
+* **wake:** DPES-1357 - Address PR [#2147](https://github.com/mc-innersource/motif-mcao/issues/2147) review findings ([682291e](https://github.com/mc-innersource/motif-mcao/commit/682291e6bbda84a076bf3494b8dac28c6b15c8df))
+* **wake:** DPES-1357 - Fix hourly cap order and wake effort test ([a01bc28](https://github.com/mc-innersource/motif-mcao/commit/a01bc28cd3c68cef3d11c721dee9a6587c2e3622))
+* **wake:** DPES-1357 - Merge main ([3c75828](https://github.com/mc-innersource/motif-mcao/commit/3c758287c173a3b63d08fc0cf96ee301e9545e30))
+
+
+### Updates
+
+* **brief:** DPES-1368 - Trim worker brief delegation and push rules ([6cc8fb0](https://github.com/mc-innersource/motif-mcao/commit/6cc8fb0d5b4ca5b46bba6231ac6347810dc28478))
+* **sidebar:** DPES-1315 - Improve Workstreams visual hierarchy ([a0cdf0e](https://github.com/mc-innersource/motif-mcao/commit/a0cdf0e76d6c1c2db9d285c474d6f90a2bd662ef))
+* **sidebar:** DPES-1315 - Keep Workstreams triggers at 24px ([bb11d30](https://github.com/mc-innersource/motif-mcao/commit/bb11d30b37b32f1799c414bff10005fb63b987d5))
+
+
+### Performance
+
+* **wake:** DPES-1357 - Gate heartbeats on change, lower wake effort ([9349abd](https://github.com/mc-innersource/motif-mcao/commit/9349abded2c7c327dbe9279c08ce8ba2a7974852))
+* **wake:** DPES-1357 - Gate heartbeats on change, lower wake effort ([3c9e683](https://github.com/mc-innersource/motif-mcao/commit/3c9e6837ce3a04d34724263d4a55ed0039fedd45))
+
+
+### Documentation
+
+* **contributing:** DPES-1369 - Add a GitHub Issues standard ([8753854](https://github.com/mc-innersource/motif-mcao/commit/87538547ea5023504f88a90e5a7724166212a5f5))
+* **contributing:** DPES-1369 - Add a GitHub Issues standard ([9ba2a0e](https://github.com/mc-innersource/motif-mcao/commit/9ba2a0e57ba6e5ba2c2d1ae6519af5ba7fc9432d))
+* **evidence:** DPES-1298 - Separate fixtures list from its paragraph ([2040647](https://github.com/mc-innersource/motif-mcao/commit/2040647b3f169883629a77a87becf7a0edb29d54))
+
+
+### Tests
+
+* **daemon:** DPES-1303 - Drop steer test that cannot see the state check ([4d0cc8f](https://github.com/mc-innersource/motif-mcao/commit/4d0cc8f8164915f3e70f25643d8d4450922290c2))
+* **daemon:** DPES-1314 - Avoid secret-scan hit in paging test ([87d1255](https://github.com/mc-innersource/motif-mcao/commit/87d125559d7692faab793556ec7dcdaec84563b1))
+* **desktop:** DPES-1314 - Fix transcript paging test timing and cursor ([cb515f9](https://github.com/mc-innersource/motif-mcao/commit/cb515f95b8c9c468e935ba01f5ec2fc0b6adb0b7))
+* **desktop:** DPES-1314 - Fix transcript timing tests to match polling ([f795ec4](https://github.com/mc-innersource/motif-mcao/commit/f795ec4811c995a40487712db5ce5c810da46ffb))
+* **orchestrator-agents:** DPES-1298 - Add Codex usage attribution probe ([322cb4b](https://github.com/mc-innersource/motif-mcao/commit/322cb4bd2a70ff049b45794b2d60d1e29f5cfa3b))
+* **orchestrator-agents:** DPES-1298 - Add Codex usage attribution probe ([6738f59](https://github.com/mc-innersource/motif-mcao/commit/6738f59921b8e9064242a7376455f4b1f6b886c3))
+* **orchestrator-agents:** DPES-1298 - Reject baseline and cache gaps ([38b3aae](https://github.com/mc-innersource/motif-mcao/commit/38b3aae21f9348e6bf3966288302b1cc42bb4772))
+* **runtime:** DPES-1301 - Gate the shell-based supervisor test to Unix ([d63026c](https://github.com/mc-innersource/motif-mcao/commit/d63026c2351bbeb45b864cc7f523c354f0486bbe))
+* **workstreams:** DPES-1347 - Widen waits in archive and unlink tests ([a46cc83](https://github.com/mc-innersource/motif-mcao/commit/a46cc8368c3f838ae1b166d37765dee237f76afb))
+
+
+### CI
+
+* **gates:** DPES-1292 - Update daemon test names for the renamed cloud test ([520e178](https://github.com/mc-innersource/motif-mcao/commit/520e178c9465f078a420049ecf257274feb9e1e1))
+* **gates:** DPES-1370 - Address review findings on macOS selection ([2ac922b](https://github.com/mc-innersource/motif-mcao/commit/2ac922b1d4e99fc6138733e65b78ab5bc714639b))
+* **gates:** DPES-1370 - Cut macOS CI minutes and add a Linux trial ([2f25542](https://github.com/mc-innersource/motif-mcao/commit/2f255426abc24f4946f7381131bb39db666b36d2))
+* **gates:** DPES-1370 - Cut macOS CI minutes and add a Linux trial ([e6fc59f](https://github.com/mc-innersource/motif-mcao/commit/e6fc59f3bdc0cd93bf3181dcb4227af033740633))
+* **gates:** DPES-1370 - Give the Linux trial a git identity ([b2f8e9b](https://github.com/mc-innersource/motif-mcao/commit/b2f8e9be87b6f1082a2a8d0462f806ac06806218))
+* **gates:** DPES-1370 - Report Linux trial test failures without failing ([523ed50](https://github.com/mc-innersource/motif-mcao/commit/523ed504246334d8e9e9ba69b73f069afa0f746e))
+
+
+### Reverts
+
+* **desktop:** DPES-940 - Restore fixture and live import-boundary tests ([e3ebc16](https://github.com/mc-innersource/motif-mcao/commit/e3ebc163e1b76d9b43fa963c83e786f271292c55))
+* **desktop:** DPES-940 - Restore wireframe palette tests in contrast.test.ts ([e2c7dc3](https://github.com/mc-innersource/motif-mcao/commit/e2c7dc34abcd3d66251c7eae87d68dd5df4bd3bb))
+
 ## [0.1.118](https://github.com/mc-innersource/motif-mcao/compare/v0.1.117...v0.1.118) (2026-12-07)
 
 
