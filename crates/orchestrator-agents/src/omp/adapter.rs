@@ -21,7 +21,7 @@ use crate::contract::{
     AgentLaunchRequest, ApprovalDecision, ImageInput, InteractiveAgentHandle, Result, StderrText,
     SteerDisposition, SteerOutcome, TurnControlSupport, TurnOutcome,
 };
-use crate::omp::locate::{locate_omp, version_meets_minimum};
+use crate::omp::locate::{check_parsed_version, locate_omp};
 use crate::omp::transport::{
     encode_base64, extension_ui_cancel_response, extension_ui_confirm_response,
     negotiate_v2_command, parse_extension_ui_request, parse_host_tool_call, parse_ready,
@@ -53,6 +53,15 @@ const PROVIDER_ENV: &[&str] = &[
     "OMP_CONFIG_DIR",
     "OMP_NO_UPDATE_CHECK",
 ];
+
+/// Typed outcome of probing `omp --version`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OmpVersionCheck {
+    Supported(String),
+    BelowMinimum(String),
+    Transient(String),
+    NotFound(String),
+}
 
 /// Adapter for OMP's JSONL RPC v2 mode (`--mode rpc` and `--mode rpc-ui`).
 #[derive(Debug, Clone)]
@@ -150,8 +159,9 @@ impl OmpAdapter {
         self.spawn_omp_with_env(request, OmpMode::RpcUi, env).await
     }
 
-    /// Verify `omp --version >= 19.3.0`.
-    pub async fn check_version(&self, working_dir: &Path) -> Result<String> {
+    /// Probe `omp --version`, distinguishing a parsed old version from transient or
+    /// unparseable-output failures so callers can cache only deterministic rejections.
+    pub async fn probe_version(&self, working_dir: &Path) -> OmpVersionCheck {
         let mut cmd = tokio::process::Command::new(&self.program);
         cmd.arg("--version")
             .current_dir(working_dir)
@@ -162,23 +172,42 @@ impl OmpAdapter {
             .kill_on_drop(true);
         #[cfg(windows)]
         cmd.creation_flags(0x0800_0000);
-        let output = tokio::time::timeout(Duration::from_secs(10), cmd.output())
-            .await
-            .map_err(|_| AgentError::Unavailable("timed out reading omp --version".to_owned()))?
-            .map_err(|e| AgentError::NotFound(format!("{}: {e}", self.program.display())))?;
+        let output = match tokio::time::timeout(Duration::from_secs(10), cmd.output()).await {
+            Ok(Ok(output)) => output,
+            Ok(Err(e)) => {
+                return OmpVersionCheck::NotFound(format!("{}: {e}", self.program.display()));
+            }
+            Err(_) => {
+                return OmpVersionCheck::Transient("timed out reading omp --version".to_owned());
+            }
+        };
         if !output.status.success() {
-            return Err(AgentError::Unavailable(format!(
+            return OmpVersionCheck::Transient(format!(
                 "omp --version exited with {}",
                 output.status
-            )));
+            ));
         }
         let version = String::from_utf8_lossy(&output.stdout).trim().to_owned();
-        if !version_meets_minimum(&version) {
-            return Err(AgentError::Unavailable(format!(
+        match check_parsed_version(&version) {
+            Some(true) => OmpVersionCheck::Supported(version),
+            Some(false) => OmpVersionCheck::BelowMinimum(format!(
                 "omp version {version} is below minimum 19.3.0"
-            )));
+            )),
+            None => OmpVersionCheck::Transient(format!(
+                "omp version {version} is below minimum 19.3.0"
+            )),
         }
-        Ok(version)
+    }
+
+    /// Verify `omp --version >= 19.3.0`.
+    pub async fn check_version(&self, working_dir: &Path) -> Result<String> {
+        match self.probe_version(working_dir).await {
+            OmpVersionCheck::Supported(version) => Ok(version),
+            OmpVersionCheck::NotFound(reason) => Err(AgentError::NotFound(reason)),
+            OmpVersionCheck::BelowMinimum(reason) | OmpVersionCheck::Transient(reason) => {
+                Err(AgentError::Unavailable(reason))
+            }
+        }
     }
 }
 

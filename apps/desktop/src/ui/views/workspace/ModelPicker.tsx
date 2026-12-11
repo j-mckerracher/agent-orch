@@ -69,6 +69,7 @@ function blockOf(item: ModelProvider, signIn: CopilotSignInRecord | null, modeId
       reason: failure.reason,
     };
   }
+  if (!item.launchable && item.probePending) return { label: "checking", reason: "Checking this agent. Retry shortly." };
   if (!item.launchable) return { label: "not launchable", reason: item.detail ?? "The daemon cannot launch this agent." };
   if (item.id !== COPILOT || signIn === null) return null;
   const label = SIGN_IN_BLOCKS[signIn.state];
@@ -118,7 +119,12 @@ function problemOf(
   if (catalog.status !== "ok") return { pending: false, text: "the model catalog is not available" };
   if (provider === undefined) return { pending: false, text: `the daemon's catalog does not list ${choice.agent}` };
   const block = blockOf(provider, signIn, modeIds);
-  if (block) return { pending: provider.id === COPILOT && signIn?.state === "checking", text: block.reason };
+  if (block) {
+    return {
+      pending: (provider.id === COPILOT && signIn?.state === "checking") || (!provider.launchable && provider.probePending === true),
+      text: block.reason,
+    };
+  }
   if (choice.model !== undefined) {
     if (provider.models.status === "unknown") return { pending: true, text: "the model list is still being read" };
     if (provider.models.status !== "ok") return { pending: false, text: provider.models.reason };
@@ -326,20 +332,23 @@ export function ModelPicker({
   const triggerBadge = "PLACEHOLDER (D14)";
   const panelBadge = "PLACEHOLDER DATA (D14)";
 
-  // A cold catalog is "unknown": retry a few times, then leave a manual Retry.
-  const cold = live && catalog.status === "ok" && providers.some((item) => item.models.status === "unknown");
+  // A cold catalog or a cold capability probe is still settling: retry a few times, then leave a manual Retry.
+  const cold =
+    live &&
+    catalog.status === "ok" &&
+    providers.some((item) => item.models.status === "unknown" || item.probePending === true);
   useEffect(() => {
     if (!cold) {
       setRetries(0);
       return;
     }
-    if (!onRetry || retries >= MAX_AUTO_RETRIES) return;
+    if (refreshing || !onRetry || retries >= MAX_AUTO_RETRIES) return;
     const timer = setTimeout(() => {
       setRetries((count) => count + 1);
       onRetry();
     }, RETRY_MS);
     return () => clearTimeout(timer);
-  }, [cold, retries, onRetry]);
+  }, [cold, refreshing, retries, onRetry]);
 
   const retryNow = () => {
     setRetries(0);
@@ -421,7 +430,7 @@ export function ModelPicker({
     onChoiceBlocked?.(blockedReason);
   }, [onChoiceBlocked, blockedReason]);
 
-  const selectionKey = `${provider?.id}|${model?.id}|${chosenEffort}|${catalog.status}`;
+  const selectionKey = `${provider?.id}|${model?.id}|${chosenEffort}|${catalog.status}|${problem === null}`;
   useEffect(() => {
     if (!live || !validate || !provider || !popover.open || problem !== null || (!model && !chosenEffort)) return;
     let current = true;

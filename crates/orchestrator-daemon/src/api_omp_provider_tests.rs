@@ -286,6 +286,110 @@ fn omp_capabilities_reuse_cached_detection_for_unchanged_executable() {
 
 #[cfg(unix)]
 #[test]
+fn slow_cold_omp_version_probe_finishes_in_background_and_caches_launchable() {
+    let fixture = Fixture::new();
+    let calls = fixture.marker("omp-slow.calls");
+    let program = fixture.script(
+        "omp-slow-version",
+        &format!(
+            "if [ \"$1\" = \"--version\" ]; then echo call >> '{}'; sleep 0.25; echo 'omp/19.4.0'; exit 0; fi\n\
+             if [ \"$1\" = \"--help\" ]; then echo '  --mode --approval-mode --print --no-session --no-skills --no-rules --no-prompt-templates --model --thinking --system-prompt'; exit 0; fi\n",
+            calls.display(),
+        ),
+    );
+    await_executable(&program);
+    let _ = std::fs::remove_file(&calls);
+    let missing = fixture.marker("no-such-agent");
+    let api = fixture.api_with(&missing, |config| {
+        config.claude_program = Some(missing.clone());
+        config.omp_program = Some(program);
+        config.probe_timeout = Duration::from_millis(80);
+        config.catalog_timeout = SPAWN_BUDGET;
+        config.catalog_wait = SPAWN_BUDGET;
+    });
+
+    let first = api.dispatch("agents.capabilities", Value::Null).unwrap();
+    let omp_first = row(&first, "omp");
+    assert_eq!(omp_first["installed"], false);
+    assert_eq!(omp_first["launchable"], false);
+    assert_eq!(omp_first["probe_pending"], true);
+
+    let deadline = Instant::now() + SPAWN_BUDGET;
+    let mut ready = None;
+    while Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(50));
+        let next = api.dispatch("agents.capabilities", Value::Null).unwrap();
+        let omp = row(&next, "omp").clone();
+        if omp["launchable"] == true {
+            ready = Some(omp);
+            break;
+        }
+    }
+    let omp = ready.expect("background OMP probe must complete and cache launchable=true");
+    assert_eq!(omp["installed"], true);
+    assert_eq!(omp["launchable"], true);
+    assert_eq!(omp["version"], "omp/19.4.0");
+    assert_eq!(omp["probe_pending"], Value::Null);
+    assert_eq!(
+        std::fs::read_to_string(&calls).unwrap().lines().count(),
+        1,
+        "a slow cold OMP probe must finish once in the background instead of being killed and respawned"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn slow_failing_omp_version_probe_settles_unavailable_without_reprobing() {
+    let fixture = Fixture::new();
+    let calls = fixture.marker("omp-slow-fail.calls");
+    let program = fixture.script(
+        "omp-slow-fail-version",
+        &format!(
+            "if [ \"$1\" = \"--version\" ]; then echo call >> '{}'; sleep 0.25; echo 'omp/19.2.0'; exit 0; fi\n",
+            calls.display(),
+        ),
+    );
+    await_executable(&program);
+    let _ = std::fs::remove_file(&calls);
+    let missing = fixture.marker("no-such-agent");
+    let api = fixture.api_with(&missing, |config| {
+        config.claude_program = Some(missing.clone());
+        config.omp_program = Some(program);
+        config.probe_timeout = Duration::from_millis(80);
+        config.catalog_timeout = SPAWN_BUDGET;
+        config.catalog_wait = SPAWN_BUDGET;
+    });
+
+    let first = api.dispatch("agents.capabilities", Value::Null).unwrap();
+    let omp_first = row(&first, "omp");
+    assert_eq!(omp_first["installed"], false);
+    assert_eq!(omp_first["launchable"], false);
+    assert_eq!(omp_first["probe_pending"], true);
+
+    let deadline = Instant::now() + SPAWN_BUDGET;
+    let mut settled = None;
+    while Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(50));
+        let next = api.dispatch("agents.capabilities", Value::Null).unwrap();
+        let omp = row(&next, "omp").clone();
+        if omp["probe_pending"].is_null() {
+            settled = Some(omp);
+            break;
+        }
+    }
+    let omp = settled.expect("delayed OMP failure must settle without staying probe_pending");
+    assert_eq!(omp["installed"], false);
+    assert_eq!(omp["launchable"], false);
+    assert_eq!(omp["probe_pending"], Value::Null);
+    assert_eq!(
+        std::fs::read_to_string(&calls).unwrap().lines().count(),
+        1,
+        "a settled OMP failure for an unchanged executable must not re-run --version on every poll"
+    );
+}
+
+#[cfg(unix)]
+#[test]
 fn an_omp_older_than_the_minimum_version_is_listed_as_not_installed() {
     let fixture = Fixture::new();
     let api = api_with_omp(&fixture, fake_omp_with_help(&fixture, "19.2.0", &[]));

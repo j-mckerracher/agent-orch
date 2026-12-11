@@ -108,9 +108,14 @@ pub fn parse_omp_version(raw: &str) -> Option<(u64, u64, u64)> {
     Some((major, minor, patch))
 }
 
+/// Parse `raw` as a semver triple (`(major, minor, patch)`) and return whether it meets `MIN_OMP_VERSION`.
+pub(crate) fn check_parsed_version(raw: &str) -> Option<bool> {
+    parse_omp_version(raw).map(|v| v >= MIN_OMP_VERSION)
+}
+
 /// True when `raw` parses as a semver `>= MIN_OMP_VERSION`.
 pub fn version_meets_minimum(raw: &str) -> bool {
-    parse_omp_version(raw).is_some_and(|v| v >= MIN_OMP_VERSION)
+    check_parsed_version(raw).unwrap_or(false)
 }
 
 #[cfg(test)]

@@ -282,4 +282,25 @@ describe("live OMP sign-in", () => {
     expect(fake.openRequests).toHaveLength(opened + 1);
     expect(fake.callsTo("agents.login")[0]!.params).toEqual({ provider: "anthropic" });
   });
+
+  it("maps probe_pending from agents.capabilities onto ModelProvider", async () => {
+    const fake = populate(new FakeDaemon());
+    fake.stub("agents.capabilities", [
+      { agent: "omp", installed: false, launchable: false, capabilities: null, probe_pending: true },
+    ]);
+    fake.stub("agents.catalog", [
+      {
+        agent: "omp",
+        state: "available",
+        detail: "Listed by OMP",
+        models: { state: "available", items: [{ id: "github-copilot/gemini-4-neon", display_name: "Gemini 4 Neon" }], detail: "" },
+        efforts: { state: "available", items: ["medium"], detail: "" },
+        modes: [],
+      },
+    ]);
+    const result = await (await live(fake)).models.catalog();
+    expect(result.status).toBe("ok");
+    if (result.status !== "ok") return;
+    expect(result.data.providers[0]).toMatchObject({ id: "omp", launchable: false, probePending: true });
+  });
 });

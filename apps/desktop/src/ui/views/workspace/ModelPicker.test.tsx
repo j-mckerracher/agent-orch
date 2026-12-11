@@ -804,4 +804,99 @@ describe("ModelPicker and chat modes", () => {
     });
     expect(await screen.findByText(/Anthropic: signed in/)).toBeInTheDocument();
   });
+
+  it("treats a pending capability probe as checking and auto-retries even when models are ok", async () => {
+    vi.useFakeTimers();
+    try {
+      const onRetry = vi.fn();
+      const pendingOmp: ModelProvider = {
+        ...provider("omp", "OMP"),
+        installed: false,
+        launchable: false,
+        probePending: true,
+      };
+      render(
+        <ModelPicker
+          catalog={catalog([pendingOmp, provider("codex", "Codex")])}
+          provenance={provenance}
+          onRetry={onRetry}
+        />,
+      );
+      vi.advanceTimersByTime(2000);
+      expect(onRetry).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("waits for an in-flight refresh to finish before scheduling the next pending-probe retry", () => {
+    vi.useFakeTimers();
+    try {
+      const onRetry = vi.fn();
+      const pendingOmp: ModelProvider = {
+        ...provider("omp", "OMP"),
+        installed: false,
+        launchable: false,
+        probePending: true,
+      };
+      const { rerender } = render(
+        <ModelPicker
+          catalog={catalog([pendingOmp, provider("codex", "Codex")])}
+          provenance={provenance}
+          refreshing={true}
+          onRetry={onRetry}
+        />,
+      );
+      vi.advanceTimersByTime(4000);
+      expect(onRetry).not.toHaveBeenCalled();
+
+      rerender(
+        <ModelPicker
+          catalog={catalog([pendingOmp, provider("codex", "Codex")])}
+          provenance={provenance}
+          refreshing={false}
+          onRetry={onRetry}
+        />,
+      );
+      vi.advanceTimersByTime(2000);
+      expect(onRetry).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("validates a saved OMP model once its pending capability probe settles to launchable", async () => {
+    const user = userEvent.setup();
+    const validate = vi.fn(async () => ({ status: "ok" as const, data: { valid: true as const }, provenance, ...observed }));
+    const pendingOmp: ModelProvider = {
+      ...provider("omp", "OMP"),
+      installed: false,
+      launchable: false,
+      probePending: true,
+    };
+    const readyOmp = provider("omp", "OMP");
+    localStorage.setItem(CHOICE_PREFERENCE_KEY, JSON.stringify({ agent: "omp", model: "m1" }));
+    try {
+      const { rerender } = render(
+        <ModelPicker
+          catalog={catalog([pendingOmp, provider("codex", "Codex")])}
+          provenance={provenance}
+          validate={validate}
+        />,
+      );
+      await user.click(screen.getByRole("button", { name: /^Model settings/ }));
+      expect(validate).not.toHaveBeenCalled();
+
+      rerender(
+        <ModelPicker
+          catalog={catalog([readyOmp, provider("codex", "Codex")])}
+          provenance={provenance}
+          validate={validate}
+        />,
+      );
+      await waitFor(() => expect(validate).toHaveBeenCalledWith("omp", { model: "m1" }));
+    } finally {
+      localStorage.removeItem(CHOICE_PREFERENCE_KEY);
+    }
+  });
 });

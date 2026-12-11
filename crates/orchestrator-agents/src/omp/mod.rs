@@ -12,7 +12,9 @@ pub mod modes;
 pub mod transport;
 pub mod usage;
 
-pub use adapter::{prompt_command, LoginProgress, OmpAdapter, OmpHandle, COMMAND_ID_OVERHEAD};
+pub use adapter::{
+    prompt_command, LoginProgress, OmpAdapter, OmpHandle, OmpVersionCheck, COMMAND_ID_OVERHEAD,
+};
 pub use args::{build_argv, AUTO_V1_CONFIG_YAML, RESTRICTED_TOOLS};
 pub use catalog::{
     build_omp_catalog, filter_models_by_providers, parse_login_providers, parse_omp_models,

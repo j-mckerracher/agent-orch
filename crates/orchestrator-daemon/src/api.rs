@@ -176,9 +176,10 @@ pub(crate) struct DaemonApi {
     /// Cached Copilot capability detection keyed by executable identity, so a
     /// slow `copilot --version` probe does not flip Copilot to not launchable.
     copilot_detected: Mutex<Option<(Executable, AgentCapabilities)>>,
-    /// Cached OMP version-gate detection keyed by executable identity, so repeated
-    /// `agents.capabilities` calls do not re-spawn `omp --version`.
-    omp_detected: Mutex<Option<(Executable, String, AgentCapabilities)>>,
+    /// Single-flight background OMP version-gate cache keyed by executable identity.
+    /// A slow cold `omp --version` keeps running past `probe_timeout` and caches its
+    /// result so the next `agents.capabilities` poll returns launchable immediately.
+    omp_probe: Arc<OmpProbeCache>,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -591,7 +592,7 @@ impl DaemonApi {
             retention,
             usage_cache: Mutex::new(None),
             copilot_detected: Mutex::new(None),
-            omp_detected: Mutex::new(None),
+            omp_probe: Arc::default(),
         };
         // Before the reconcile: an approved autonomous card it runs must see its declarations.
         api.backfill_workstream_repositories();
@@ -690,6 +691,7 @@ impl DaemonApi {
     pub(crate) fn shutdown(&self) {
         self.stop_landing();
         self.stop_grant_matcher();
+        self.omp_probe.shutdown();
         self.conversations.shutdown();
         self.local_usage.shutdown();
         if let Some(wake) = &self.wake {
@@ -1939,17 +1941,6 @@ impl DaemonApi {
         });
         let limit = self.config.probe_timeout;
         let omp = self.config.resolved_omp();
-        let omp_executable = omp
-            .as_ref()
-            .and_then(|resolved| Executable::read(&resolved.program).ok());
-        let cached_omp = omp_executable.as_ref().and_then(|executable| {
-            self.omp_detected
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .as_ref()
-                .filter(|(cached, _, _)| cached == executable)
-                .map(|(_, version, caps)| (version.clone(), caps.clone()))
-        });
         let (codex, claude, copilot, codex_chat, claude_chat, copilot_chat, omp_chat, omp_probe) =
             runtime.block_on(async {
                 tokio::join!(
@@ -1966,13 +1957,7 @@ impl DaemonApi {
                     conversation_agent::check_chat_provider(&self.config, "claude-code"),
                     conversation_agent::check_chat_provider(&self.config, COPILOT_AGENT),
                     conversation_agent::check_chat_provider(&self.config, OMP_AGENT),
-                    async {
-                        if let Some(cached) = cached_omp {
-                            Ok(cached)
-                        } else {
-                            probe_omp(omp.as_ref(), &self.config.data_dir, limit).await
-                        }
-                    },
+                    probe_omp(&self.omp_probe, omp.as_ref(), &self.config.data_dir, limit),
                 )
             });
         if let (Some(executable), Ok(caps)) = (copilot_executable, &copilot) {
@@ -1980,13 +1965,6 @@ impl DaemonApi {
                 .copilot_detected
                 .lock()
                 .unwrap_or_else(|error| error.into_inner()) = Some((executable, caps.clone()));
-        }
-        if let (Some(executable), Ok((version, caps))) = (omp_executable, &omp_probe) {
-            *self
-                .omp_detected
-                .lock()
-                .unwrap_or_else(|error| error.into_inner()) =
-                Some((executable, version.clone(), caps.clone()));
         }
         let sign_in = self.config.copilot_sign_in.snapshot();
         Ok(json!([
@@ -3937,21 +3915,268 @@ fn with_chat_compatibility(
     entry
 }
 
-/// Runs OMP's version gate under the probe timeout and reports the capabilities `detect` would report,
-/// with the version it read. `detect` runs the same gate but drops the version.
+#[derive(Default)]
+struct OmpProbeCache {
+    state: Mutex<OmpProbeState>,
+    cancelled: std::sync::atomic::AtomicBool,
+    workers: Mutex<Vec<std::thread::JoinHandle<()>>>,
+}
+
+const OMP_TRANSIENT_FAILURE_TTL: Duration = Duration::from_secs(30);
+
+#[derive(Clone)]
+enum CachedOmpOutcome {
+    Ready(String, AgentCapabilities),
+    Failed {
+        reason: String,
+        expires_at: Option<std::time::Instant>,
+    },
+}
+
+impl CachedOmpOutcome {
+    fn deterministic_failure(reason: String) -> Self {
+        Self::Failed {
+            reason,
+            expires_at: None,
+        }
+    }
+
+    fn transient_failure(reason: String, now: std::time::Instant) -> Self {
+        Self::Failed {
+            reason,
+            expires_at: Some(now + OMP_TRANSIENT_FAILURE_TTL),
+        }
+    }
+
+    fn is_fresh(&self, now: std::time::Instant) -> bool {
+        match self {
+            Self::Ready(_, _) => true,
+            Self::Failed { expires_at, .. } => expires_at.is_none_or(|deadline| now < deadline),
+        }
+    }
+}
+
+#[derive(Default)]
+struct OmpProbeState {
+    cached: Option<(Executable, CachedOmpOutcome)>,
+    in_flight: Option<(u64, Executable)>,
+    next_flight: u64,
+}
+
+impl OmpProbeCache {
+    fn shutdown(&self) {
+        self.cancelled
+            .store(true, std::sync::atomic::Ordering::Release);
+        let workers = std::mem::take(
+            &mut *self
+                .workers
+                .lock()
+                .unwrap_or_else(|error| error.into_inner()),
+        );
+        for handle in workers {
+            let _ = handle.join();
+        }
+    }
+}
+
+enum OmpProbeResult {
+    Ready(String, AgentCapabilities),
+    Pending,
+    Failed(orchestrator_agents::AgentError),
+}
+
+fn outcome_to_probe_result(outcome: &CachedOmpOutcome) -> OmpProbeResult {
+    match outcome {
+        CachedOmpOutcome::Ready(version, caps) => {
+            OmpProbeResult::Ready(version.clone(), caps.clone())
+        }
+        CachedOmpOutcome::Failed { reason, .. } => {
+            OmpProbeResult::Failed(orchestrator_agents::AgentError::Unavailable(reason.clone()))
+        }
+    }
+}
+
+/// Runs OMP's version gate on a single-flight background thread bounded by `check_version`'s
+/// 10 s timeout, while awaiting at most `limit` so `agents.capabilities` stays under the
+/// client I/O timeout without killing a slow cold `omp --version`.
 async fn probe_omp(
+    cache: &Arc<OmpProbeCache>,
     resolved: Option<&orchestrator_agents::omp::ResolvedOmp>,
     cwd: &Path,
     limit: Duration,
-) -> orchestrator_agents::Result<(String, AgentCapabilities)> {
+) -> OmpProbeResult {
     let Some(resolved) = resolved else {
-        return Err(orchestrator_agents::AgentError::NotFound(
+        return OmpProbeResult::Failed(orchestrator_agents::AgentError::NotFound(
             "the omp executable was not found".to_owned(),
         ));
     };
-    let adapter = orchestrator_agents::OmpAdapter::with_program(resolved.program.clone());
-    let version = probe(limit, adapter.check_version(cwd)).await?;
-    Ok((version, adapter.capabilities()))
+    let Some(located) = orchestrator_agents::locate_program(&resolved.program) else {
+        return OmpProbeResult::Failed(orchestrator_agents::AgentError::NotFound(
+            "the omp executable was not found".to_owned(),
+        ));
+    };
+    let program = if located.is_absolute() {
+        located
+    } else {
+        std::env::current_dir()
+            .map(|dir| dir.join(&located))
+            .unwrap_or(located)
+    };
+    let Ok(executable) = Executable::read(&program) else {
+        return OmpProbeResult::Failed(orchestrator_agents::AgentError::NotFound(
+            "the omp executable was not found".to_owned(),
+        ));
+    };
+    if cache.cancelled.load(std::sync::atomic::Ordering::Acquire) {
+        return OmpProbeResult::Failed(orchestrator_agents::AgentError::Unavailable(
+            "daemon is shutting down".to_owned(),
+        ));
+    }
+    let now = std::time::Instant::now();
+    let (flight_id, should_spawn) = {
+        let mut state = cache
+            .state
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if let Some((cached, outcome)) = &state.cached {
+            if cached == &executable && outcome.is_fresh(now) {
+                return outcome_to_probe_result(outcome);
+            }
+        }
+        if let Some((active_id, active_exe)) = &state.in_flight {
+            if active_exe == &executable {
+                (*active_id, false)
+            } else {
+                state.next_flight = state.next_flight.wrapping_add(1);
+                let id = state.next_flight;
+                state.in_flight = Some((id, executable.clone()));
+                (id, true)
+            }
+        } else {
+            state.next_flight = state.next_flight.wrapping_add(1);
+            let id = state.next_flight;
+            state.in_flight = Some((id, executable.clone()));
+            (id, true)
+        }
+    };
+
+    if should_spawn {
+        let cache_bg = Arc::clone(cache);
+        let cwd_bg = cwd.to_path_buf();
+        let exe_bg = executable.clone();
+        let spawned = std::thread::Builder::new()
+            .name("omp-version-probe".to_owned())
+            .spawn(move || {
+                let adapter = orchestrator_agents::OmpAdapter::with_program(program);
+                let outcome = match tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                {
+                    Ok(rt) => rt.block_on(async {
+                        let check = adapter.probe_version(&cwd_bg);
+                        let cancelled = async {
+                            while !cache_bg
+                                .cancelled
+                                .load(std::sync::atomic::Ordering::Acquire)
+                            {
+                                tokio::time::sleep(Duration::from_millis(25)).await;
+                            }
+                        };
+                        tokio::select! {
+                            res = check => Some(match res {
+                                orchestrator_agents::omp::OmpVersionCheck::Supported(version) => {
+                                    CachedOmpOutcome::Ready(version, adapter.capabilities())
+                                }
+                                orchestrator_agents::omp::OmpVersionCheck::BelowMinimum(reason) => {
+                                    CachedOmpOutcome::deterministic_failure(reason)
+                                }
+                                orchestrator_agents::omp::OmpVersionCheck::Transient(reason)
+                                | orchestrator_agents::omp::OmpVersionCheck::NotFound(reason) => {
+                                    CachedOmpOutcome::transient_failure(
+                                        reason,
+                                        std::time::Instant::now(),
+                                    )
+                                }
+                            }),
+                            _ = cancelled => None,
+                        }
+                    }),
+                    Err(error) => Some(CachedOmpOutcome::transient_failure(
+                        error.to_string(),
+                        std::time::Instant::now(),
+                    )),
+                };
+                let mut state = cache_bg
+                    .state
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner());
+                if state.in_flight.as_ref().map(|(id, exe)| (*id, exe))
+                    == Some((flight_id, &exe_bg))
+                {
+                    if let Some(outcome) = outcome {
+                        state.cached = Some((exe_bg, outcome));
+                    }
+                    state.in_flight = None;
+                }
+            });
+        match spawned {
+            Ok(handle) => {
+                let mut workers = cache
+                    .workers
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner());
+                if cache.cancelled.load(std::sync::atomic::Ordering::Acquire) {
+                    drop(workers);
+                    let _ = handle.join();
+                    return OmpProbeResult::Failed(orchestrator_agents::AgentError::Unavailable(
+                        "daemon is shutting down".to_owned(),
+                    ));
+                }
+                workers.retain(|worker| !worker.is_finished());
+                workers.push(handle);
+            }
+            Err(_) => {
+                let mut state = cache
+                    .state
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner());
+                if state.in_flight.as_ref().map(|(id, exe)| (*id, exe))
+                    == Some((flight_id, &executable))
+                {
+                    state.in_flight = None;
+                }
+                return OmpProbeResult::Failed(orchestrator_agents::AgentError::Unavailable(
+                    "could not start omp version probe".to_owned(),
+                ));
+            }
+        }
+    }
+
+    let deadline = tokio::time::Instant::now() + limit;
+    loop {
+        {
+            let state = cache
+                .state
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            if let Some((cached, outcome)) = &state.cached {
+                if cached == &executable && outcome.is_fresh(std::time::Instant::now()) {
+                    return outcome_to_probe_result(outcome);
+                }
+            }
+            if state.in_flight.as_ref().map(|(id, exe)| (*id, exe)) != Some((flight_id, &executable))
+            {
+                return OmpProbeResult::Failed(orchestrator_agents::AgentError::Unavailable(
+                    "omp version probe failed".to_owned(),
+                ));
+            }
+        }
+        let now = tokio::time::Instant::now();
+        if now >= deadline {
+            return OmpProbeResult::Pending;
+        }
+        tokio::time::sleep(Duration::from_millis(10).min(deadline - now)).await;
+    }
 }
 
 /// The OMP row. It is launchable only where its binary passed the version gate, and it names the binary's
@@ -3959,7 +4184,7 @@ async fn probe_omp(
 /// a failed gate is never reported as installed.
 fn omp_entry(
     source: Option<orchestrator_agents::OmpSource>,
-    probed: orchestrator_agents::Result<(String, AgentCapabilities)>,
+    probed: OmpProbeResult,
     chat: Option<
         Vec<(
             &'static str,
@@ -3967,11 +4192,24 @@ fn omp_entry(
         )>,
     >,
 ) -> Value {
-    let launchable = probed.is_ok();
-    let version = probed.as_ref().ok().map(|(version, _)| version.clone());
-    let mut entry = agent_entry(OMP_AGENT, launchable, probed.map(|(_, caps)| caps));
+    let (launchable, pending, version, detected) = match probed {
+        OmpProbeResult::Ready(version, caps) => (true, false, Some(version), Ok(caps)),
+        OmpProbeResult::Pending => (
+            false,
+            true,
+            None,
+            Err(orchestrator_agents::AgentError::Protocol(
+                "capability probe timed out".into(),
+            )),
+        ),
+        OmpProbeResult::Failed(error) => (false, false, None, Err(error)),
+    };
+    let mut entry = agent_entry(OMP_AGENT, launchable, detected);
     if launchable {
         entry = with_chat_compatibility(entry, OMP_AGENT, chat);
+    }
+    if pending {
+        entry["probe_pending"] = json!(true);
     }
     entry["source"] = json!(source);
     entry["version"] = json!(version);

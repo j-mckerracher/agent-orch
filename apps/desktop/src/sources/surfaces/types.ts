@@ -855,6 +855,8 @@ export interface ModelProvider {
   name: string;
   installed: boolean;
   launchable: boolean;
+  /** True when the daemon's cold version probe is still running in the background. */
+  probePending?: boolean;
   modelSelection: "supported" | "unsupported" | "unknown";
   models: Measured<ModelOption[]>;
   /** Where the model list comes from, as the daemon states it (for example, documented aliases). Present with an `ok` list. */

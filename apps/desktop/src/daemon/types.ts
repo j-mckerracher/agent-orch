@@ -519,6 +519,8 @@ export interface AgentCapabilityEntry {
   source?: "bundled" | "override" | "path" | null;
   /** DPES-1234: detected OMP CLI version string. */
   version?: string | null;
+  /** True when the daemon's cold version probe is still running in the background. */
+  probe_pending?: boolean;
 }
 
 export interface ProposalTaskSummary {
