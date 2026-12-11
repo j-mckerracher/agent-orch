@@ -1519,12 +1519,12 @@ fn projects_list_gives_the_mode_and_cloud_grant_and_lists_a_cloud_repository_fir
 
     let body = client.body("projects_list", json!({}));
 
-    // The rest keep their id order; a local-only repository shows no mode.
+    // The two cloud repositories lead in identifier order; local-only shows no mode.
     assert_eq!(
         body["projects"],
         json!([
+            {"project": project_label(SECRET_ROOT), "mode": "direct-pr", "cloud_execution": true},
             {"project": project_label(cloud), "mode": "direct-pr", "cloud_execution": true},
-            {"project": project_label(SECRET_ROOT)},
             {"project": project_label(local)},
             {"project": project_label(plain), "mode": "direct-pr"}
         ]),
@@ -1540,11 +1540,13 @@ fn projects_list_keeps_a_cloud_repository_when_the_list_is_cut() {
         store
             .register_project(&Project {
                 id: root.clone(),
-                root_path: root,
+                root_path: root.clone(),
                 settings: json!({}),
             })
             .unwrap();
+        set_defaults_row(&store, &root, "direct-pr", false);
     }
+    set_defaults_row(&store, SECRET_ROOT, "direct-pr", false);
     // Sorts last by id, so it reaches the reply only because a cloud-allowed repository leads.
     let cloud = "/zz/cloud-repo";
     store

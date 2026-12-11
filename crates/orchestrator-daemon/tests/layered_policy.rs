@@ -195,11 +195,11 @@ fn task_wins_over_project_wins_over_machine_through_the_real_daemon() {
     let mut rpc = Rpc::open(&fixture.layout);
     let project = fixture.project(&mut rpc);
 
-    // Nothing saved anywhere: the behavior before layers existed.
+    // With nothing saved, the machine default is direct PR delivery.
     let bare = rpc.effective(&project, json!({}));
     assert_eq!(
         bare["delivery"],
-        json!({"value": "LocalReview", "layer": "machine"})
+        json!({"value": "PullRequest", "layer": "machine"})
     );
     assert_eq!(
         bare["verification"],
@@ -300,14 +300,14 @@ fn invalid_policy_config_is_rejected_and_nothing_is_stored() {
     refused(&rpc.project_defaults(&project, "no-mistakes", json!([])));
     assert_eq!(
         rpc.result("projects.get_defaults", json!({"project_id": project}))["defaults"]["mode"],
-        "local-only",
+        "direct-pr",
         "no row was stored"
     );
     // ...and at the machine layer.
     refused(&rpc.machine("no-mistakes", json!([])));
     assert_eq!(
         rpc.result("settings.get", Value::Null)["policy_defaults"],
-        json!({"mode": "local-only", "checks": []})
+        json!({"mode": "direct-pr", "checks": []})
     );
     // An unknown mode and a stray field are refused.
     refused(&rpc.machine("yolo", json!([])));
@@ -358,7 +358,7 @@ fn invalid_policy_config_is_rejected_and_nothing_is_stored() {
     let effective = rpc.effective(&project, json!({}));
     assert_eq!(
         effective["delivery"],
-        json!({"value": "LocalReview", "layer": "machine"})
+        json!({"value": "PullRequest", "layer": "machine"})
     );
 
     fixture.stop(rpc, daemon);

@@ -952,7 +952,13 @@ fn an_issue_moves_only_for_a_grant_approved_for_exactly_this_action() {
     assert_eq!((receipt.state, receipt.version), (HandoffState::Adopted, 2));
     // The one grant approved for this action moves the receipt.
     assert!(store
-        .issue_handoff_pr("cloud-1", RUN, 1, Some(("granted", &granted)), None)
+        .issue_handoff_pr(
+            "cloud-1",
+            RUN,
+            1,
+            Some(("granted", &granted)),
+            Some(("main", None)),
+        )
         .unwrap());
     let receipt = store.handoff_receipt("cloud-1", RUN, 1).unwrap().unwrap();
     assert_eq!(

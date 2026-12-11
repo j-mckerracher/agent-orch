@@ -1101,7 +1101,7 @@ fn projects(store: &SqliteStore, roots: &dyn ProjectRoots) -> Block {
             let archived = store.archived_project_ids().unwrap_or_default();
             projects.retain(|project| !archived.contains(&project.id));
             // The mode only: a base branch, a prefix or a check command can look like a
-            // path or a token. A project with no row, or a local-only one, shows none.
+            // path or a token. A local-only repository shows no mode.
             let defaults = store.list_project_defaults().unwrap_or_default();
             // A project granted cloud execution on a pull-request mode is marked, and listed
             // before the rest so a long list never trims it away.
@@ -3134,7 +3134,9 @@ mod tests {
 
         let label = project_label(root);
         assert!(label.starts_with("alpha (p-"), "{label}");
-        assert!(snapshot.contains(&format!("Repositories (1):\n- {label}\n")));
+        assert!(snapshot.contains(&format!(
+            "Repositories (1):\n- {label} (mode: direct-pr, cloud: allowed)\n"
+        )));
         assert!(snapshot.contains(&format!("repository {label} workstream none")));
         assert!(!snapshot.contains("root-7731-distinct"), "{snapshot}");
         assert!(!snapshot.contains("/Users/someone"), "{snapshot}");
@@ -3169,9 +3171,11 @@ mod tests {
             snapshot.contains(&format!("- {label} (mode: direct-pr)\n")),
             "{snapshot}"
         );
-        // A project with no row lists as before, with no mode.
         assert!(
-            snapshot.contains(&format!("- {}\n", project_label("plain"))),
+            snapshot.contains(&format!(
+                "- {} (mode: direct-pr, cloud: allowed)\n",
+                project_label("plain")
+            )),
             "{snapshot}"
         );
         for hidden in [
@@ -3201,7 +3205,7 @@ mod tests {
         let snapshot = snapshot_for_global(&store);
 
         let marked = format!(
-            "Repositories (2):\n- {} (home: where a task goes when no repository is clear, runs in place: delivery ReportOnly)\n- {}\n",
+            "Repositories (2):\n- {} (home: where a task goes when no repository is clear, runs in place: delivery ReportOnly)\n- {} (mode: direct-pr, cloud: allowed)\n",
             project_label(home),
             project_label("plain")
         );
@@ -3236,7 +3240,6 @@ mod tests {
         for root in [cloud, plain, local] {
             make_project(&store, root, root, json!({}));
         }
-        set_defaults_row(&store, cloud, "direct-pr", true);
         set_defaults_row(&store, plain, "direct-pr", false);
         set_defaults_row(&store, local, "local-only", false);
 
@@ -3263,6 +3266,7 @@ mod tests {
         for index in 0..400 {
             let root = format!("/work/repository-{index:04}");
             make_project(&store, &root, &root, json!({}));
+            set_defaults_row(&store, &root, "direct-pr", false);
         }
         // Sorts last by id, so it is listed only because a cloud-allowed repository comes first.
         let cloud = "/work/zz-cloud";

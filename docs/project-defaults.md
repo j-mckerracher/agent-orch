@@ -70,7 +70,7 @@ The agent that runs a task that names none. Choose Codex, Claude Code, or GitHub
 
 ## Cloud overflow
 
-**Allow cloud tasks** (`cloud_execution`) turns cloud execution on for this repository. It sits just above **Allow overflow to cloud**. It can be on only in a pull request mode, `direct-pr` or `no-mistakes`: choosing **Review only (local-only)** clears it. The same switch is under **Settings > Cloud**, in **Repositories**.
+**Allow cloud tasks** (`cloud_execution`) is on for repositories that inherit a pull request mode. The stock machine mode is **Pull request, run checks** (`direct-pr`). Saved repository settings stay as they are. Turn cloud tasks off here or under **Settings > Cloud > Repositories**. Choosing **Review only** (`local-only`) keeps cloud tasks off.
 
 **Allow overflow to cloud** lets this repository's queued tasks run in the cloud when this machine is over its limits. The switch is on by default. It does not grant cloud execution: until **Allow cloud tasks** is on, the checkbox stays disabled and says why. The repository also needs a pull request delivery mode, `direct-pr` or `no-mistakes`. A review-only repository (`local-only`) never overflows.
 
@@ -83,9 +83,11 @@ A task's own choice comes first. A field the task leaves on Inherit takes the fi
 1. The task's choice in the New task form.
 2. This repository's delivery mode, checks, and agent, if the repository has saved defaults.
 3. For the agent only: the Implement or Investigate role's choice under [Agent dispatch defaults](settings.md#agent-dispatch-defaults), if the repository names none.
-4. The machine-wide default, if one is saved. Without one, a task is review only, with no checks. For the agent, this is the default provider in Settings.
+4. The machine-wide default. It starts at **Pull request, run checks**, with no checks configured. For the agent, this is the default provider in Settings.
 
 A repository with no saved defaults also lands by the machine-wide default: its pull requests are watched and merged as the machine's delivery mode says, with the default merge method. A repository's saved defaults replace the machine-wide default in full, landing included.
+
+On upgrade, the old machine-wide **Review only** policy changes to **Pull request, run checks** if it had no checks. Any other machine policy stays as saved. Choose **Review only** on a repository's Defaults tab to keep its work on this machine.
 
 A task in the [home directory](#the-home-directory) only reports: an inherited delivery there is ReportOnly with no checks, and an explicit delivery other than ReportOnly, or any verification command, is refused.
 

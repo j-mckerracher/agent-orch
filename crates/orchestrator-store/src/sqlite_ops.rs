@@ -2385,13 +2385,13 @@ impl SqliteStore {
         let queued = encode(&TaskState::Queued)?;
         self.call_read(move |pool| async move {
             Ok(sqlx::query_scalar(
-                "SELECT tasks.id FROM tasks JOIN project_defaults USING (project_id) \
+                "SELECT tasks.id FROM tasks JOIN effective_project_defaults d USING (project_id) \
                  WHERE tasks.state = ? AND tasks.orchestrator_proposed = 1 \
                  AND COALESCE(tasks.placement, json_extract(tasks.contract_json, '$.execution_target')) = 'local' \
                  AND tasks.overflow_ineligible = 0 AND json_extract(tasks.contract_json, '$.kind') = 'Implement' \
                  AND NOT EXISTS (SELECT 1 FROM task_messages WHERE task_messages.task_id = tasks.id \
                      AND task_messages.delivered_session_id IS NULL) \
-                 AND project_defaults.cloud_execution = 1 AND project_defaults.mode != 'local-only' \
+                 AND d.cloud_execution = 1 AND d.mode != 'local-only' \
                  ORDER BY tasks.rowid",
             )
             .bind(queued)

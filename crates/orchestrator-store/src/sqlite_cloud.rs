@@ -832,9 +832,9 @@ impl SqliteStore {
                      AND h.subject_kind = 'question' AND h.state = 'active') \
                  AND EXISTS (SELECT 1 FROM orchestrator_settings WHERE id = 1 \
                      AND CASE WHEN ? THEN cloud_first ELSE cloud_overflow_enabled END = 1) \
-                 AND EXISTS (SELECT 1 FROM project_defaults WHERE project_defaults.project_id = tasks.project_id \
-                     AND project_defaults.cloud_execution = 1 AND project_defaults.mode != 'local-only' \
-                     AND (? OR project_defaults.cloud_overflow = 1))",
+                 AND EXISTS (SELECT 1 FROM effective_project_defaults d WHERE d.project_id = tasks.project_id \
+                     AND d.cloud_execution = 1 AND d.mode != 'local-only' \
+                     AND (? OR d.cloud_overflow = 1))",
             )
             .bind(&placement.base_commit)
             .bind(&placement.reason_json)

@@ -1,9 +1,9 @@
 //! Per-project defaults (DPES-1105 phase 4b, migration 0043).
 //!
-//! A project has a row only when the user sets a default. A project with no row reads as
-//! [`ProjectDefaultsRow::local`], and a read never writes. The mode is stored as its wire name
-//! (`local-only`, `direct-pr`, `no-mistakes`); the typed mode lives in core, and
-//! [`ProjectDefaultsRow::typed`] converts it. The database bounds each text column and refuses
+//! Unsaved repositories inherit the machine policy and allow cloud tasks in a pull request mode.
+//! Reading these defaults never writes a row. The mode is stored as its wire name
+//! (`local-only`, `direct-pr`, `no-mistakes`); [`ProjectDefaultsRow::typed`] converts it.
+//! The database bounds each text column and refuses
 //! control characters; the store checks the same rules first, so bad input is a
 //! [`ProjectDefaultsError`] and never a raw constraint message. The Git ref rules for a branch
 //! name are the daemon's
@@ -50,7 +50,7 @@ pub struct ProjectDefaultsRow {
     pub focused_checks: Vec<Vec<String>>,
     /// `merge`, `squash` or `rebase`.
     pub merge_method: String,
-    /// Whether a task of this project may run in the cloud (DPES-882). Off unless the user turns it on.
+    /// Whether implementation tasks of this project may run in the cloud.
     pub cloud_execution: bool,
     /// Canonical agent id; `None` inherits the machine's dispatch default agent.
     pub agent: Option<String>,
@@ -61,7 +61,7 @@ pub struct ProjectDefaultsRow {
 }
 
 impl ProjectDefaultsRow {
-    /// What a project with no row reads as.
+    /// Local-only settings, without any saved overrides.
     pub fn local(project_id: &str) -> Self {
         Self {
             project_id: project_id.to_owned(),
@@ -234,8 +234,7 @@ impl SqliteStore {
         })
     }
 
-    /// The defaults a project runs with: its row, or [`ProjectDefaultsRow::local`]. Writes
-    /// nothing.
+    /// Reads saved defaults, falling back to local-only settings rather than effective defaults.
     pub fn project_defaults_or_local(
         &self,
         project_id: &str,
@@ -245,16 +244,29 @@ impl SqliteStore {
             .unwrap_or_else(|| ProjectDefaultsRow::local(project_id)))
     }
 
-    /// Every stored row in project identifier order.
+    /// Effective defaults, including unsaved repositories, in project identifier order.
     pub fn list_project_defaults(&self) -> Result<Vec<ProjectDefaultsRow>, StoreError> {
         self.call(|pool| async move {
             let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
                 // Safe to assert: a constant list of column names.
-                "SELECT {COLUMNS} FROM project_defaults ORDER BY project_id"
+                "SELECT {COLUMNS} FROM effective_project_defaults \
+                 WHERE updated_at != '' OR mode != 'local-only' ORDER BY project_id"
             )))
             .fetch_all(&pool)
             .await?;
             rows.iter().map(decode_row).collect()
+        })
+    }
+
+    /// The defaults of a registered project, including the defaults for an unsaved repository.
+    pub fn effective_project_defaults(
+        &self,
+        project_id: &str,
+    ) -> Result<Option<ProjectDefaultsRow>, StoreError> {
+        let project_id = project_id.to_owned();
+        self.call_read(move |pool| async move {
+            let mut connection = pool.acquire().await?;
+            read_effective_row(&mut connection, &project_id).await
         })
     }
 
@@ -295,30 +307,32 @@ impl SqliteStore {
         })
     }
 
-    /// Changes the defaults `patch` names, in one transaction: merges the patch into the
-    /// stored row (or the local defaults when there is none), checks the merged row, creates the
-    /// row if it is missing, then sets only the named columns and bumps `updated_at`. An empty
-    /// patch writes nothing. Returns the row as stored, or the local defaults for an empty
-    /// patch on a project with no row.
+    /// Changes only the defaults named in `patch`, building on the effective defaults if
+    /// no row has been saved. An empty patch writes nothing.
     pub fn update_project_defaults(
         &self,
         project_id: &str,
         patch: &ProjectDefaultsPatch,
     ) -> Result<ProjectDefaultsRow, StoreError> {
         if *patch == ProjectDefaultsPatch::default() {
-            return self.project_defaults_or_local(project_id);
+            return Ok(self
+                .effective_project_defaults(project_id)?
+                .unwrap_or_else(|| ProjectDefaultsRow::local(project_id)));
         }
         let project_id = project_id.to_owned();
         let patch = patch.clone();
         self.call(move |pool| async move {
             let mut transaction = pool.begin_with("BEGIN IMMEDIATE").await?;
             require_project(&mut transaction, &project_id).await?;
-            let mut merged = read_row(&mut transaction, &project_id)
+            let mut merged = read_effective_row(&mut transaction, &project_id)
                 .await?
-                .unwrap_or_else(|| ProjectDefaultsRow::local(&project_id));
+                .ok_or_else(|| corrupt("the effective project defaults are missing".to_owned()))?;
             let mut named: Vec<(&'static str, Option<String>)> = Vec::new();
             if let Some(mode) = patch.mode {
                 merged.mode.clone_from(&mode);
+                if merged.updated_at.is_empty() && mode == ProjectMode::LocalOnly.as_str() {
+                    merged.cloud_execution = false;
+                }
                 named.push(("mode", Some(mode)));
             }
             if let Some(base_branch) = patch.base_branch {
@@ -350,8 +364,12 @@ impl SqliteStore {
 
             // The row exists with its defaults before the named columns are set.
             sqlx::query(
-                "INSERT INTO project_defaults (project_id) VALUES (?) ON CONFLICT DO NOTHING",
+                "INSERT INTO project_defaults (project_id, mode, cloud_execution, checks_json) \
+                 SELECT project_id, ?, ?, checks_json FROM effective_project_defaults \
+                 WHERE project_id = ? ON CONFLICT DO NOTHING",
             )
+            .bind(&merged.mode)
+            .bind(merged.cloud_execution)
             .bind(&project_id)
             .execute(&mut *transaction)
             .await?;
@@ -405,7 +423,9 @@ impl SqliteStore {
             let mut transaction = pool.begin_with("BEGIN IMMEDIATE").await?;
             require_project(&mut transaction, &project_id).await?;
             sqlx::query(
-                "INSERT INTO project_defaults (project_id) VALUES (?) ON CONFLICT DO NOTHING",
+                "INSERT INTO project_defaults (project_id, mode, cloud_execution, checks_json) \
+                 SELECT project_id, mode, cloud_execution, checks_json FROM effective_project_defaults \
+                 WHERE project_id = ? ON CONFLICT DO NOTHING",
             )
             .bind(&project_id)
             .execute(&mut *transaction)
@@ -461,6 +481,19 @@ async fn read_row(
     let row = sqlx::query(sqlx::AssertSqlSafe(format!(
         // Safe to assert: a constant list of column names.
         "SELECT {COLUMNS} FROM project_defaults WHERE project_id = ?"
+    )))
+    .bind(project_id)
+    .fetch_optional(connection)
+    .await?;
+    row.as_ref().map(decode_row).transpose()
+}
+
+async fn read_effective_row(
+    connection: &mut SqliteConnection,
+    project_id: &str,
+) -> Result<Option<ProjectDefaultsRow>, StoreError> {
+    let row = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "SELECT {COLUMNS} FROM effective_project_defaults WHERE project_id = ?"
     )))
     .bind(project_id)
     .fetch_optional(connection)

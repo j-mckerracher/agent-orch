@@ -736,7 +736,10 @@ fn approving_task_propose_creates_one_admitted_task_with_the_chat_envelope_field
     // The card names the project by its folder, never by its path.
     assert_eq!(
         approved["proposal"]["target"],
-        json!({"project_name": "alpha", "machine_busy": false})
+        json!({
+            "project_name": "alpha", "machine_busy": false,
+            "below_project_default": true, "project_mode": "direct-pr"
+        })
     );
     assert_eq!(approved["proposal"]["denial"], Value::Null);
 
@@ -1025,6 +1028,12 @@ fn task_propose_with_an_unknown_or_ambiguous_project_code_fails_not_found_or_con
 fn a_pull_request_task_that_was_never_checked_still_cannot_run() {
     let (_directory, api) = new_api();
     register_project(&api, ALPHA);
+    api.store
+        .update_orchestrator_settings(&orchestrator_store::SettingsPatch {
+            chat_pr_delivery: Some(false),
+            ..Default::default()
+        })
+        .unwrap();
     // The helper stores the block without the envelope check, as a bug would.
     let ids = propose(
         &api,

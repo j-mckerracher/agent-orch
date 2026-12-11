@@ -435,28 +435,24 @@ impl SqliteStore {
                     })
                 }
             };
-            // The create path publishes to `delivery`, so the project must still be unarchived, with a delivery
-            // mode, and with the configured base the caller read. A base set, changed or cleared since that read is
-            // a change: the grant waits for a new one. Checked here, with the grant, so a change committed after the
-            // caller's read is seen.
+            // Check the cloud grant and the base in the same transaction as the approval so a
+            // settings change after the caller's read can still stop publication.
             let delivery_ok = match &delivery {
                 None => true,
                 Some((base, observed)) => {
-                    let project: Option<(Option<String>, Option<String>, Option<String>)> =
-                        sqlx::query_as(
-                            "SELECT p.archived_at, d.mode, d.base_branch FROM tasks t \
-                             JOIN projects p ON p.id = t.project_id \
-                             LEFT JOIN project_defaults d ON d.project_id = p.id \
-                             WHERE t.id = ?",
-                        )
+                    let project: Option<(Option<String>, Option<String>)> = sqlx::query_as(
+                        "SELECT p.archived_at, d.base_branch FROM tasks t \
+                         JOIN projects p ON p.id = t.project_id \
+                         JOIN effective_project_defaults d ON d.project_id = p.id \
+                         WHERE t.id = ? AND d.mode != 'local-only' AND d.cloud_execution = 1",
+                    )
                         .bind(task_id.as_str())
                         .fetch_optional(&mut *transaction)
                         .await?;
                     match project {
                         None => false,
-                        Some((archived, mode, configured)) => {
+                        Some((archived, configured)) => {
                             archived.is_none()
-                                && !matches!(mode.as_deref(), None | Some("local-only"))
                                 && configured.as_deref() == observed.as_deref()
                                 && observed.as_deref().is_none_or(|named| named == base.as_str())
                         }

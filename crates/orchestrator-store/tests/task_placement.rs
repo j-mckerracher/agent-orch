@@ -159,7 +159,6 @@ fn a_placed_task_counts_and_pages_as_cloud_and_leaves_the_local_queue() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("store.sqlite");
     let store = store_with_project(&path);
-    project_grant(&store, true, true);
     admit(&store, &contract("placed-1", ExecutionTarget::Local, true));
     assert_eq!(local_queue(&store), ["placed-1"]);
     assert_eq!(store.count_cloud_tasks(TaskState::Queued, 10).unwrap(), 0);
@@ -176,6 +175,34 @@ fn a_placed_task_counts_and_pages_as_cloud_and_leaves_the_local_queue() {
     assert_eq!(placed[0]["execution_target"], "cloud");
     assert_eq!(placed[0]["base_commit"], BASE);
     assert_eq!(placed[0]["reason"], REASON);
+}
+
+#[test]
+fn cloud_first_can_place_an_unsaved_repository_but_not_after_it_opts_out() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = store_with_project(&directory.path().join("store.sqlite"));
+    store
+        .update_orchestrator_settings(&orchestrator_store::SettingsPatch {
+            cloud_first: Some(true),
+            ..Default::default()
+        })
+        .unwrap();
+    for id in ["first", "after-opt-out"] {
+        let task = contract(id, ExecutionTarget::Local, false);
+        let assignment =
+            TaskAssignment::provisional_in_place(AssignmentProfile::Standard, &task).unwrap();
+        store.create_from_orchestrator(&task, &assignment).unwrap();
+        store.transition(id, TaskEvent::Admit).unwrap();
+    }
+    let place = CloudPlacement::cloud_first(BASE.to_owned());
+    assert_eq!(
+        store.cloud_first_candidates().unwrap(),
+        ["first", "after-opt-out"]
+    );
+    assert!(store.place_on_cloud("first", &place).unwrap());
+    project_grant(&store, false, true);
+    assert!(store.cloud_first_candidates().unwrap().is_empty());
+    assert!(!store.place_on_cloud("after-opt-out", &place).unwrap());
 }
 
 #[test]

@@ -5,7 +5,6 @@
 //! `ALPHA` at a real directory. The two tests that register a real repository never submit
 //! a task.
 
-use orchestrator_core::task_envelope::chat_task_envelope;
 use orchestrator_store::{DispatchDefaults, ProjectDefaultsRow, SettingsPatch};
 
 use super::actions::project_code;
@@ -144,31 +143,30 @@ fn register_real_project(api: &DaemonApi) -> (tempfile::TempDir, String) {
 }
 
 #[test]
-fn a_project_with_no_defaults_behaves_exactly_as_before() {
+fn an_unconfigured_repository_allows_cloud_implementation_without_granting_pr_delivery() {
     let (_directory, api) = new_api();
     register_project(&api, ALPHA);
+    chat_pr_delivery(&api, false);
     let code = project_code(ALPHA);
 
-    for kind in [TaskKind::Implement, TaskKind::Investigate] {
-        assert_eq!(
-            envelope_for(&api.store, Some(ALPHA), kind).unwrap(),
-            chat_task_envelope()
-        );
-    }
-    // The listing and the settings answer carry nothing new for this project.
+    let implement = envelope_for(&api.store, Some(ALPHA), TaskKind::Implement).unwrap();
+    assert!(implement.execution_grants(ExecutionTarget::Cloud));
+    assert!(!implement.delivery_grants(DeliveryPolicy::PullRequest));
+    let investigate = envelope_for(&api.store, Some(ALPHA), TaskKind::Investigate).unwrap();
+    assert!(!investigate.execution_grants(ExecutionTarget::Cloud));
     assert_eq!(
         call(&api, "projects.list", Value::Null).unwrap(),
-        json!([{"id": ALPHA, "code": code}])
+        json!([{"id": ALPHA, "code": code, "mode": "direct-pr", "cloud_execution": true}])
     );
     let defaults = call(&api, "projects.get_defaults", json!({"project_id": ALPHA})).unwrap();
     assert_eq!(
         defaults,
         json!({"defaults": {
-            "mode": "local-only",
+            "mode": "direct-pr",
             "base_branch": null,
             "branch_prefix": null,
             "checks": [],
-            "cloud_execution": false,
+            "cloud_execution": true,
             "cloud_overflow": true,
             "focused_checks": [],
             "merge_method": "squash",
@@ -200,16 +198,57 @@ fn a_project_with_no_defaults_behaves_exactly_as_before() {
     assert_executed(&approved, &proposed_task_id(&ids[0]));
     assert_eq!(
         approved["proposal"]["target"],
-        json!({"project_name": "alpha", "machine_busy": false})
+        json!({
+            "project_name": "alpha", "machine_busy": false,
+            "below_project_default": true, "project_mode": "direct-pr"
+        })
     );
     let task = api.store.get(&proposed_task_id(&ids[0])).unwrap();
     assert_eq!(task.contract.verification, VerificationPolicy::None);
-    // Pull request delivery is still refused, and the setting alone does not change that.
-    chat_pr_delivery(&api, true);
+    // A proposal made with PR delivery off is refused.
     let denied = resolve(&api, &ids[1], "approve", "k-2").unwrap();
     assert_failed(&denied, "action_denied");
     assert_eq!(denied["proposal"]["denial"], "delivery_not_authorized");
     assert_eq!(task_count(&api), 1);
+}
+
+#[test]
+fn cloud_opt_out_keeps_the_inherited_verification_policy() {
+    let (_directory, api) = new_api();
+    register_project(&api, ALPHA);
+    call(
+        &api,
+        "settings.set",
+        json!({
+            "idempotency_key": "machine-checks",
+            "policy_defaults": {"mode": "no-mistakes", "checks": checks()},
+        }),
+    )
+    .unwrap();
+    let before = call(&api, "projects.get_defaults", json!({"project_id": ALPHA})).unwrap();
+    let defaults = &before["defaults"];
+    assert_eq!(defaults["mode"], "no-mistakes");
+    assert_eq!(defaults["checks"], json!(checks()));
+    assert_eq!(defaults["cloud_execution"], true);
+    assert_eq!(defaults["configured"], false);
+
+    let saved = call(
+        &api,
+        "projects.set_defaults",
+        set_params(
+            ALPHA,
+            "turn-cloud-off",
+            json!({
+                "mode": defaults["mode"],
+                "checks": defaults["checks"],
+                "cloud_execution": false,
+            }),
+        ),
+    )
+    .unwrap();
+    assert_eq!(saved["defaults"]["mode"], "no-mistakes");
+    assert_eq!(saved["defaults"]["checks"], json!(checks()));
+    assert_eq!(saved["defaults"]["cloud_execution"], false);
 }
 
 #[test]
@@ -454,7 +493,7 @@ fn projects_set_defaults_stores_a_valid_row_once_and_get_returns_it() {
             "base_branch": "main",
             "branch_prefix": "team/",
             "checks": [["cargo", "test"]],
-            "cloud_execution": false,
+            "cloud_execution": true,
             "cloud_overflow": true,
             "focused_checks": [],
             "merge_method": "squash",
@@ -656,7 +695,7 @@ fn effective_policy_layers_task_then_project_then_machine() {
     .unwrap();
     assert_eq!(
         nothing["delivery"],
-        json!({"value": "LocalReview", "layer": "machine"})
+        json!({"value": "PullRequest", "layer": "machine"})
     );
     assert_eq!(
         nothing["verification"],
@@ -954,11 +993,11 @@ fn set_defaults_refuses_invalid_project_config_with_a_reason_and_stores_nothing(
     assert_eq!(
         call(&api, "projects.get_defaults", json!({"project_id": ALPHA})).unwrap()["defaults"],
         json!({
-            "mode": "local-only",
+            "mode": "direct-pr",
             "base_branch": null,
             "branch_prefix": null,
             "checks": [],
-            "cloud_execution": false,
+            "cloud_execution": true,
             "cloud_overflow": true,
             "focused_checks": [],
             "merge_method": "squash",
@@ -999,7 +1038,8 @@ fn set_defaults_refuses_cloud_execution_on_a_local_only_project_and_stores_nothi
 fn a_cloud_flag_stored_on_a_local_only_project_grants_no_cloud_execution() {
     let (_directory, api) = new_api();
     register_project(&api, ALPHA);
-    // The store refuses the pair at write time, so nothing is stored and no cloud execution is granted.
+    set_local_row(&api);
+    // The invalid save must not change the current local-only policy.
     let refused = api.store.set_project_defaults(&ProjectDefaultsRow {
         project_id: ALPHA.to_owned(),
         mode: "local-only".to_owned(),
@@ -1090,7 +1130,7 @@ fn set_defaults_with_explicit_true_grants_the_cloud_grant() {
 }
 
 #[test]
-fn set_defaults_without_cloud_execution_leaves_an_ungranted_project_ungranted() {
+fn set_defaults_without_cloud_execution_keeps_the_default_and_respects_opt_out() {
     let (_directory, api) = new_api();
     register_project(&api, ALPHA);
 
@@ -1101,6 +1141,20 @@ fn set_defaults_without_cloud_execution_leaves_an_ungranted_project_ungranted() 
     )
     .unwrap();
 
+    assert_eq!(cloud_grant(&api, ALPHA), json!(true));
+
+    call(
+        &api,
+        "projects.set_defaults",
+        set_params(ALPHA, "off", json!({"cloud_execution": false})),
+    )
+    .unwrap();
+    call(
+        &api,
+        "projects.set_defaults",
+        set_params(ALPHA, "keep-off", json!({})),
+    )
+    .unwrap();
     assert_eq!(cloud_grant(&api, ALPHA), json!(false));
 }
 

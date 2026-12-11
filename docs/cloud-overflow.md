@@ -24,7 +24,7 @@ Overflow has two switches, and both are on by default. No task waits for its own
 - The daemon setting **Overflow to cloud** (`cloud_overflow.enabled`). Turning it off is the kill switch.
 - The repository setting **Allow overflow to cloud**.
 
-The repository also needs cloud execution on, and a pull request delivery mode, `direct-pr` or `no-mistakes`. Cloud execution is the repository's `cloud_execution` setting. Turn it on with **Allow cloud tasks** under **Settings > Cloud**, or on the repository's Defaults tab just above **Allow overflow to cloud**. Until it is on, the **Allow overflow to cloud** switch on the repository's Defaults tab stays disabled. A review-only repository (`local-only`) never overflows. The home directory never overflows either.
+The repository also needs **Allow cloud tasks** (`cloud_execution`) and a pull request delivery mode. Repositories with no saved defaults inherit the machine's delivery mode and allow cloud tasks in a pull request mode. You can turn cloud tasks off under **Settings > Cloud** or on the repository's Defaults tab. A review-only repository (`local-only`) and the home directory never overflow.
 
 The daemon sets a task's consent when it proposes the task. It sets that consent only while both switches are on and cloud execution is granted, so a task proposed while a switch was off cannot move later. The wiring that sets consent is not in place yet, so no task moves yet. See [Known gaps](#known-gaps).
 

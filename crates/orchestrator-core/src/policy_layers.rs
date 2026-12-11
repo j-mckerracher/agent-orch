@@ -3,14 +3,13 @@
 //! - A task's own explicit choice wins, field by field. An absent field inherits.
 //! - A project's stored row decides both values in full, as [`ProjectDefaults`] derives them
 //!   from its mode and checks. There is no per-field inherit below a row.
-//! - Otherwise the machine default applies. Nothing stored is [`PolicyDefaults::LOCAL`]:
-//!   `local-only` with no checks, the behavior before these layers existed.
+//! - Otherwise the machine default applies. The store starts it in `direct-pr` with no checks.
 //! - An in-place project (the home directory) has no candidate to review or land, so what it
 //!   inherits is clamped to report-only with no gate, reported as the project layer. An
 //!   explicit task choice is not clamped here; the daemon's in-place refusal decides it.
 //!
 //! Pure rules: the daemon reads the stored layers and calls [`resolve`]; this module does no
-//! I/O. Chat proposals do not read the machine default. They keep the project row and the
+//! I/O. Chat proposals do not read the machine default. They use effective repository defaults and the
 //! `chat_pr_delivery` setting (see `task_envelope_for`).
 
 use serde::{Deserialize, Serialize};
@@ -31,7 +30,7 @@ pub struct PolicyDefaults {
 }
 
 impl PolicyDefaults {
-    /// What a machine with no stored default behaves as.
+    /// An explicit review-only machine policy without checks.
     pub const LOCAL: Self = Self {
         mode: ProjectMode::LocalOnly,
         checks: Vec::new(),

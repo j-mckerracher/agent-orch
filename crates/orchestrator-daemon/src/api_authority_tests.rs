@@ -554,17 +554,19 @@ fn a_departure_from_the_default_delivery_is_kept_on_that_task_only() {
         &format!(
             "{}, {}",
             propose_task(&code, "Report only.", "ReportOnly"),
-            propose_task(&code, "Default delivery.", "LocalReview")
+            propose_task(&code, "Default delivery.", "PullRequest")
         ),
     );
-    assert_eq!(run(&api, "user-1", &ids), 2);
+    assert_eq!(run(&api, "user-1", &ids), 1);
+    let approved = super::actions_tests::resolve(&api, &ids[1], "approve", "pr-default").unwrap();
+    assert_eq!(approved["proposal"]["state"], "executed", "{approved}");
     let departed = api
         .store
         .task_overrides(&proposed_task_id(&ids[0]))
         .unwrap();
     assert_eq!(departed.len(), 1);
     assert_eq!(departed[0].field, "delivery");
-    assert_eq!(departed[0].project_default, "LocalReview");
+    assert_eq!(departed[0].project_default, "PullRequest");
     assert_eq!(departed[0].chosen, "ReportOnly");
     assert_eq!(departed[0].user_words, WORDS);
     assert!(api

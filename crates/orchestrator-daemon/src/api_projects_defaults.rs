@@ -3,19 +3,18 @@
 //!
 //! - `projects.get_defaults` takes `{project_id}` and is open to any session with the
 //!   `projects` capability. It answers `{defaults: {mode, base_branch, branch_prefix, checks,
-//!   focused_checks, merge_method, configured, suggested_checks}}`; a project with no row reads
-//!   as `local-only` with the rest empty. `configured` is true once a row is saved, and
-//!   `suggested_checks` are the checks the root's manifests imply (a read never stores them).
+//!   focused_checks, merge_method, configured, suggested_checks}}`. Unsaved repositories inherit
+//!   the machine policy and allow cloud execution in pull request modes. `configured` is true
+//!   once a repository row is saved. A read never stores `suggested_checks`.
 //! - `projects.set_defaults` is user-only: the transport refuses a session that did not prove
 //!   the approver secret before this handler runs. It takes the whole row plus an
 //!   `idempotency_key`. A bad mode, check, focused check, prefix or base branch name is
 //!   `invalid_params`; a base branch the repository does not have is `invalid_params` too; an
 //!   unknown project is `not_found`; an archived project is `conflict`. Nothing is written on a
 //!   refusal. An omitted `focused_checks` keeps the marks whose checks are still configured; an
-//!   omitted `cloud_execution` keeps the stored grant, and an omitted `cloud_overflow` keeps the stored consent.
-//! - A project with no row, or one in `local-only`, runs exactly the fixed chat envelope. A
-//!   pull-request mode lets chat ask for `PullRequest` delivery only while the global
-//!   `chat_pr_delivery` setting is on (off by default). Both are loosenings only the user sets.
+//!   omitted `cloud_execution` keeps the effective grant, and `cloud_overflow` keeps its consent.
+//! - A pull request mode lets chat ask for `PullRequest` delivery only while the global
+//!   `chat_pr_delivery` setting is on.
 //!
 //! No reply, log line or card text holds a path, a branch name, a prefix or a check command.
 
@@ -111,15 +110,21 @@ fn saved_agent(agent: Option<&str>) -> Result<Option<String>, RpcError> {
     Ok(Some(canonical.to_owned()))
 }
 
-/// The cloud grant a save stores: the request's value, or the stored grant when the request omits it
-/// (DPES-882). Reads the store, so it must run under the write gate.
-fn cloud_execution_to_save(store: &SqliteStore, request: &SetParams) -> Result<bool, RpcError> {
+/// A save without a cloud setting keeps the saved grant, or the default for the chosen mode.
+fn cloud_execution_to_save(
+    store: &SqliteStore,
+    request: &SetParams,
+    mode: ProjectMode,
+) -> Result<bool, RpcError> {
     match request.cloud_execution {
         Some(granted) => Ok(granted),
         None => Ok(store
-            .project_defaults(&request.project_id)
+            .effective_project_defaults(&request.project_id)
             .map_err(map_store_error)?
-            .is_some_and(|row| row.cloud_execution)),
+            .is_some_and(|row| {
+                row.cloud_execution
+                    && (!row.updated_at.is_empty() || mode != ProjectMode::LocalOnly)
+            })),
     }
 }
 
@@ -134,11 +139,9 @@ fn branch_prefix_refused(error: &orchestrator_git::Error) -> RpcError {
 }
 
 /// The envelope a task of `kind` proposed from chat is checked against, for the project
-/// `project_id` (`None` when it is unknown). No project and no row give the fixed chat envelope, so a
-/// project that never set a default behaves as before. A stored row, `local-only` included, goes
-/// through `task_envelope_for`, so its saved checks apply to chat-proposed and revised tasks. A
-/// pull-request mode also reads the current `chat_pr_delivery` setting. A project that runs in place
-/// (the home directory) has no candidate to review or land, so only `ReportOnly` is granted.
+/// `project_id` (`None` when it is unknown). Unsaved repositories inherit the machine policy.
+/// Pull request delivery still needs `chat_pr_delivery`. A project that runs in place
+/// (the home directory) has no candidate, so only `ReportOnly` is granted.
 pub(super) fn envelope_for(
     store: &SqliteStore,
     project_id: Option<&str>,
@@ -153,7 +156,7 @@ pub(super) fn envelope_for(
     {
         return Ok(in_place_envelope());
     }
-    let Some(row) = store.project_defaults(project_id)? else {
+    let Some(row) = store.effective_project_defaults(project_id)? else {
         return Ok(chat_task_envelope());
     };
     let defaults = row.typed();
@@ -265,19 +268,19 @@ fn defaults_store_error(error: StoreError) -> RpcError {
 }
 
 impl DaemonApi {
-    /// `projects.get_defaults`. Reads only; a project with no row reads as the local defaults.
+    /// `projects.get_defaults`. Reads the effective defaults without saving them.
     pub(super) fn projects_get_defaults(&self, params: Value) -> Result<Value, RpcError> {
         let request: GetParams = parse_params(params)?;
         let project = self
             .store
             .get_project(&request.project_id)
             .map_err(map_store_error)?;
-        let stored = self
+        let row = self
             .store
-            .project_defaults(&project.id)
-            .map_err(map_store_error)?;
-        let configured = stored.is_some();
-        let row = stored.unwrap_or_else(|| ProjectDefaultsRow::local(&project.id));
+            .effective_project_defaults(&project.id)
+            .map_err(map_store_error)?
+            .ok_or(RpcError::Internal)?;
+        let configured = !row.updated_at.is_empty();
         let cloud_overflow = self
             .store
             .cloud_overflow(&project.id)
@@ -412,7 +415,7 @@ impl DaemonApi {
             &request,
             || {
                 let defaults = ProjectDefaults {
-                    cloud_execution: cloud_execution_to_save(&self.store, &request)?,
+                    cloud_execution: cloud_execution_to_save(&self.store, &request, mode)?,
                     mode,
                     base_branch: request.base_branch.clone(),
                     branch_prefix: request.branch_prefix.clone(),
@@ -471,7 +474,7 @@ impl DaemonApi {
                     merge_method: merge_method.as_str().to_owned(),
                     agent: agent.clone(),
                     rules: rules.clone(),
-                    cloud_execution: cloud_execution_to_save(&self.store, &request)?,
+                    cloud_execution: cloud_execution_to_save(&self.store, &request, mode)?,
                     updated_at: String::new(),
                 };
                 self.store
@@ -551,14 +554,14 @@ impl DaemonApi {
     }
 
     /// The mode of the project when a `task.propose` asks for less delivery than the mode's
-    /// default, for the card's "below the project default" line. `None` for a scout, for a
-    /// project with no row or in `local-only`, and when nothing is below the default.
+    /// default, for the card's "below the project default" line. Investigations and local-only
+    /// repositories have no warning.
     pub(super) fn below_project_default(&self, propose: &ProposeTask) -> Option<ProjectMode> {
         if propose.task_kind != TaskKind::Implement {
             return None;
         }
         let project_id = project_id_for_code(&self.store, &propose.project)?;
-        let row = self.store.project_defaults(&project_id).ok()??;
+        let row = self.store.effective_project_defaults(&project_id).ok()??;
         let defaults = row.typed();
         if defaults.mode == ProjectMode::LocalOnly {
             return None;

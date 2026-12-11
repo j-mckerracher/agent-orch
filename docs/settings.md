@@ -40,7 +40,7 @@ The card says that GitHub sign-in is not available when the cloud controller has
 
 ## Cloud repositories
 
-**Settings > Cloud** holds three sections, in this order: the GitHub account, **Repositories**, and **When this machine is over its limits**. **Repositories** lists each registered repository with an **Allow cloud tasks** switch. Turn it on to let that repository's tasks run on cloud agents. Each switch saves when you click it. Repositories that allow cloud tasks are listed first, and the filter box above the list matches the folder name, the path, or the repository code.
+**Settings > Cloud** holds three sections, in this order: the GitHub account, **Repositories**, and **When this machine is over its limits**. **Repositories** lists each registered repository with an **Allow cloud tasks** switch. The switch starts on for repositories that inherit a pull request mode. Each switch saves when you click it. Repositories that allow cloud tasks are listed first, and the filter matches the folder name, path, or repository code.
 
 A repository needs a pull request delivery mode, `direct-pr` or `no-mistakes`, before its switch can be turned on. Set the mode on the repository's Defaults tab. A switch stays off, with the reason beside it, for a review-only repository (`local-only`), for the home directory, and for a folder that is missing, is not a Git repository, or is a linked worktree. The same setting is on the repository's Defaults tab as **Allow cloud tasks**, just above **Allow overflow to cloud**. See [Repository defaults](project-defaults.md#cloud-overflow).
 

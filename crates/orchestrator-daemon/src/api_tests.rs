@@ -204,7 +204,10 @@ fn task_submission_is_deduplicated_and_hides_project_path() {
     let project_list = api.dispatch("projects.list", Value::Null).unwrap();
     assert_eq!(
         project_list,
-        json!([{"id": "project-1", "code": actions::project_code("project-1")}])
+        json!([{
+            "id": "project-1", "code": actions::project_code("project-1"),
+            "mode": "direct-pr", "cloud_execution": true
+        }])
     );
     assert!(!project_list.to_string().contains("/private/project-root"));
 
@@ -1134,7 +1137,10 @@ fn project_registration_validates_the_repository_and_is_idempotent() {
     );
     assert_eq!(
         api.dispatch("projects.list", Value::Null).unwrap(),
-        json!([{"id": root, "code": actions::project_code(&root)}])
+        json!([{
+            "id": root, "code": actions::project_code(&root),
+            "mode": "direct-pr", "cloud_execution": true
+        }])
     );
     assert_eq!(api.store.get_project(&root).unwrap().root_path, root);
 

@@ -3068,7 +3068,8 @@ fn projects_set_defaults_is_refused_to_a_token_only_session() {
     assert!(refused.get("result").is_none(), "{refused}");
     // Reading the defaults is open to any session, and shows nothing was written.
     let read = bare.call("projects.get_defaults", json!({"project_id": project_id}));
-    assert_eq!(read["result"]["defaults"]["mode"], "local-only", "{read}");
+    assert_eq!(read["result"]["defaults"]["mode"], "direct-pr", "{read}");
+    assert_eq!(read["result"]["defaults"]["configured"], false, "{read}");
     bare.relay.close();
 
     let accepted = chat.call("projects.set_defaults", params);

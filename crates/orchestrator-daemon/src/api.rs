@@ -1066,10 +1066,8 @@ impl DaemonApi {
             self.store.archived_project_ids().map_err(map_store_error)?
         };
         let projects = self.store.list_projects().map_err(map_store_error)?;
-        // `mode` appears only for a project that has a defaults row, `archived` only (as true)
-        // for an archived one, `in_place` only (as true) for one whose tasks run in its
-        // directory, and `cloud_execution` only (as true) for one granted cloud execution on a
-        // pull-request mode, so a project that never set a default lists as before.
+        // Include the effective repository mode and grant so Settings can show unsaved defaults.
+        // The optional flags appear only when true.
         let defaults: std::collections::HashMap<String, (String, bool)> = self
             .store
             .list_project_defaults()

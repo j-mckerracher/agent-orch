@@ -69,13 +69,16 @@ fn database_at_0089(directory: &Path) {
 }
 
 #[test]
-fn migration_0090_applies_to_a_0089_database_and_stores_local_only() {
+fn a_legacy_database_without_machine_policy_gets_direct_pr_delivery() {
     let directory = tempfile::tempdir().unwrap();
     database_at_0089(directory.path());
     let store = open(directory.path());
     assert_eq!(
         store.orchestrator_settings().unwrap().policy_defaults,
-        PolicyDefaults::LOCAL
+        PolicyDefaults {
+            mode: ProjectMode::DirectPr,
+            checks: Vec::new(),
+        }
     );
 }
 
@@ -125,6 +128,9 @@ fn a_no_mistakes_machine_policy_without_checks_is_refused_and_nothing_is_written
     ));
     assert_eq!(
         store.orchestrator_settings().unwrap().policy_defaults,
-        PolicyDefaults::LOCAL
+        PolicyDefaults {
+            mode: ProjectMode::DirectPr,
+            checks: Vec::new(),
+        }
     );
 }

@@ -169,13 +169,14 @@ fn migration_0043_applies_to_a_0042_database_and_keeps_projects_and_settings() {
 }
 
 #[test]
-fn a_project_with_no_row_reads_as_local_only_and_writes_nothing() {
+fn a_project_with_no_row_allows_cloud_without_writing_defaults() {
     let directory = tempfile::tempdir().unwrap();
     let (store, path) = store_with_project(directory.path());
 
     assert_eq!(store.project_defaults("p1").unwrap(), None);
-    let defaults = store.project_defaults_or_local("p1").unwrap();
-    assert_eq!(defaults.mode, "local-only");
+    let defaults = store.effective_project_defaults("p1").unwrap().unwrap();
+    assert_eq!(defaults.mode, "direct-pr");
+    assert!(defaults.cloud_execution);
     assert_eq!(defaults.base_branch, None);
     assert_eq!(defaults.branch_prefix, None);
     assert!(defaults.checks.is_empty());
@@ -187,7 +188,7 @@ fn a_project_with_no_row_reads_as_local_only_and_writes_nothing() {
             .unwrap(),
         defaults
     );
-    assert!(store.list_project_defaults().unwrap().is_empty());
+    assert_eq!(store.list_project_defaults().unwrap(), [defaults]);
     assert_eq!(scalars(&path, ROW_COUNT), vec!["0"]);
 }
 
@@ -211,6 +212,7 @@ fn a_patch_changes_only_the_named_defaults() {
         )
         .unwrap();
     assert_eq!(first.mode, "direct-pr");
+    assert!(first.cloud_execution);
     assert_eq!(first.checks, checks);
     assert_eq!(scalars(&path, ROW_COUNT), vec!["1"]);
 
@@ -255,7 +257,6 @@ fn a_patch_changes_only_the_named_defaults() {
         .update_project_defaults(
             "p1",
             &ProjectDefaultsPatch {
-                mode: Some("local-only".to_owned()),
                 branch_prefix: Some(Some("x".to_owned())),
                 ..ProjectDefaultsPatch::default()
             },

@@ -1225,7 +1225,7 @@ impl DaemonApi {
         let envelope = envelope_for(&self.store, Some(project_id), kind).ok()?;
         let mode = self
             .store
-            .project_defaults(project_id)
+            .effective_project_defaults(project_id)
             .ok()?
             .map(|row| row.typed().mode.delivery());
         let preferred = match (kind, mode) {

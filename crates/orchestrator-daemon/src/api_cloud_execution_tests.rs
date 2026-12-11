@@ -146,6 +146,26 @@ fn a_submission_that_names_no_target_is_refused_before_anything_is_written() {
 }
 
 #[test]
+fn an_unsaved_repository_accepts_a_cloud_submission_with_inherited_delivery() {
+    let (_directory, api) = daemon();
+    api.store
+        .register_project(&Project {
+            id: PROJECT.to_owned(),
+            root_path: PROJECT.to_owned(),
+            settings: json!({}),
+        })
+        .unwrap();
+
+    api.submit_task(submit_params(Some("cloud"))).unwrap();
+    let tasks = api.store.list().unwrap();
+    assert_eq!(
+        tasks[0].contract.execution_target,
+        Some(ExecutionTarget::Cloud)
+    );
+    assert_eq!(tasks[0].contract.delivery, DeliveryPolicy::PullRequest);
+}
+
+#[test]
 fn a_cloud_submission_without_a_grant_is_forbidden_and_writes_no_task() {
     let (_directory, api) = daemon();
     project(&api, false);
