@@ -54,6 +54,10 @@ struct TestRuntime {
     received_files: Mutex<Vec<Vec<NamedBytes>>>,
     /// The choice each turn was started with, in turn order.
     choices: Mutex<Vec<Option<Choice>>>,
+    /// The choice each `prepare` call received, in call order.
+    prepared_choices: Mutex<Vec<Option<Choice>>>,
+    /// When set, `prepare` fails for any choice naming this agent.
+    fail_prepare_agent: Option<&'static str>,
 }
 
 impl TestRuntime {
@@ -107,6 +111,8 @@ impl TestRuntime {
             refuse_files,
             received_files: Mutex::new(Vec::new()),
             choices: Mutex::new(Vec::new()),
+            prepared_choices: Mutex::new(Vec::new()),
+            fail_prepare_agent: None,
         })
     }
 
@@ -136,7 +142,13 @@ impl ConversationRuntime for TestRuntime {
         Ok(modes::resolve("codex", mode))
     }
 
-    fn prepare(&self, _choice: Option<&Choice>) -> Result<(), RpcError> {
+    fn prepare(&self, choice: Option<&Choice>) -> Result<(), RpcError> {
+        self.prepared_choices.lock().unwrap().push(choice.cloned());
+        if let Some(blocked) = self.fail_prepare_agent {
+            if choice.is_some_and(|c| c.agent == blocked) {
+                return Err(RpcError::Conflict);
+            }
+        }
         self.prepare_hook.as_ref().map_or(Ok(()), |prepare| prepare())
     }
 
@@ -382,6 +394,205 @@ fn clearing_during_cold_decision_preparation_prevents_late_delivery() {
         answer.join().unwrap().unwrap();
     });
     assert!(runtime.seen.lock().unwrap().is_empty());
+}
+
+#[test]
+fn delivering_a_decision_uses_the_conversations_composer_selection_and_mode() {
+    let runtime = TestRuntime::new(Mode::Reply(vec!["ok".into()]));
+    let (_directory, api) = pinned(runtime.clone());
+    let chosen = Choice {
+        agent: "omp".to_owned(),
+        model: Some("github-copilot/gemini-4-neon-1m".to_owned()),
+        effort: Some("medium".to_owned()),
+    };
+    api.conversations
+        .set_composer(
+            &ConversationTarget::Global,
+            Some(&chosen),
+            &ModeRequest::Legacy(PermissionLevel::Auto),
+        )
+        .unwrap();
+    raise_revision_question(&api);
+    answer_revision_question(&api).unwrap();
+
+    assert_eq!(*runtime.prepared_choices.lock().unwrap(), vec![Some(chosen.clone())]);
+    assert_eq!(*runtime.choices.lock().unwrap(), vec![Some(chosen)]);
+    let page = api
+        .store
+        .conversation_page(&ConversationTarget::Global, 0, 50)
+        .unwrap();
+    let turn_id = &page
+        .entries
+        .iter()
+        .find(|entry| entry.kind == "user_message" && entry.body.contains("SQLite"))
+        .expect("decision message stored")
+        .turn_id;
+    let turn = api.store.conversation_turn(turn_id).unwrap().unwrap();
+    assert_eq!(turn.permission_level, Some(PermissionLevel::Auto));
+}
+
+#[test]
+fn delivering_a_workstream_decision_uses_its_sub_orchestrator_choice() {
+    let runtime = TestRuntime::new(Mode::Reply(vec!["ok".into()]));
+    use orchestrator_core::question::{QuestionRouting, QuestionStance};
+    use orchestrator_core::workstream::Workstream;
+    use orchestrator_store::QuestionRaiser;
+
+    let (_directory, api) = api_with(runtime.clone(), true, Arc::new(Directory(&["ws-1"])));
+    sub_orchestrator_defaults(&api);
+    api.store
+        .create_workstream(&Workstream::new("ws-1", "Workstream 1", "").unwrap(), "user")
+        .unwrap();
+    let target = ConversationTarget::Workstream("ws-1".to_owned());
+    api.store
+        .begin_conversation_turn(&target, "ws-question-turn", "Discuss storage", "test-runtime", "1.0.0")
+        .unwrap();
+    api.store
+        .finish_conversation_turn("ws-question-turn", &TurnOutcome::Completed)
+        .unwrap();
+    api.store
+        .raise_question_detailed(
+            "ws-storage-choice",
+            None,
+            Some("conversation:workstream:ws-1"),
+            Some("ws-question-turn"),
+            "Which database?",
+            &[],
+            None,
+            None,
+            QuestionRaiser::Orchestrator,
+            QuestionRouting::User,
+            QuestionStance::AlwaysAskUser,
+        )
+        .unwrap();
+    api.dispatch(
+        "decisions.answer",
+        json!({"question_id": "ws-storage-choice", "answer": "SQLite", "idempotency_key": "ws-answer"}),
+    )
+    .unwrap();
+
+    assert_eq!(
+        *runtime.prepared_choices.lock().unwrap(),
+        vec![picked("claude-code", Some("sonnet"))]
+    );
+    assert_eq!(
+        *runtime.choices.lock().unwrap(),
+        vec![picked("claude-code", Some("sonnet"))]
+    );
+}
+
+#[test]
+fn delivering_decisions_pages_past_fifty_unavailable_revisions() {
+    use orchestrator_core::question::{QuestionRouting, QuestionStance};
+    use orchestrator_core::workstream::Workstream;
+    use orchestrator_store::QuestionRaiser;
+
+    let mut runtime = TestRuntime::new(Mode::Reply(vec!["ok".into()]));
+    Arc::get_mut(&mut runtime).unwrap().fail_prepare_agent = Some("broken");
+    let (_directory, api) = api_with(runtime.clone(), true, Arc::new(Directory(&["ws-1"])));
+    api.store
+        .create_workstream(&Workstream::new("ws-1", "Workstream 1", "").unwrap(), "user")
+        .unwrap();
+    let ws_target = ConversationTarget::Workstream("ws-1".to_owned());
+    let broken = Choice {
+        agent: "broken".to_owned(),
+        model: None,
+        effort: None,
+    };
+    let healthy = Choice {
+        agent: "omp".to_owned(),
+        model: None,
+        effort: None,
+    };
+    api.conversations
+        .set_composer(&ws_target, Some(&broken), &ModeRequest::Legacy(PermissionLevel::Auto))
+        .unwrap();
+    api.conversations
+        .set_composer(
+            &ConversationTarget::Global,
+            Some(&healthy),
+            &ModeRequest::Legacy(PermissionLevel::Auto),
+        )
+        .unwrap();
+    api.store
+        .begin_conversation_turn(&ws_target, "ws-seed", "Seed", "test-runtime", "1.0.0")
+        .unwrap();
+    api.store
+        .finish_conversation_turn("ws-seed", &TurnOutcome::Completed)
+        .unwrap();
+    for idx in 0..51 {
+        let qid = format!("ws-q-{idx}");
+        api.store
+            .raise_question_detailed(
+                &qid,
+                None,
+                Some("conversation:workstream:ws-1"),
+                Some("ws-seed"),
+                "Blocked question?",
+                &[],
+                None,
+                None,
+                QuestionRaiser::Orchestrator,
+                QuestionRouting::User,
+                QuestionStance::AlwaysAskUser,
+            )
+            .unwrap();
+        api.store.answer_question(&qid, "Wait").unwrap();
+    }
+    raise_revision_question(&api);
+    api.store.answer_question("storage-choice", "SQLite").unwrap();
+
+    api.conversations.deliver_question_revisions();
+    api.conversations.deliver_question_revisions();
+
+    assert_eq!(*runtime.choices.lock().unwrap(), vec![Some(healthy)]);
+    assert_eq!(runtime.seen.lock().unwrap().len(), 1);
+    assert!(runtime.seen.lock().unwrap()[0].contains("SQLite"));
+}
+
+#[test]
+fn scoped_decision_delivery_leaves_other_conversations_pending() {
+    use orchestrator_core::question::{QuestionRouting, QuestionStance};
+    use orchestrator_core::workstream::Workstream;
+    use orchestrator_store::QuestionRaiser;
+
+    let runtime = TestRuntime::new(Mode::Reply(vec!["ok".into()]));
+    let (_directory, api) = api_with(runtime.clone(), true, Arc::new(Directory(&["ws-1"])));
+    api.store
+        .create_workstream(&Workstream::new("ws-1", "Workstream 1", "").unwrap(), "user")
+        .unwrap();
+    let ws_target = ConversationTarget::Workstream("ws-1".to_owned());
+    api.store
+        .begin_conversation_turn(&ws_target, "ws-seed", "Seed", "test-runtime", "1.0.0")
+        .unwrap();
+    api.store
+        .finish_conversation_turn("ws-seed", &TurnOutcome::Completed)
+        .unwrap();
+    api.store
+        .raise_question_detailed(
+            "ws-q",
+            None,
+            Some("conversation:workstream:ws-1"),
+            Some("ws-seed"),
+            "Workstream question?",
+            &[],
+            None,
+            None,
+            QuestionRaiser::Orchestrator,
+            QuestionRouting::User,
+            QuestionStance::AlwaysAskUser,
+        )
+        .unwrap();
+    api.store.answer_question("ws-q", "Later").unwrap();
+    raise_revision_question(&api);
+
+    answer_revision_question(&api).unwrap();
+
+    assert_eq!(runtime.seen.lock().unwrap().len(), 1);
+    assert!(runtime.seen.lock().unwrap()[0].contains("SQLite"));
+    let remaining = api.store.pending_conversation_question_revisions(50).unwrap();
+    assert_eq!(remaining.len(), 1);
+    assert_eq!(remaining[0].id, "ws-q");
 }
 
 fn pinned(runtime: Arc<TestRuntime>) -> (tempfile::TempDir, DaemonApi) {

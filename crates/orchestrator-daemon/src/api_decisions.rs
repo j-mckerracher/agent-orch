@@ -83,7 +83,7 @@ impl DaemonApi {
     pub(super) fn decisions_answer(&self, params: Value) -> Result<Value, RpcError> {
         let request: AnswerParams = parse_params(params)?;
         let key = request.idempotency_key.clone();
-        let mut deliver = false;
+        let mut deliver = None;
         let result = idempotency::run(
             &self.store,
             &self.idempotency_gate,
@@ -100,15 +100,16 @@ impl DaemonApi {
                 deliver = self
                     .conversations
                     .question_revision_target(&question)
-                    .is_ok_and(|target| target.is_some());
+                    .ok()
+                    .flatten();
                 self.record_question_fact(&question, CoordinatorFact::QuestionAnswered);
                 self.pull_request_answered(&question, &request.answer);
                 self.wake_resumes();
                 Ok(json!({"question": self.question_wire(&question, self.holds_now_ms(), false)}))
             },
         )?;
-        if deliver {
-            self.conversations.deliver_question_revisions();
+        if let Some(target) = deliver {
+            self.conversations.deliver_question_revisions_for(&target);
         }
         Ok(result)
     }
@@ -116,7 +117,7 @@ impl DaemonApi {
     /// `decisions.amend`: appends the new answer without restarting work.
     pub(super) fn decisions_amend(&self, params: Value) -> Result<Value, RpcError> {
         let request: AnswerParams = parse_params(params)?;
-        let mut deliver = false;
+        let mut deliver = None;
         let result = idempotency::run(
             &self.store,
             &self.idempotency_gate,
@@ -135,8 +136,9 @@ impl DaemonApi {
                     deliver = self
                         .conversations
                         .question_revision_target(&question)
-                        .is_ok_and(|target| target.is_some());
-                    let history_only = history_only || (question.task_id.is_none() && !deliver);
+                        .ok()
+                        .flatten();
+                    let history_only = history_only || (question.task_id.is_none() && deliver.is_none());
                     (question, history_only)
                 };
                 self.wake_resumes();
@@ -148,8 +150,8 @@ impl DaemonApi {
                 Ok(result)
             },
         )?;
-        if deliver {
-            self.conversations.deliver_question_revisions();
+        if let Some(target) = deliver {
+            self.conversations.deliver_question_revisions_for(&target);
         }
         Ok(result)
     }
@@ -157,7 +159,7 @@ impl DaemonApi {
     /// `decisions.retract`: reopens the question only once its task can be held.
     pub(super) fn decisions_retract(&self, params: Value) -> Result<Value, RpcError> {
         let request: RetractParams = parse_params(params)?;
-        let mut deliver = false;
+        let mut deliver = None;
         let result = idempotency::run(
             &self.store,
             &self.idempotency_gate,
@@ -167,13 +169,17 @@ impl DaemonApi {
             || {
                 let now = self.holds_now_ms();
                 let question = self.retract_user_question(&request.question_id, now)?;
-                deliver = question.task_id.is_none();
+                deliver = self
+                    .conversations
+                    .question_revision_target(&question)
+                    .ok()
+                    .flatten();
                 self.wake_resumes();
                 Ok(json!({"question": self.question_wire(&question, now, false)}))
             },
         )?;
-        if deliver {
-            self.conversations.deliver_question_revisions();
+        if let Some(target) = deliver {
+            self.conversations.deliver_question_revisions_for(&target);
         }
         Ok(result)
     }

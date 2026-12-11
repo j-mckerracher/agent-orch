@@ -1778,69 +1778,147 @@ impl ConversationService {
     /// Queue processing and user revisions share this lock with history clearing so a superseded
     /// answer or pre-clear message cannot start a new turn after the corresponding user action.
     pub(crate) fn deliver_question_revisions(&self) {
+        self.deliver_question_revisions_scoped(None);
+    }
+
+    /// Delivers pending revisions for a single conversation so an interactive `decisions.*` RPC
+    /// never waits on cold probes for unrelated conversations.
+    pub(crate) fn deliver_question_revisions_for(&self, target: &ConversationTarget) {
+        self.deliver_question_revisions_scoped(Some(target));
+    }
+
+    fn deliver_question_revisions_scoped(&self, only_target: Option<&ConversationTarget>) {
+        const PAGE_SIZE: u32 = 50;
         let store = &self.shared.store;
-        // A cold probe may run a CLI. Neither writer lock can be held across it, and the
-        // pending records must be read again afterward in case an answer changed or was cleared.
-        match store.pending_conversation_question_revisions(1) {
-            Ok(revisions) if revisions.is_empty() => return,
-            Ok(_) => {}
-            Err(error) => {
-                super::internal("decisions", &error);
-                return;
-            }
-        }
-        if !self.runtime.has_turn_capacity() || self.prepare(None).is_err() {
+        if !self.runtime.has_turn_capacity() {
             return;
         }
-        let _delivery = self.lock_question_revisions();
-        let revisions = match store.pending_conversation_question_revisions(50) {
-            Ok(revisions) => revisions,
-            Err(error) => {
-                super::internal("decisions", &error);
-                return;
+        // Collect targets in the store's idle-first order outside the revision lock so cold CLI
+        // probes never hold a writer lock and idle conversations are always served first.
+        let targets: Vec<ConversationTarget> = match only_target {
+            Some(target) => vec![target.clone()],
+            None => {
+                let mut targets = Vec::new();
+                let mut cursor = (false, 0i64);
+                loop {
+                    let (next, page) = match store.pending_conversation_question_revisions_page(
+                        None,
+                        cursor.0,
+                        cursor.1,
+                        PAGE_SIZE,
+                    ) {
+                        Ok(result) => result,
+                        Err(error) => {
+                            super::internal("decisions", &error);
+                            return;
+                        }
+                    };
+                    let count = page.len();
+                    for question in &page {
+                        let Ok(Some(target)) = self.question_revision_target(question) else {
+                            continue;
+                        };
+                        if !targets.contains(&target) {
+                            targets.push(target);
+                        }
+                    }
+                    match next {
+                        Some(next) if count == PAGE_SIZE as usize => cursor = next,
+                        _ => break,
+                    }
+                }
+                targets
             }
         };
-        let mode = ModeRequest::Legacy(PermissionLevel::Restricted);
-        if self.pin_failure(None).is_some() || self.selection_unavailable(None, &mode).is_some() {
-            return;
-        }
-        for question in revisions {
+        let mut failed_choices = Vec::new();
+        for target in targets {
             if !self.runtime.has_turn_capacity() {
-                break;
+                return;
             }
-            let (Some(record_id), Ok(Some(target))) =
-                (question.revision_record_id, self.question_revision_target(&question))
-            else {
+            let Ok((prepared_choice, _)) = self.wake_composer_selection(&target) else {
                 continue;
             };
-            let title = &question.question;
-            let allow_actions = question.closing.is_some();
-            let text = match question.closing {
-                Some(closing) if closing.amended => {
-                    format!("Amended decision for \"{title}\": {}", closing.text)
-                }
-                Some(closing) => format!(
-                    "Decision for \"{title}\": {}\nUse this answer instead of any earlier answer to this question.",
-                    closing.text
-                ),
-                None => format!(
-                    "The person retracted their decision for \"{title}\". Do not act on the earlier answer. \
-                     The question is open again in Review. Actions already taken are not undone."
-                ),
-            };
-            let mut end = text.len().min(MAX_CONVERSATION_MESSAGE_BYTES);
-            while !text.is_char_boundary(end) {
-                end -= 1;
+            if failed_choices.contains(&prepared_choice) {
+                continue;
             }
-            if let Err(error) = self.start_question_revision(
-                &target,
-                record_id,
-                &text[..end],
-                mode.clone(),
-                allow_actions,
-            ) {
-                if !matches!(error, ConversationError::TurnRunning { .. }) {
+            if self.prepare(prepared_choice.as_ref()).is_err() {
+                failed_choices.push(prepared_choice);
+                continue;
+            }
+            let subject_id = super::wake::scope_of(&target);
+            let _delivery = self.lock_question_revisions();
+            let (choice, mode) = match self.wake_composer_selection(&target) {
+                Ok(selection) => selection,
+                Err(error) => {
                     super::internal("decisions", &error);
+                    continue;
+                }
+            };
+            if choice != prepared_choice
+                || self.pin_failure(choice.as_ref()).is_some()
+                || self.selection_unavailable(choice.as_ref(), &mode).is_some()
+            {
+                continue;
+            }
+            let mut cursor = (false, 0i64);
+            'target_pages: loop {
+                let (next, revisions) = match store.pending_conversation_question_revisions_page(
+                    Some(&subject_id),
+                    cursor.0,
+                    cursor.1,
+                    PAGE_SIZE,
+                ) {
+                    Ok(result) => result,
+                    Err(error) => {
+                        super::internal("decisions", &error);
+                        return;
+                    }
+                };
+                let count = revisions.len();
+                for question in revisions {
+                    if !self.runtime.has_turn_capacity() {
+                        return;
+                    }
+                    let Some(record_id) = question.revision_record_id else {
+                        continue;
+                    };
+                    let title = &question.question;
+                    let allow_actions = question.closing.is_some();
+                    let text = match question.closing {
+                        Some(closing) if closing.amended => {
+                            format!("Amended decision for \"{title}\": {}", closing.text)
+                        }
+                        Some(closing) => format!(
+                            "Decision for \"{title}\": {}\nUse this answer instead of any earlier answer to this question.",
+                            closing.text
+                        ),
+                        None => format!(
+                            "The person retracted their decision for \"{title}\". Do not act on the earlier answer. \
+                             The question is open again in Review. Actions already taken are not undone."
+                        ),
+                    };
+                    let mut end = text.len().min(MAX_CONVERSATION_MESSAGE_BYTES);
+                    while !text.is_char_boundary(end) {
+                        end -= 1;
+                    }
+                    match self.start_question_revision(
+                        &target,
+                        record_id,
+                        &text[..end],
+                        choice.as_ref(),
+                        mode.clone(),
+                        allow_actions,
+                    ) {
+                        Ok(()) => {}
+                        Err(ConversationError::TurnRunning { .. }) => break 'target_pages,
+                        Err(error) => {
+                            super::internal("decisions", &error);
+                        }
+                    }
+                }
+                match next {
+                    Some(next) if count == PAGE_SIZE as usize => cursor = next,
+                    _ => break,
                 }
             }
         }
@@ -1851,6 +1929,7 @@ impl ConversationService {
         target: &ConversationTarget,
         record_id: i64,
         text: &str,
+        choice: Option<&Choice>,
         mode: ModeRequest,
         allow_actions: bool,
     ) -> Result<(), ConversationError> {
@@ -1867,7 +1946,7 @@ impl ConversationService {
                         target,
                         &turn_id,
                         text,
-                        None,
+                        choice,
                         mode,
                         allow_actions,
                         None,

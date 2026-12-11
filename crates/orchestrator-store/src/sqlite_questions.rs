@@ -658,22 +658,56 @@ impl SqliteStore {
         &self,
         limit: u32,
     ) -> Result<Vec<DecisionQuestion>, StoreError> {
+        self.pending_conversation_question_revisions_page(None, false, 0, limit)
+            .map(|(_, questions)| questions)
+    }
+
+    /// One page of undelivered decisions after `(after_running, after_record_id)`, ordered with
+    /// idle conversations first and then by `record_id`. When `subject_id` is `Some`, filters to
+    /// that single conversation before pagination and hydration. Returns the cursor of the last
+    /// returned row (when non-empty) alongside the questions so callers can advance past skipped
+    /// entries.
+    pub fn pending_conversation_question_revisions_page(
+        &self,
+        subject_id: Option<&str>,
+        after_running: bool,
+        after_record_id: i64,
+        limit: u32,
+    ) -> Result<(Option<(bool, i64)>, Vec<DecisionQuestion>), StoreError> {
+        let subject_id = subject_id.map(str::to_owned);
+        let after_running = i64::from(after_running);
         self.call_read(move |pool| async move {
             let mut transaction = pool.begin().await?;
-            let ids = sqlx::query_scalar::<_, String>(
-                "SELECT d.hold_id FROM conversation_question_revisions d \
-                 JOIN decision_holds h ON h.id = d.hold_id \
-                 WHERE d.record_id = (SELECT id FROM decision_answers \
-                    WHERE hold_id = d.hold_id AND kind <> 'defer' ORDER BY id DESC LIMIT 1) \
-                 AND (h.subject_id = 'conversation:global' OR EXISTS (SELECT 1 FROM workstreams w \
-                     WHERE h.subject_id = 'conversation:workstream:' || w.id AND w.state <> 'archived')) \
-                 ORDER BY EXISTS (SELECT 1 FROM conversation_turns t WHERE t.conversation_id = h.subject_id \
-                    AND t.state = 'running'), d.record_id LIMIT ?",
+            let rows = sqlx::query_as::<_, (String, i64, i64)>(
+                "WITH candidates AS ( \
+                    SELECT d.hold_id, d.record_id, \
+                           EXISTS (SELECT 1 FROM conversation_turns t \
+                                   WHERE t.conversation_id = h.subject_id \
+                                     AND t.state = 'running') AS running \
+                    FROM conversation_question_revisions d \
+                    JOIN decision_holds h ON h.id = d.hold_id \
+                    WHERE d.record_id = (SELECT id FROM decision_answers \
+                       WHERE hold_id = d.hold_id AND kind <> 'defer' ORDER BY id DESC LIMIT 1) \
+                    AND (? IS NULL OR h.subject_id = ?) \
+                    AND (h.subject_id = 'conversation:global' OR EXISTS (SELECT 1 FROM workstreams w \
+                        WHERE h.subject_id = 'conversation:workstream:' || w.id AND w.state <> 'archived')) \
+                 ) \
+                 SELECT hold_id, running, record_id FROM candidates \
+                 WHERE running > ? OR (running = ? AND record_id > ?) \
+                 ORDER BY running, record_id LIMIT ?",
             )
+            .bind(&subject_id)
+            .bind(&subject_id)
+            .bind(after_running)
+            .bind(after_running)
+            .bind(after_record_id)
             .bind(limit.min(50))
             .fetch_all(&mut *transaction)
             .await?;
-            read_questions(&mut transaction, ids).await
+            let next = rows.last().map(|(_, running, record_id)| (*running != 0, *record_id));
+            let ids = rows.into_iter().map(|(id, _, _)| id).collect();
+            let questions = read_questions(&mut transaction, ids).await?;
+            Ok((next, questions))
         })
     }
 
