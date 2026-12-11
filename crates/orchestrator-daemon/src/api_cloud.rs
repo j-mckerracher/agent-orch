@@ -2797,23 +2797,36 @@ fn origin_repository_of(root: &Path) -> Result<String, &'static str> {
     origin_repository_from_url(url.trim())
 }
 
-/// Parses `owner/name` from an origin URL: `https://github.com/`, `ssh://github.com/`, or `github.com:`
-/// (`.git` optional). Userinfo is refused in every form, the SSH user `git` included, and never stripped,
-/// so a credential in a remote is never kept or used (DPES-882 amendment A1). The refusal names `origin`,
+/// Parses `owner/name` from a GitHub origin URL: `https://github.com/`, `ssh://[git@]github.com/`,
+/// or `[git@]github.com:` (`.git` optional). Bare `git@` is accepted on SSH forms because GitHub
+/// uses it as the fixed SSH login name and it carries no secret. Any other userinfo, including any
+/// userinfo on HTTPS or a password or non-`git` user on SSH, is refused and never stripped, so a
+/// credential in a remote is never kept or used (DPES-882 amendment A1). The refusal names `origin`,
 /// never the URL.
 pub(super) fn origin_repository_from_url(url: &str) -> Result<String, &'static str> {
     let not_github = "the origin is not a GitHub repository";
-    let (authority, path) = match url
-        .strip_prefix("https://")
-        .or_else(|| url.strip_prefix("ssh://"))
-    {
-        Some(rest) => rest.split_once('/').ok_or(not_github)?,
-        None => url.split_once(':').ok_or(not_github)?,
+    let credentials = "the origin URL carries credentials, which the cloud path does not accept";
+    let (is_ssh, authority, path) = if let Some(rest) = url.strip_prefix("https://") {
+        let (authority, path) = rest.split_once('/').ok_or(not_github)?;
+        (false, authority, path)
+    } else if let Some(rest) = url.strip_prefix("ssh://") {
+        let (authority, path) = rest.split_once('/').ok_or(not_github)?;
+        (true, authority, path)
+    } else if !url.contains("://") {
+        let (authority, path) = url.split_once(':').ok_or(not_github)?;
+        (true, authority, path)
+    } else {
+        return Err(not_github);
     };
-    if authority.contains('@') {
-        return Err("the origin URL carries credentials, which the cloud path does not accept");
+    let host = if is_ssh {
+        authority.strip_prefix("git@").unwrap_or(authority)
+    } else {
+        authority
+    };
+    if host.contains('@') {
+        return Err(credentials);
     }
-    if authority != "github.com" {
+    if host != "github.com" {
         return Err(not_github);
     }
     let path = path.strip_suffix(".git").unwrap_or(path);

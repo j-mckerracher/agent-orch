@@ -377,17 +377,45 @@ fn an_origin_with_credentials_is_refused_and_never_stripped() {
     ))
     .is_err());
     assert!(origin_repository_from_url("https://user@github.com/octo/demo").is_err());
-    assert!(origin_repository_from_url("ssh://git@github.com/octo/demo.git").is_err());
-    assert!(origin_repository_from_url("git@github.com:octo/demo.git").is_err());
+    assert!(origin_repository_from_url("https://git@github.com/octo/demo.git").is_err());
+    assert!(origin_repository_from_url("ssh://user@github.com/octo/demo.git").is_err());
+    assert!(origin_repository_from_url(concat!(
+        "ssh://",
+        "git",
+        ":",
+        "fixture-value",
+        "@github.com/octo/demo.git"
+    ))
+    .is_err());
+    assert!(origin_repository_from_url("ssh://git@extra@github.com/octo/demo.git").is_err());
+    assert!(origin_repository_from_url("user@github.com:octo/demo.git").is_err());
+    assert_eq!(
+        origin_repository_from_url("ssh://git@github.com/octo/demo.git"),
+        Ok("octo/demo".to_owned())
+    );
+    assert_eq!(
+        origin_repository_from_url("git@github.com:octo/demo.git"),
+        Ok("octo/demo".to_owned())
+    );
+    assert_eq!(
+        origin_repository_from_url("git@github.com:octo/demo"),
+        Ok("octo/demo".to_owned())
+    );
     assert_eq!(
         origin_repository_from_url("ssh://github.com/octo/demo.git"),
+        Ok("octo/demo".to_owned())
+    );
+    assert_eq!(
+        origin_repository_from_url("github.com:octo/demo.git"),
         Ok("octo/demo".to_owned())
     );
     assert_eq!(
         origin_repository_from_url("https://github.com/octo/demo"),
         Ok("octo/demo".to_owned())
     );
+    assert!(origin_repository_from_url("git@gitlab.com:octo/demo.git").is_err());
     assert!(origin_repository_from_url("https://gitlab.com/octo/demo").is_err());
+    assert!(origin_repository_from_url("http://github.com/octo/demo.git").is_err());
 }
 
 fn git(directory: &std::path::Path, args: &[&str]) {
