@@ -209,21 +209,21 @@ impl CopilotAdapter {
     /// Arguments for one long-lived `copilot --acp` session at `mode`'s level, or `None` for Full
     /// and Extended, which have no session profile. Prompts travel over ACP, so there is no prompt
     /// argument. `scratch` is the folder Auto writes in, so it must be the directory the session
-    /// launches in.
+    /// launches in. `--assisted-approval` is omitted because `copilot --acp` rejects it; Auto
+    /// enables Assisted mode over ACP via `session/set_config_option` (`allow_all` = `auto`).
     pub fn args_for_session(
         mode: &ResolvedMode,
         scratch: &Path,
         cli_guard: &CliGuardProjection,
     ) -> Option<Vec<String>> {
-        if !matches!(
-            mode.tier,
-            PermissionLevel::Restricted | PermissionLevel::Auto
-        ) {
-            return None;
-        }
         let mut args = vec!["--acp".to_owned()];
         args.extend(common_run_flags(mode.tier));
-        args.extend(chat_level_flags(mode, scratch, cli_guard)?);
+        match mode.tier {
+            PermissionLevel::Restricted => args.extend(restricted_flags()),
+            PermissionLevel::Auto => args.extend(conversation_auto_tool_flags(scratch, cli_guard)),
+            PermissionLevel::Extended | PermissionLevel::Full => return None,
+        }
+        args.extend(mode.flags.iter().map(|flag| (*flag).to_owned()));
         Some(args)
     }
 
@@ -525,15 +525,21 @@ fn restricted_flags() -> Vec<String> {
 /// A shell request with no allow rule goes to the judge. A `git push` shell command is denied by
 /// rule. A task at Auto keeps the URL deny (see [`auto_flags`]).
 fn conversation_auto_flags(scratch: &Path, cli_guard: &CliGuardProjection) -> Vec<String> {
-    let write_rule = format!("write({}/**)", path_text(scratch));
     let mut args = vec!["--assisted-approval".to_owned()];
-    args.extend(pairs(&[
+    args.extend(conversation_auto_tool_flags(scratch, cli_guard));
+    args
+}
+
+/// The Auto allow/deny tool rules shared by one-shot chat turns and ACP sessions.
+fn conversation_auto_tool_flags(scratch: &Path, cli_guard: &CliGuardProjection) -> Vec<String> {
+    let write_rule = format!("write({}/**)", path_text(scratch));
+    let mut args = pairs(&[
         ("--allow-tool", "read"),
         ("--allow-tool", write_rule.as_str()),
         ("--deny-tool", "memory"),
         ("--deny-tool", "shell(git push)"),
         ("--deny-tool", "shell(gh pr merge)"),
-    ]));
+    ]);
     for cli in &cli_guard.denied_clis {
         args.push("--deny-tool".to_owned());
         args.push(format!("shell({cli}:*)"));
@@ -940,7 +946,6 @@ mod tests {
             [
                 &base[..],
                 &[
-                    "--assisted-approval",
                     "--allow-tool",
                     "read",
                     "--allow-tool",

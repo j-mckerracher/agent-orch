@@ -62,9 +62,22 @@ impl CopilotAcpAdapter {
     /// travels in argv.
     pub async fn spawn_interactive(
         &self,
+        request: AgentLaunchRequest,
+        model: &str,
+        resume: Option<String>,
+    ) -> Result<CopilotAcpHandle> {
+        self.spawn_interactive_with_permissions(request, model, resume, false)
+            .await
+    }
+
+    /// [`Self::spawn_interactive`], optionally enabling Copilot's Assisted permission mode
+    /// (`allow_all` = `auto`) over ACP after pinning `model`.
+    pub async fn spawn_interactive_with_permissions(
+        &self,
         mut request: AgentLaunchRequest,
         model: &str,
         resume: Option<String>,
+        assisted: bool,
     ) -> Result<CopilotAcpHandle> {
         if !request.args.iter().any(|argument| argument == "--acp") {
             request.args.insert(0, "--acp".to_owned());
@@ -144,6 +157,14 @@ impl CopilotAcpAdapter {
                 json!({"sessionId": session_id, "configId": "model", "value": model}),
             )
             .await?;
+        if assisted {
+            handle
+                .request(
+                    "session/set_config_option",
+                    json!({"sessionId": session_id, "configId": "allow_all", "value": "auto"}),
+                )
+                .await?;
+        }
         // Queued events from the handshake (for example history replay on load) follow.
         handle
             .events
@@ -203,6 +224,8 @@ pub struct CopilotAcpHandle {
     turn_outcome: Option<TurnOutcome>,
     /// The error text of the last failed prompt. A failed turn's exit reason carries it.
     turn_failure: Option<String>,
+    /// Last non-empty sanitized stderr line, retained across reads for early-exit diagnostics.
+    last_stderr: Option<String>,
     cancelled: bool,
     exited: bool,
     code: Option<i32>,
@@ -232,6 +255,7 @@ impl CopilotAcpHandle {
             violation: None,
             turn_outcome: None,
             turn_failure: None,
+            last_stderr: None,
             cancelled: false,
             exited: false,
             code: None,
@@ -309,6 +333,23 @@ impl CopilotAcpHandle {
         }
     }
 
+    fn record_stderr(&mut self, line: &str) {
+        let sanitized = crate::copilot_parser::sanitize(line);
+        if !sanitized.is_empty() {
+            self.last_stderr = Some(sanitized);
+        }
+    }
+
+    fn early_exit_error(&self, awaiting: &str) -> AgentError {
+        let detail = match &self.last_stderr {
+            Some(stderr) => format!(": {stderr}"),
+            None => String::new(),
+        };
+        AgentError::Protocol(format!(
+            "copilot --acp exited before answering {awaiting}{detail}"
+        ))
+    }
+
     /// Next stdout frame during a request. Malformed JSON here is a protocol error.
     async fn read_message(&mut self, awaiting: &str) -> Result<Value> {
         match self.held.pop_front() {
@@ -321,9 +362,7 @@ impl CopilotAcpHandle {
                 self.record_exit(code);
                 self.events
                     .push_back(AgentEvent::SessionExited { exit_code: code });
-                return Err(AgentError::Protocol(format!(
-                    "copilot --acp exited before answering {awaiting}"
-                )));
+                return Err(self.early_exit_error(awaiting));
             }
             None => {}
         }
@@ -334,14 +373,12 @@ impl CopilotAcpHandle {
                         AgentError::Protocol(format!("malformed JSON from copilot --acp: {error}"))
                     });
                 }
-                Some(SupervisionEvent::StderrLine(_)) => {}
+                Some(SupervisionEvent::StderrLine(line)) => self.record_stderr(&line),
                 Some(SupervisionEvent::Exited { code, .. }) => {
                     self.record_exit(code);
                     self.events
                         .push_back(AgentEvent::SessionExited { exit_code: code });
-                    return Err(AgentError::Protocol(format!(
-                        "copilot --acp exited before answering {awaiting}"
-                    )));
+                    return Err(self.early_exit_error(awaiting));
                 }
                 None => return Err(SupervisorError::NoExit.into()),
             }
@@ -445,7 +482,7 @@ impl CopilotAcpHandle {
                         self.events.push_back(event);
                     }
                 }
-                SupervisionEvent::StderrLine(_) => {}
+                SupervisionEvent::StderrLine(line) => self.record_stderr(&line),
                 SupervisionEvent::Exited { code, .. } => {
                     if held {
                         self.held.push_back(Held::Exit(code));
@@ -608,7 +645,7 @@ impl AgentHandle for CopilotAcpHandle {
                         return Ok(Some(event));
                     }
                 }
-                Some(SupervisionEvent::StderrLine(_)) => {}
+                Some(SupervisionEvent::StderrLine(line)) => self.record_stderr(&line),
                 Some(SupervisionEvent::Exited { code, .. }) => {
                     self.record_exit(code);
                     return Ok(Some(AgentEvent::SessionExited { exit_code: code }));

@@ -21,11 +21,12 @@ fn main() {
     let mut replies = blocks(&script).into_iter();
     let mut log = std::fs::File::create("stdin.log").expect("stdin.log");
     let mut stdout = io::stdout();
-    print_block(&mut stdout, replies.next());
+    let mut stderr = io::stderr();
+    print_block(&mut stdout, &mut stderr, replies.next());
     for line in io::stdin().lock().lines() {
         writeln!(log, "{}", line.expect("stdin line")).expect("log line");
         log.flush().expect("flush log");
-        print_block(&mut stdout, replies.next());
+        print_block(&mut stdout, &mut stderr, replies.next());
     }
     std::process::exit(exit_code());
 }
@@ -42,9 +43,19 @@ fn blocks(script: &str) -> Vec<Vec<&str>> {
     blocks
 }
 
-fn print_block(out: &mut impl Write, block: Option<Vec<&str>>) {
+fn print_block(out: &mut impl Write, err: &mut impl Write, block: Option<Vec<&str>>) {
     for line in block.unwrap_or_default() {
-        writeln!(out, "{line}").expect("stdout line");
+        if line == "exit!" {
+            out.flush().expect("flush");
+            err.flush().expect("flush");
+            std::process::exit(exit_code());
+        }
+        if let Some(text) = line.strip_prefix("stderr:") {
+            writeln!(err, "{text}").expect("stderr line");
+            err.flush().expect("flush");
+        } else {
+            writeln!(out, "{line}").expect("stdout line");
+        }
     }
     out.flush().expect("flush");
 }

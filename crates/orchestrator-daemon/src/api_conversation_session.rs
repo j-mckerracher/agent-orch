@@ -1399,7 +1399,12 @@ async fn spawn_child(spec: &SessionSpec, request: AgentLaunchRequest) -> Result<
             .await
             .map(Child::Claude),
         GITHUB_COPILOT => CopilotAcpAdapter
-            .spawn_interactive(request, model, None)
+            .spawn_interactive_with_permissions(
+                request,
+                model,
+                None,
+                spec.mode.tier == PermissionLevel::Auto,
+            )
             .await
             .map(Child::Copilot),
         OMP => OmpAdapter::with_program(spec.program.clone())

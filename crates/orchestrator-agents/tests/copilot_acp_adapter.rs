@@ -553,6 +553,54 @@ async fn session_id_names_the_acp_session_for_state_cleanup() {
     finish(handle, &dir).await;
 }
 
+#[tokio::test]
+async fn assisted_session_sets_allow_all_config_option_to_auto() {
+    let set_permissions_ack = r#"{"jsonrpc":"2.0","id":4,"result":{}}"#;
+    let dir = workdir(&[INITIALIZE, SESSION_NEW, SET_CONFIG_ACK, set_permissions_ack]);
+    let argv = session_argv(PermissionLevel::Auto, dir.path());
+    assert!(!argv.iter().any(|arg| arg == "--assisted-approval"));
+    let mut request = launch(&dir);
+    request.args = argv.clone();
+    let handle = CopilotAcpAdapter
+        .spawn_interactive_with_permissions(request, "gpt-5", None, true)
+        .await
+        .expect("assisted spawn");
+    let sent = finish(handle, &dir).await;
+    assert_eq!(recorded_argv(&dir), argv);
+    assert_eq!(sent.len(), 4, "initialize, session/new, model, allow_all");
+    assert_eq!(sent[3]["method"], "session/set_config_option");
+    assert_eq!(
+        sent[3]["params"],
+        json!({"sessionId": SESSION, "configId": "allow_all", "value": "auto"})
+    );
+}
+
+#[tokio::test]
+async fn early_exit_sanitizes_and_preserves_stderr_across_stdout_frames() {
+    // Built at runtime so secret scanners never see a credential-shaped literal in git history.
+    let secret = ["tok", "_live_", "aBcDeFgHiJkLmNoPqRsTuVwXyZ0123"].concat();
+    let dir = reactive(vec![
+        vec![],
+        vec![
+            format!("stderr:launch rejected with {secret}"),
+            chunk("interleaved notification"),
+            "exit!".to_owned(),
+        ],
+    ]);
+    std::fs::write(dir.path().join("exit_code"), "1").expect("exit_code");
+    let err = match spawn(&dir, None).await {
+        Ok(_) => panic!("expected early-exit protocol error"),
+        Err(err) => err,
+    };
+    let text = err.to_string();
+    assert!(
+        text.contains("copilot --acp exited before answering initialize"),
+        "{text}"
+    );
+    assert!(text.contains("launch rejected with [REDACTED]"), "{text}");
+    assert!(!text.contains(&secret), "{text}");
+}
+
 /// Each level's session argv runs two prompts on one child, and the child records that argv.
 #[tokio::test]
 async fn level_argv_runs_two_prompts_on_one_process() {
