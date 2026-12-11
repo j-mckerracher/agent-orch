@@ -615,7 +615,7 @@ fn tasks_discard_takes_a_finished_task_only() {
 }
 
 /// A task whose worker reported a wait, as the executor leaves it.
-fn waiting_task(api: &DaemonApi, key: &str) -> String {
+fn waiting_task(api: &DaemonApi, key: &str, adapter: &str) -> String {
     let id = running_task(api, key);
     api.store
         .add_session(
@@ -623,7 +623,7 @@ fn waiting_task(api: &DaemonApi, key: &str) -> String {
             &Session {
                 id: "session-1".into(),
                 attempt_id: "attempt-1".into(),
-                adapter: "codex".into(),
+                adapter: adapter.into(),
                 state: SessionState::Spawning,
             },
         )
@@ -673,7 +673,7 @@ fn tasks_message_takes_a_waiting_task_and_refuses_the_rest() {
         Err(RpcError::NotFound)
     );
 
-    let task = waiting_task(&api, "waiting-1");
+    let task = waiting_task(&api, "waiting-1", "codex");
     let long = "x".repeat(MAX_REPLY_BYTES + 1);
     for (key, text) in [("m-3", " \n"), ("m-4", "ok\u{7}"), ("m-5", long.as_str())] {
         assert_eq!(
@@ -688,7 +688,7 @@ fn tasks_message_takes_a_waiting_task_and_refuses_the_rest() {
     }
 
     // A worker that waits on an open question takes no user message until it closes.
-    let asked = waiting_task(&api, "waiting-2");
+    let asked = waiting_task(&api, "waiting-2", "codex");
     api.store
         .raise_question(
             "q-asked",
@@ -718,22 +718,29 @@ fn tasks_message_takes_a_waiting_task_and_refuses_the_rest() {
     assert_eq!(replies[0].text, "Use the other branch.");
 }
 
-/// A finished task takes the user's message: it goes back to waiting under a new attempt. The
-/// agent's own refusal (Codex at Auto) is checked first, so the task stays as it was.
+/// A finished task reopens when its saved agent can resume at the task's level.
 #[test]
 fn tasks_message_reopens_a_finished_task_unless_its_agent_cannot_resume() {
-    let (_directory, api) = new_api();
-    register_project(&api, ALPHA);
-    let task = waiting_task(&api, "finished-1");
-    api.store
-        .record_agent_session_id(&task, "session-1", "abc-123")
-        .unwrap();
-    api.store.fail_waiting_task(&task, "gone").unwrap();
-    let sent = |key: &str| json!({"task_id": task, "text": "Add a test.", "idempotency_key": key});
-    // The fixture task is Codex at the default level, which cannot resume.
-    let refused = call(&api, "tasks.message", sent("f-1"));
-    assert_eq!(refused, Err(RpcError::Conflict), "{refused:?}");
-    assert_eq!(api.store.get(&task).unwrap().state, TaskState::Failed);
+    for (adapter, next_state) in [("codex", TaskState::Waiting), ("pi", TaskState::Failed)] {
+        let (_directory, api) = new_api();
+        register_project(&api, ALPHA);
+        let task = waiting_task(&api, "finished-1", adapter);
+        api.store
+            .record_agent_session_id(&task, "session-1", "abc-123")
+            .unwrap();
+        api.store.fail_waiting_task(&task, "gone").unwrap();
+        let message = call(
+            &api,
+            "tasks.message",
+            json!({"task_id": task, "text": "Add a test.", "idempotency_key": "f-1"}),
+        );
+        if adapter == "codex" {
+            assert_eq!(message.unwrap(), json!({"task_id": task, "queued": true}));
+        } else {
+            assert_eq!(message, Err(RpcError::Conflict));
+        }
+        assert_eq!(api.store.get(&task).unwrap().state, next_state);
+    }
 }
 
 /// The switch is on by default, read by `settings.get`, and turned off by `settings.set`.

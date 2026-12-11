@@ -498,6 +498,8 @@ DPES-1108, branch `feat/DPES-1108_integration`, based on phase 4. It merges phas
 - A resume was then tried with a candidate Auto vector of my own (`exec resume --json --ignore-user-config` with `sandbox_mode`, `approval_policy="on-request"` and `approvals_reviewer="auto_review"` set by `-c`). `--strict-config` accepted those keys, showing that the config is valid. The live resume also stopped at the same spend-cap error before any model turn.
 - Result: inconclusive. Nothing about resume at Auto was observed. Resume stays disabled. A follow-up needs a workspace with spend available, then a designed Auto resume vector, then the live run.
 
+**Later verification:** Codex CLI 0.174.0 completed both turns of an Auto session against a local response fixture. Its session log showed workspace writes, network access, `on-request` approvals and an `auto_review` reviewer on both turns. MCAO now resumes Auto with explicit overrides for those settings and the same writable directories it granted at launch.
+
 ## DPES-1108: workers own their pull requests (flags, credentials, adoption)
 
 This reverses O8 for one kind of task: a worker that owns its pull request pushes its branch and opens it. The stack has three parts. This section records part A: the brief, the agent flags, the credentials, and adoption of a pull request a worker already opened. Part B adds the waiting lifecycle and its end states. Part C adds the event-driven resume and the caps.

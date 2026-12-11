@@ -982,7 +982,7 @@
    "executor::tests::a_user_message_resumes_a_waiting_task_under_the_users_heading",
    "executor::tests::a_waiting_task_is_cancelled_without_an_owner",
    "executor::tests::a_worker_that_needs_a_decision_waits_at_no_cost_and_resumes_its_own_session_with_the_answer",
-   "executor::tests::codex_at_auto_fails_closed_instead_of_waiting_for_a_resume_it_cannot_run_at_that_level",
+   "executor::tests::codex_at_auto_resumes_the_same_session_with_the_answer_and_auto_permissions",
    "api::authority_tests::a_departure_from_the_default_delivery_is_kept_on_that_task_only",
    "api::authority_tests::a_matched_card_of_an_earlier_turn_is_not_run_by_a_later_turn",
    "api::authority_tests::a_restart_never_runs_a_wake_task_the_orchestrator_approved",

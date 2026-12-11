@@ -1003,23 +1003,11 @@ impl CodexAdapter {
         Some(args)
     }
 
-    /// Arguments that continue task session `session_id` with `prompt` at `level`, or `None`
-    /// when Codex cannot resume at that level (DPES-1108 phase 4). `codex exec resume` offers
-    /// none of `--sandbox`, `--add-dir`, `-C` and `--approve-for-me`, so each one is repeated as
-    /// a `-c` override, under `--ignore-user-config` as at launch:
-    ///
-    /// - Restricted pins `workspace-write` through `-c sandbox_mode`.
-    /// - Full adds no sandbox flag, as at launch, so the user's config decides.
-    /// - Restricted and Full grant `write_dirs` (the status and git directories) through
-    ///   `-c sandbox_workspace_write.writable_roots`. That key replaces the user's own roots, so
-    ///   at Full it narrows them to these directories.
-    /// - Auto returns `None`. Its `-c` equivalent of `--approve-for-me` (`approvals_reviewer`
-    ///   `auto_review`, `approval_policy`, `sandbox_mode`) is shown only by the Codex 0.171.0
-    ///   binary and offline rendering, so the daemon fails the task instead of resuming until a
-    ///   live `exec resume` run confirms it. Extended has no Codex mapping and also returns `None`.
-    ///
-    /// Whether `exec resume` applies these over the sandbox the session started with is not
-    /// shown by `--help`. The launch's policy is the worst case, and it is no wider than these.
+    /// Arguments that continue `session_id` at the same permission level.
+    /// `codex exec resume` lacks `--sandbox`, `--add-dir` and `--approve-for-me`,
+    /// so Restricted and Auto pin their launch policy with config overrides.
+    /// Full lets the user's config decide the policy, but the writable roots
+    /// override replaces any roots set there. Extended has no Codex mapping.
     ///
     /// The process must run in the task's worktree: `exec resume` has no `-C`.
     #[allow(clippy::too_many_arguments)]
@@ -1041,8 +1029,19 @@ impl CodexAdapter {
                 "-c",
                 "sandbox_mode=\"workspace-write\"",
             ],
+            PermissionLevel::Auto => &[
+                "--ignore-user-config",
+                "-c",
+                "sandbox_mode=\"workspace-write\"",
+                "-c",
+                "approval_policy=\"on-request\"",
+                "-c",
+                "approvals_reviewer=\"auto_review\"",
+                "-c",
+                "sandbox_workspace_write.network_access=true",
+            ],
             PermissionLevel::Full => &[],
-            PermissionLevel::Auto | PermissionLevel::Extended => return None,
+            PermissionLevel::Extended => return None,
         };
         args.extend(flags.iter().map(|flag| (*flag).to_owned()));
         if !write_dirs.is_empty() {
@@ -2058,24 +2057,20 @@ mod tests {
         ] {
             assert!(!restricted.iter().any(|arg| arg == flag), "{flag}");
         }
-        // Auto stays refused until a live resume confirms the `-c` equivalent of --approve-for-me.
-        for level in [PermissionLevel::Auto, PermissionLevel::Extended] {
-            assert_eq!(
-                CodexAdapter::args_for_resume(
-                    level,
-                    "id",
-                    "p",
-                    None,
-                    None,
-                    None,
-                    &dirs,
-                    false,
-                    &[],
-                ),
+        assert_eq!(
+            CodexAdapter::args_for_resume(
+                PermissionLevel::Extended,
+                "id",
+                "p",
                 None,
-                "{level:?}"
-            );
-        }
+                None,
+                None,
+                &dirs,
+                false,
+                &[],
+            ),
+            None,
+        );
     }
 
     #[test]

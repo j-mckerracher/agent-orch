@@ -2330,8 +2330,7 @@ fn reassign_and_set_policy_actions_replace_a_failed_task_with_the_change() {
     assert_eq!(api.store.get(&retried).unwrap().contract.max_retries, 2);
 }
 
-/// A task whose Claude Code worker is waiting. Claude Code resumes at every level a task names, so
-/// the recovery is accepted; Codex at Auto is not (`resume_refusal`).
+/// A task whose Claude Code worker is waiting.
 fn waiting_claude_task(api: &DaemonApi, key: &str) -> String {
     let id = running_task(api, key);
     api.store

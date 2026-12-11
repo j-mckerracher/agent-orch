@@ -10,7 +10,7 @@ All tasks the desktop app starts, including the orchestrator's, run at **Restric
 
 Every step that sends a message and expects a task is **Model-dependent**, and so is every step that needs the worker to write a status line (RUNNER.md rule 8). A task's title is its objective; `<title>` stands for the title as the app shows it.
 
-**Known limitations:** a wait the daemon cannot resume fails closed. The task ends `Failed` with a reason that starts "The agent stopped to wait for", and no question is left for it. The Codex case, a task at Auto ("Codex cannot continue an Auto task's session at the same permission level, because `codex exec resume` has no --approve-for-me"), cannot be reached from the app, because the desktop never starts a task at Auto.
+**Known limitations:** a wait the daemon cannot resume fails closed. For example, if the worker never reports a session ID, the task ends `Failed` with a reason that starts "The agent stopped to wait for", and no question is left for it.
 
 ---
 

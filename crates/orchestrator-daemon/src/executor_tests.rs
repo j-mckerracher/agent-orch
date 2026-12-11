@@ -2413,8 +2413,7 @@ fn task_channel_grants_the_status_and_git_dirs_on_launch_and_resume() {
     );
     assert_eq!(add_dirs(&full), granted);
 
-    // Resume: Codex repeats the grants as writable roots at Restricted and Full. Auto and
-    // Extended cannot resume, so they have no argv.
+    // Resume: Codex repeats the grants as writable roots at every supported level.
     let roots = format!(
         "sandbox_workspace_write.writable_roots=[{}]",
         granted
@@ -2423,13 +2422,15 @@ fn task_channel_grants_the_status_and_git_dirs_on_launch_and_resume() {
             .collect::<Vec<_>>()
             .join(",")
     );
-    for level in [PermissionLevel::Restricted, PermissionLevel::Full] {
+    for level in [
+        PermissionLevel::Restricted,
+        PermissionLevel::Auto,
+        PermissionLevel::Full,
+    ] {
         let args = argv("codex", level, resume).unwrap();
         assert!(args.contains(&roots), "{level:?}");
     }
-    for level in [PermissionLevel::Auto, PermissionLevel::Extended] {
-        assert!(argv("codex", level, resume).is_none(), "{level:?}");
-    }
+    assert!(argv("codex", PermissionLevel::Extended, resume).is_none());
 
     // Resume for Claude and Copilot repeats the same grants with the session flag, and keeps
     // the level's tools.
@@ -5660,7 +5661,7 @@ fn a_waiting_task_is_cancelled_without_an_owner() {
 }
 
 #[test]
-fn codex_at_auto_fails_closed_instead_of_waiting_for_a_resume_it_cannot_run_at_that_level() {
+fn codex_at_auto_resumes_the_same_session_with_the_answer_and_auto_permissions() {
     let fixture = Fixture::new();
     let (first, resumed) = (fixture.marker("first-argv"), fixture.marker("resumed-argv"));
     let program = status_agent(
@@ -5679,14 +5680,32 @@ fn codex_at_auto_fails_closed_instead_of_waiting_for_a_resume_it_cannot_run_at_t
         )
         .unwrap();
     let task_id = submitted["contract"]["id"].as_str().unwrap().to_owned();
-    let failed = wait_state(&api, &task_id, "Failed");
-    let reason = failed["attempts"][0]["failure_reason"].as_str().unwrap();
-    assert!(reason.contains("cannot resume"), "{reason}");
-    assert!(reason.contains("--approve-for-me"), "{reason}");
+    wait_state(&api, &task_id, "Waiting");
     let store = SqliteStore::new(&fixture.data().join("store.sqlite")).unwrap();
-    // No question is left waiting on a task that cannot continue.
-    assert!(store.open_questions().unwrap().is_empty());
-    assert!(!resumed.exists());
+    let question = store.open_questions().unwrap().pop().unwrap();
+    assert_eq!(question.question, "Which schema?");
+    api.dispatch(
+        "decisions.answer",
+        json!({"question_id": question.id, "answer": "Use SQLite.", "idempotency_key": "auto-answer"}),
+    )
+    .unwrap();
+    let done = wait_state(&api, &task_id, "Succeeded");
+    assert_eq!(done["attempts"].as_array().unwrap().len(), 1);
+    let resumed_argv = fs::read_to_string(&resumed).unwrap();
+    let args: Vec<_> = resumed_argv.lines().collect();
+    assert_eq!(&args[..3], ["exec", "resume", "--json"], "{resumed_argv}");
+    for expected in [
+        FIXTURE_THREAD,
+        "--ignore-user-config",
+        "sandbox_mode=\"workspace-write\"",
+        "approval_policy=\"on-request\"",
+        "approvals_reviewer=\"auto_review\"",
+        "sandbox_workspace_write.network_access=true",
+        "Answer: Use SQLite.",
+    ] {
+        assert!(args.contains(&expected), "{expected}: {resumed_argv}");
+    }
+    assert!(!args.contains(&"--approve-for-me"), "{resumed_argv}");
     api.shutdown();
 }
 
@@ -6203,21 +6222,47 @@ fn tasks_interrupt_moves_running_task_to_waiting_preserving_session() {
 #[test]
 fn tasks_steer_queues_message_and_interrupts_running_task_to_resume() {
     let fixture = Fixture::new();
-    let marker = fixture.marker("steered-once");
+    let release = fixture.marker("report-session");
     let agent = fixture.script(
         "steer-agent",
         &format!(
-            "{THREAD_STARTED}if [ ! -e '{0}' ]; then\n  touch '{0}'\n  sleep 30\nfi\necho steered > agent-output.txt\n{1}{TURN_COMPLETED}",
-            marker.display(),
-            message_line("resumed after steer"),
+            "if [ \"$2\" != resume ]; then\n\
+             prev=''\n\
+             for arg in \"$@\"; do if [ \"$prev\" = --add-dir ]; then printf 'working Starting\\n' >> \"$arg/status\"; break; fi; prev=\"$arg\"; done\n\
+             while [ ! -e '{release}' ]; do sleep 0.05; done\n\
+             {THREAD_STARTED}sleep 30\n\
+             else\n{THREAD_STARTED}echo steered > agent-output.txt\n{message}{TURN_COMPLETED}\nfi",
+            release = release.display(),
+            message = message_line("resumed after steer"),
         ),
     );
     let api = fixture.api(&agent);
-    let task_id = fixture.submit_restricted(&api, "steer-1", 0);
+    let mut contract = launch_contract(&fixture, "codex");
+    contract["permission"] = json!("auto");
+    let submitted = api
+        .dispatch(
+            "tasks.submit",
+            json!({"idempotency_key": "steer-1", "contract": contract}),
+        )
+        .unwrap();
+    let task_id = submitted["contract"]["id"].as_str().unwrap().to_owned();
     let store = SqliteStore::new(&fixture.data().join("store.sqlite")).unwrap();
-    wait_until("first run started", || marker.exists());
-    wait_until("agent session id recorded", || {
-        store.continuable_session(&task_id).ok().flatten().is_some()
+    wait_until(
+        "daemon read the live worker's status before it reported a session ID",
+        || store.status_events(&task_id).is_ok_and(|events| !events.is_empty()),
+    );
+    for method in ["tasks.steer", "tasks.recover"] {
+        let result = api.dispatch(
+            method,
+            json!({"task_id": task_id, "text": "too early", "idempotency_key": method}),
+        );
+        assert_eq!(result, Err(RpcError::Conflict), "{method}");
+    }
+    assert_eq!(task(&api, &task_id)["state"], "Running");
+    assert!(store.pending_replies(&task_id).unwrap().is_empty());
+    fs::write(release, "").unwrap();
+    wait_until("worker is ready to resume", || {
+        api.executor().unwrap().accepts_turn_command(&task_id)
     });
 
     let steered = api

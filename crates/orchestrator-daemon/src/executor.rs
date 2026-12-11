@@ -924,8 +924,8 @@ pub(crate) struct Inner {
     output: Arc<OutputStore>,
     /// Cancel flags of the verification runs in flight, keyed by task id.
     verifying: Mutex<BTreeMap<String, (Arc<AtomicBool>, RunMarker)>>,
-    /// Active mid-turn control channels for running tasks, keyed by task id.
-    turn_commands: Mutex<HashMap<String, tokio::sync::mpsc::Sender<TurnCommand>>>,
+    /// Control channels for resumable worker turns and active PR babysits.
+    turn_commands: TurnCommandRegistry,
     /// Supervisor and resumed-verification threads that have started and not ended.
     workers: AtomicUsize,
     /// Babysits whose preparation runs on a worker thread and has not ended (DPES-1295). The scheduler counts each
@@ -934,6 +934,22 @@ pub(crate) struct Inner {
     stop_gate: StopGate,
     /// Held while a slot is leased, and while the retention pass removes one (see `SlotGate`).
     slot_gate: SlotGate,
+}
+
+type TurnCommandRegistry = Mutex<HashMap<String, tokio::sync::mpsc::Sender<TurnCommand>>>;
+
+struct WorkerTurnCommands<'a> {
+    registry: &'a TurnCommandRegistry,
+    sender: Option<tokio::sync::mpsc::Sender<TurnCommand>>,
+    receiver: tokio::sync::mpsc::Receiver<TurnCommand>,
+}
+
+impl WorkerTurnCommands<'_> {
+    fn register(&mut self, task_id: &str) {
+        if let Some(sender) = self.sender.take() {
+            lock(self.registry).insert(task_id.to_owned(), sender);
+        }
+    }
 }
 
 /// Counts one supervisor or verification thread in `Inner::workers` from before it is spawned
@@ -1088,8 +1104,8 @@ impl Executor {
             .map_err(|_| RpcError::Conflict)
     }
 
-    /// Whether a steer or an interrupt can reach `task_id` now: its turn is live and its command channel
-    /// has room. A caller checks it before it queues a message for the turn.
+    /// Whether the turn can take a command now. Ordinary workers register after their
+    /// resumable session is known, so the caller can check before queuing a message.
     pub(crate) fn accepts_turn_command(&self, task_id: &str) -> bool {
         lock(&self.inner.turn_commands)
             .get(task_id)
@@ -4471,12 +4487,20 @@ async fn run_agent(inner: &Inner, job: &Job) -> Result<(), String> {
         after,
         known_session,
     );
-    let (cmd_tx, mut cmd_rx) = tokio::sync::mpsc::channel(4);
-    lock(&inner.turn_commands).insert(job.task_id.clone(), cmd_tx.clone());
-    // A stop that settled the watch before this channel existed found no session to interrupt. Checking once the
-    // channel is registered closes that window, since a stop that comes later finds the channel.
+    let (cmd_tx, cmd_rx) = tokio::sync::mpsc::channel(4);
+    let mut commands = WorkerTurnCommands {
+        registry: &inner.turn_commands,
+        sender: Some(cmd_tx),
+        receiver: cmd_rx,
+    };
+    if tail.agent_session_id.is_some() || job.babysit.is_some() {
+        commands.register(&job.task_id);
+    }
+    // Check after registering so a stop that already settled the watch cannot miss the channel.
     if job.babysit.is_some() && babysit_watch_settled(store, &job.task_id) {
-        let _ = cmd_tx.try_send(TurnCommand::Interrupt);
+        if let Some(sender) = lock(&inner.turn_commands).get(&job.task_id) {
+            let _ = sender.try_send(TurnCommand::Interrupt);
+        }
     }
     let board = Some(inner.board.as_ref());
     let steers = inner
@@ -4491,7 +4515,7 @@ async fn run_agent(inner: &Inner, job: &Job) -> Result<(), String> {
         board,
         Some(&mut tail),
         Some(steers),
-        Some(&mut cmd_rx),
+        Some(&mut commands),
     )
     .await;
     inner.config.steer.forget(&job.session_id);
@@ -4633,7 +4657,7 @@ async fn monitor_agent_with(
     board: Option<&ActivityBoard>,
     mut tail: Option<&mut StatusTail>,
     steers: Option<Receiver<SteerRequest>>,
-    mut cmd_rx: Option<&mut tokio::sync::mpsc::Receiver<TurnCommand>>,
+    mut commands: Option<&mut WorkerTurnCommands<'_>>,
 ) -> Result<MonitorOutcome, String> {
     let requested_model = requested_codex_model(job);
     let requested_model = requested_model.as_deref();
@@ -4769,14 +4793,14 @@ async fn monitor_agent_with(
         let step = tokio::select! {
             result = handle.next_event() => Step::Event(result),
             cmd = async {
-                match cmd_rx.as_deref_mut() {
-                    Some(rx) => rx.recv().await,
+                match commands.as_deref_mut() {
+                    Some(commands) => commands.receiver.recv().await,
                     None => std::future::pending().await,
                 }
             } => match cmd {
                 Some(command) => Step::Command(command),
                 None => {
-                    cmd_rx = None;
+                    commands = None;
                     Step::Tick
                 }
             },
@@ -4814,6 +4838,12 @@ async fn monitor_agent_with(
         if let Some(tail) = tail.as_deref_mut() {
             if let Some(Ok(Some(AgentEvent::SessionStarted { session_id }))) = &event {
                 note_agent_session(store, job, tail, &session_id.to_string());
+                if let Some(commands) = commands
+                    .as_deref_mut()
+                    .filter(|_| tail.agent_session_id.is_some())
+                {
+                    commands.register(&job.task_id);
+                }
             }
             tail.poll(store, job);
         }

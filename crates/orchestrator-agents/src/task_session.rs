@@ -49,10 +49,6 @@ pub struct TaskFlags {
 pub fn resume_refusal(agent: &str, level: PermissionLevel) -> Option<&'static str> {
     match (agent, level) {
         (crate::OMP_AGENT, _) => None,
-        ("codex", PermissionLevel::Auto) => Some(
-            "Codex cannot continue an Auto task's session: `codex exec resume` has no \
-             --approve-for-me, and its `-c` equivalent is not verified live yet",
-        ),
         ("codex", PermissionLevel::Extended) => {
             Some("Codex has no mapping for the Extended permission level")
         }
@@ -164,7 +160,7 @@ mod tests {
     }
 
     #[test]
-    fn only_codex_auto_and_extended_refuse_to_resume() {
+    fn only_codex_extended_refuses_to_resume() {
         for level in [
             PermissionLevel::Restricted,
             PermissionLevel::Extended,
@@ -176,7 +172,7 @@ mod tests {
             let codex = resume_refusal("codex", level);
             assert_eq!(
                 codex.is_some(),
-                matches!(level, PermissionLevel::Auto | PermissionLevel::Extended),
+                level == PermissionLevel::Extended,
                 "{level:?}"
             );
         }
