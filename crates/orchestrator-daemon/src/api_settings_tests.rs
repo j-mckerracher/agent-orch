@@ -834,9 +834,9 @@ fn cloud_defaults_round_trip_validate_and_survive_dispatch_defaults_updates() {
             "harness": "deepagents",
             "model": null,
             "effort": null,
-            "default_model": "gemini-4-neon",
+            "default_model": "gemini-3.8-flash",
             "default_effort": "medium",
-            "models": ["gemini-4-neon", "gemini-3.8-flash"],
+            "models": ["gemini-3.8-flash", "gemini-4-neon"],
             "efforts": ["low", "medium", "high"],
         })
     );

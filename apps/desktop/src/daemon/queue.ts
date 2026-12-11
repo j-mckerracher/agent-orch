@@ -46,6 +46,12 @@ export interface QueueLoadWait {
   reopen_percent: number;
 }
 
+export interface QueueCloudSummaryWire {
+  running: number;
+  queued: number;
+  wait_reason?: string | null;
+}
+
 export interface QueueSnapshotWire {
   as_of_sequence: number;
   epoch: string;
@@ -54,6 +60,7 @@ export interface QueueSnapshotWire {
   dispatch_blocked: boolean;
   running: QueueRunningEntry[];
   queued: QueueQueuedEntry[];
+  cloud?: QueueCloudSummaryWire;
 }
 
 const malformed = (what: string) => new DaemonError("protocol", `malformed queue.snapshot: ${what}`);
@@ -91,11 +98,22 @@ const list = (value: unknown, what: string): Record<string, unknown>[] => {
   if (!Array.isArray(value) || !value.every(isRecord)) throw malformed(what);
   return value;
 };
+const cloudSummary = (value: unknown): QueueCloudSummaryWire | undefined => {
+  if (value === null || value === undefined) return undefined;
+  if (!isRecord(value)) throw malformed("cloud");
+  const waitReason = optionalText(value.wait_reason, "cloud.wait_reason");
+  return {
+    running: count(value.running, "cloud.running"),
+    queued: count(value.queued, "cloud.queued"),
+    ...(waitReason !== null ? { wait_reason: waitReason } : {}),
+  };
+};
 
 /** Validates a `queue.snapshot` result; a missing or mistyped field is a protocol error, never a default. */
 export function parseQueueSnapshot(value: unknown): QueueSnapshotWire {
   if (!isRecord(value) || !isRecord(value.limits)) throw malformed("result");
   if (typeof value.dispatch_blocked !== "boolean") throw malformed("dispatch_blocked");
+  const cloud = cloudSummary(value.cloud);
   return {
     as_of_sequence: count(value.as_of_sequence, "as_of_sequence"),
     epoch: text(value.epoch, "epoch"),
@@ -127,5 +145,6 @@ export function parseQueueSnapshot(value: unknown): QueueSnapshotWire {
         placement: parsePlacement(entry),
       };
     }),
+    ...(cloud ? { cloud } : {}),
   };
 }

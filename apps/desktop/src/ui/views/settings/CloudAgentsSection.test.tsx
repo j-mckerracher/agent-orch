@@ -15,9 +15,9 @@ const BASE_WIRE: SettingsWire = {
     harness: "deepagents",
     model: null,
     effort: null,
-    default_model: "gemini-4-neon",
+    default_model: "gemini-3.8-flash",
     default_effort: "medium",
-    models: ["gemini-4-neon", "gemini-3.8-flash"],
+    models: ["gemini-3.8-flash", "gemini-4-neon"],
     efforts: ["low", "medium", "high"],
   },
 };
@@ -73,9 +73,9 @@ describe("CloudAgentsSection", () => {
     const effortSelect = within(section).getByLabelText("Cloud default effort");
 
     expect(within(modelSelect).getAllByRole("option").map((opt) => opt.textContent)).toEqual([
-      "Default (gemini-4-neon)",
-      "gemini-4-neon",
+      "Default (gemini-3.8-flash)",
       "gemini-3.8-flash",
+      "gemini-4-neon",
     ]);
     expect(within(effortSelect).getAllByRole("option").map((opt) => opt.textContent)).toEqual([
       "Default (medium)",

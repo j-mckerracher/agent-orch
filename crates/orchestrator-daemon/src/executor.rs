@@ -276,6 +276,59 @@ pub(crate) struct ExecutorConfig {
     /// Cloud tasks an upload holds (DPES-882), from a dispatch worker or a manual submit. Every clone of
     /// this config shares the set, so both paths count the same uploads against the bound.
     pub(crate) cloud_uploads: Arc<Mutex<BTreeSet<String>>>,
+    /// Daemon-wide cloud dispatch hold recorded on retryable sign-in or reachability refusals
+    /// (`cloud_sign_in_required`, `github_unreachable`) so dispatch backs off instead of running
+    /// `gcloud` every tick and callers can see why cloud tasks stay queued.
+    pub(crate) cloud_dispatch_hold: Arc<CloudDispatchHold>,
+}
+
+/// How long cloud dispatch backs off after a daemon-wide retryable refusal (`cloud_sign_in_required`,
+/// `github_unreachable`), matching `GITHUB_SOURCE_RETRY`.
+pub(crate) const CLOUD_DISPATCH_RETRY_BACKOFF: Duration = Duration::from_secs(60);
+
+/// Daemon-wide cloud dispatch hold shared across `ExecutorConfig` clones.
+#[derive(Debug, Default)]
+pub(crate) struct CloudDispatchHold(Mutex<Option<CloudDispatchHoldEntry>>);
+
+#[derive(Clone, Copy, Debug)]
+struct CloudDispatchHoldEntry {
+    code: &'static str,
+    recorded_at: Instant,
+}
+
+impl CloudDispatchHold {
+    pub(crate) fn record(&self, code: &'static str) {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(CloudDispatchHoldEntry {
+            code,
+            recorded_at: Instant::now(),
+        });
+    }
+
+    #[cfg(test)]
+    pub(crate) fn record_at(&self, code: &'static str, recorded_at: Instant) {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(CloudDispatchHoldEntry {
+            code,
+            recorded_at,
+        });
+    }
+
+    pub(crate) fn clear(&self) {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = None;
+    }
+
+    pub(crate) fn code(&self) -> Option<&'static str> {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .map(|entry| entry.code)
+    }
+
+    pub(crate) fn is_backing_off(&self) -> bool {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_some_and(|entry| entry.recorded_at.elapsed() < CLOUD_DISPATCH_RETRY_BACKOFF)
+    }
 }
 
 /// The cloud control origin, the invoker service account, and the storage bucket, each read once
@@ -780,6 +833,7 @@ impl ExecutorConfig {
             cloud: CloudConfig::from_env(),
             cloud_caps: CloudCaps::default(),
             cloud_uploads: Arc::default(),
+            cloud_dispatch_hold: Arc::default(),
             cloud_run: CloudRunSettings::from_env(),
             work_pause_gate: Arc::default(),
         }

@@ -390,7 +390,7 @@ function TaskView({ projectId, taskId, questionId, record }: { projectId: string
             label: "Conversation",
             content: (
               <>
-                {record.state === "Queued" && <TaskQueueStatus key={`queue:${taskId}`} taskId={taskId} agent={record.contract.agent} recordPlacement={placementOfTask(record)} />}
+                {record.state === "Queued" && <TaskQueueStatus key={`queue:${taskId}`} taskId={taskId} agent={record.contract.agent} recordPlacement={placementOfTask(record)} executionTarget={record.contract.execution_target} />}
                 {record.state !== "Queued" && <PlacementNote placement={placementOfTask(record)} state={record.state} />}
                 {record.state === "Queued" && record.placement_wait && <GitHubWaitNote code={record.placement_wait} />}
                 {record.delivery_check && (

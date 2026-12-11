@@ -176,6 +176,8 @@ pub(super) struct QueueSnapshot {
 struct CloudQueue {
     running: usize,
     queued: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    wait_reason: Option<&'static str>,
 }
 
 pub(super) struct Reading {
@@ -235,6 +237,9 @@ impl DaemonApi {
         )?;
         for entry in &mut snapshot.running {
             entry.stalled = self.stalls.get(&entry.task_id);
+        }
+        if snapshot.cloud.queued > 0 {
+            snapshot.cloud.wait_reason = self.config.cloud_dispatch_hold.code();
         }
         serde_json::to_value(snapshot).map_err(|_| RpcError::Internal)
     }
@@ -523,6 +528,7 @@ pub(super) fn build_snapshot(
         cloud: CloudQueue {
             running: reading.cloud_running,
             queued: reading.cloud_queued,
+            wait_reason: None,
         },
     })
 }

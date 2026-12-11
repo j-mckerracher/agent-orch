@@ -302,6 +302,15 @@ function snapshotOf(reading: Reading, at: Observation): ActivitySnapshot {
             ...(reading.approvals.ok ? {} : { approvals: reading.approvals.reason }),
           },
         }),
+    ...(snapshot.cloud
+      ? {
+          cloud: {
+            running: snapshot.cloud.running,
+            queued: snapshot.cloud.queued,
+            waitReason: snapshot.cloud.wait_reason ?? null,
+          },
+        }
+      : {}),
   };
 }
 

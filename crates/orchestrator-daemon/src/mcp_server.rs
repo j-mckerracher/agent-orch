@@ -243,6 +243,7 @@ pub(crate) struct McpView {
     project_roots: Arc<dyn ProjectRoots>,
     turn_id: String,
     proposals: Option<Arc<dyn ActionProposals>>,
+    cloud_dispatch_hold: Arc<crate::executor::CloudDispatchHold>,
 }
 
 impl McpView {
@@ -256,12 +257,22 @@ impl McpView {
             project_roots,
             turn_id,
             proposals: None,
+            cloud_dispatch_hold: Arc::default(),
         }
     }
 
     /// The same view, able to propose actions for its turn (DPES-1360).
     pub(crate) fn with_proposals(mut self, proposals: Arc<dyn ActionProposals>) -> Self {
         self.proposals = Some(proposals);
+        self
+    }
+
+    /// Shares the daemon's cloud dispatch hold so `task_detail` can explain queued cloud tasks.
+    pub(crate) fn with_cloud_dispatch_hold(
+        mut self,
+        hold: Arc<crate::executor::CloudDispatchHold>,
+    ) -> Self {
+        self.cloud_dispatch_hold = hold;
         self
     }
 
@@ -841,7 +852,7 @@ impl Turn<'_> {
             })
         });
         let report_available = self.view.report(task_id)?.is_some();
-        Ok(json!({
+        let mut detail = json!({
             "task_id": task_id,
             "state": tag(&record.state),
             "project": project_label(&record.contract.project_id),
@@ -856,7 +867,23 @@ impl Turn<'_> {
             "latest_attempt": latest,
             "report_available": report_available,
             "events_total": record.events.len(),
-        }))
+        });
+        if record.state == TaskState::Queued
+            && (record.contract.execution_target
+                == Some(orchestrator_core::contract::ExecutionTarget::Cloud)
+                || self
+                    .view
+                    .store
+                    .cloud_placement(task_id)
+                    .ok()
+                    .flatten()
+                    .is_some())
+        {
+            if let Some(reason) = self.view.cloud_dispatch_hold.code() {
+                detail["cloud_wait_reason"] = json!(reason);
+            }
+        }
+        Ok(detail)
     }
 
     fn session_events(&self, task_id: &str, after: i64, limit: usize) -> Result<Value, Fail> {

@@ -178,6 +178,14 @@ describe("parseQueueSnapshot cloud placement (DPES-1296)", () => {
     );
     expect(parsed.queued[0]).toMatchObject({ position: null, waiting_reason: "other", waiting_detail: "cloud_pending", waiting_on: null });
   });
+
+  it("parses cloud queue summary and optional wait_reason", () => {
+    const parsed = parseQueueSnapshot({
+      ...queuedWith({}),
+      cloud: { running: 0, queued: 1, wait_reason: "cloud_sign_in_required" },
+    });
+    expect(parsed.cloud).toEqual({ running: 0, queued: 1, wait_reason: "cloud_sign_in_required" });
+  });
 });
 
 describe("queue capability", () => {

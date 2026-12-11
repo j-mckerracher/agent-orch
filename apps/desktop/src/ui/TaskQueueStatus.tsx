@@ -14,7 +14,17 @@ function runnerOf(queued: Placement | undefined, record: Placement): PlacementTa
 }
 
 /** Queue diagnostics are observations, not proof of an agent launch or provider quota. */
-export function TaskQueueStatus({ taskId, agent, recordPlacement }: { taskId: string; agent: string; recordPlacement: Placement }) {
+export function TaskQueueStatus({
+  taskId,
+  agent,
+  recordPlacement,
+  executionTarget,
+}: {
+  taskId: string;
+  agent: string;
+  recordPlacement: Placement;
+  executionTarget?: "local" | "cloud";
+}) {
   const { data } = useServices();
   const gate = useGate();
   const [revision, setRevision] = useState(0);
@@ -38,6 +48,15 @@ export function TaskQueueStatus({ taskId, agent, recordPlacement }: { taskId: st
   } else if (activity.status !== "ok") {
     detail = `Queue status unavailable: ${activity.reason}`;
     nextStep = "Refresh queue status to try again. If it remains unavailable, check the daemon connection and log.";
+  } else if ((runner !== null || executionTarget === "cloud") && activity.data.cloud?.waitReason === "cloud_sign_in_required") {
+    detail = "Cloud dispatch is waiting for Google Cloud sign-in on this machine.";
+    nextStep = "Run gcloud auth login in a terminal. The daemon retries automatically once credentials are valid.";
+  } else if ((runner !== null || executionTarget === "cloud") && activity.data.cloud?.waitReason === "github_unreachable") {
+    detail = "Cloud dispatch could not reach the cloud controller or GitHub.";
+    nextStep = "Check your network connection and the daemon log. The daemon retries automatically.";
+  } else if (!waiting && (runner !== null || executionTarget === "cloud")) {
+    detail = "Queued for cloud dispatch. No blocker reported by the daemon.";
+    nextStep = "The daemon dispatches queued cloud tasks automatically. Refresh queue status or check the daemon log if it remains queued.";
   } else if (!waiting) {
     detail = "This task is not in the latest queue snapshot. Its task status may have changed.";
     nextStep = "Refresh queue status to reload the task. This is not confirmation that an agent launched.";

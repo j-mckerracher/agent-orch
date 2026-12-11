@@ -535,7 +535,8 @@ impl DaemonApi {
             pinned,
             config.load.clone(),
             config.provider_limits.clone(),
-        );
+        )
+        .with_cloud_dispatch_hold(config.cloud_dispatch_hold.clone());
         conversations.recover()?;
         // A stage that expired while the daemon was down is removed before any request runs.
         let now = i64::try_from(crate::executor::unix_now_ms()).unwrap_or(i64::MAX);

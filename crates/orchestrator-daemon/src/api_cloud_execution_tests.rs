@@ -3541,3 +3541,79 @@ mod overflow_placement {
         assert!(overflow.placement(&id).is_none());
     }
 }
+
+/// An uploader whose `github_status` fails with `CloudError::Credentials`, reproducing an expired
+/// `gcloud` sign-in on an explicit cloud task.
+struct UnauthenticatedUploader;
+
+impl Uploader for UnauthenticatedUploader {
+    fn upload(&self, _request: &submit::SubmitRequest) -> Result<Value, CloudError> {
+        panic!("upload must not run when gcloud sign-in is missing")
+    }
+
+    fn github_status(&self) -> Result<orchestrator_cloud::github::GrantStatus, CloudError> {
+        Err(CloudError::Credentials(
+            "gcloud auth print-identity-token failed: reauthentication required".to_owned(),
+        ))
+    }
+
+    fn pause(&self, _: Duration) {}
+}
+
+#[test]
+fn a_sign_in_required_refusal_records_hold_backs_off_and_reports_in_queue_snapshot() {
+    let (_repository, _directory, api) = granted_repository();
+    api.submit_task(submit_params(Some("cloud"))).unwrap();
+    let id = cloud_task_id(&api);
+
+    submit_cloud_run_with(&api.store, &api.config, &id, || Ok(UnauthenticatedUploader));
+
+    assert_eq!(api.store.get(&id).unwrap().state, TaskState::Queued);
+    assert_eq!(
+        api.config.cloud_dispatch_hold.code(),
+        Some("cloud_sign_in_required")
+    );
+    assert!(api.config.cloud_dispatch_hold.is_backing_off());
+
+    // During backoff, dispatch_cloud_queue does not spawn another upload worker.
+    let spawns = std::cell::Cell::new(0);
+    dispatch_cloud_queue(&api.store, &api.config, &|_| false, &|_work| {
+        spawns.set(spawns.get() + 1);
+        Err(std::io::Error::other("must not spawn during backoff"))
+    });
+    assert_eq!(spawns.get(), 0);
+
+    // queue.snapshot surfaces the wait reason alongside the queued cloud count.
+    let snapshot = api.dispatch("queue.snapshot", json!({})).unwrap();
+    assert_eq!(snapshot["cloud"]["queued"], 1);
+    assert_eq!(snapshot["cloud"]["wait_reason"], "cloud_sign_in_required");
+
+    // Once the backoff window elapses, dispatch probes again; a successful launch clears the hold.
+    api.config.cloud_dispatch_hold.record_at(
+        "cloud_sign_in_required",
+        std::time::Instant::now() - crate::executor::CLOUD_DISPATCH_RETRY_BACKOFF,
+    );
+    assert!(!api.config.cloud_dispatch_hold.is_backing_off());
+    let uploader = Recorder::answering(|| Ok(json!({"run_id": RUN_ID})));
+    submit_cloud_run_with(&api.store, &api.config, &id, || Ok(uploader.clone()));
+    assert_eq!(api.store.get(&id).unwrap().state, TaskState::Running);
+    assert_eq!(api.config.cloud_dispatch_hold.code(), None);
+    let after = api.dispatch("queue.snapshot", json!({})).unwrap();
+    assert!(after["cloud"].get("wait_reason").is_none());
+}
+
+#[test]
+fn manual_cloud_submit_clears_cloud_dispatch_hold() {
+    let (_repository, _directory, api) = granted_repository();
+    api.submit_task(submit_params(Some("cloud"))).unwrap();
+    let id = cloud_task_id(&api);
+    api.config.cloud_dispatch_hold.record("cloud_sign_in_required");
+
+    let uploader = Recorder::answering(|| Ok(json!({"run_id": RUN_ID})));
+    let request: super::cloud::SubmitParams =
+        serde_json::from_value(json!({"task_id": id})).unwrap();
+    api.submit_cloud_run_for_task_with(&request, || Ok(uploader))
+        .unwrap();
+
+    assert_eq!(api.config.cloud_dispatch_hold.code(), None);
+}

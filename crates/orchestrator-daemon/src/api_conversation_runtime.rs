@@ -510,6 +510,8 @@ struct Shared {
     /// Each top-level workstream's split nudge state (DPES-1108, step I4). In memory only: a restart
     /// shows the nudge again.
     split_nudges: SplitNudges,
+    /// Daemon-wide cloud dispatch hold shared with MCP `task_detail`.
+    cloud_dispatch_hold: OnceLock<Arc<crate::executor::CloudDispatchHold>>,
 }
 
 /// Most turns the autonomy queue holds. A turn past it is not queued and its cards stay pending.
@@ -1713,6 +1715,7 @@ impl ConversationService {
             board: Arc::default(),
             tool_clock: Mutex::default(),
             split_nudges: SplitNudges::default(),
+            cloud_dispatch_hold: OnceLock::new(),
         });
         let service = Self {
             shared: shared.clone(),
@@ -1730,6 +1733,15 @@ impl ConversationService {
                 });
         }));
         service
+    }
+
+    /// Shares the daemon's cloud dispatch hold with MCP `task_detail`.
+    pub(crate) fn with_cloud_dispatch_hold(
+        self,
+        hold: Arc<crate::executor::CloudDispatchHold>,
+    ) -> Self {
+        let _ = self.shared.cloud_dispatch_hold.set(hold);
+        self
     }
 
     /// The live activity of running turns; the executor's sessions share it.
@@ -2762,11 +2774,14 @@ impl ConversationService {
         propose: bool,
     ) -> Option<Arc<McpView>> {
         self.mcp_offered(wake, relay).then(|| {
-            let view = McpView::new(
+            let mut view = McpView::new(
                 self.shared.store.clone(),
                 self.shared.project_roots.clone(),
                 turn_id.to_owned(),
             );
+            if let Some(hold) = self.shared.cloud_dispatch_hold.get() {
+                view = view.with_cloud_dispatch_hold(Arc::clone(hold));
+            }
             Arc::new(if propose {
                 view.with_proposals(self.action_proposals())
             } else {

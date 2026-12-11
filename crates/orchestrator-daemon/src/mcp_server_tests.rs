@@ -2632,7 +2632,7 @@ fn the_action_tool_is_listed_only_to_a_view_that_proposes() {
     );
     assert_eq!(
         cloud_tool["inputSchema"]["properties"]["model"]["enum"],
-        json!(["gemini-4-neon", "gemini-3.8-flash"])
+        json!(["gemini-3.8-flash", "gemini-4-neon"])
     );
     assert_eq!(
         cloud_tool["inputSchema"]["properties"]["thinking"]["enum"],
@@ -2733,7 +2733,7 @@ fn trigger_cloud_agent_builds_a_cloud_task_proposal_with_protocol_defaults() {
             "project": "p-3fa9c1d2",
             "objective": "Simplify the Usage hover tooltip.",
             "why": "Runs the UI cleanup on a cloud agent.",
-            "model": "gemini-4-neon",
+            "model": "gemini-3.8-flash",
             "effort": "medium",
             "delivery": "PullRequest"
         })]
@@ -2884,4 +2884,39 @@ fn trigger_cloud_agent_is_an_unknown_tool_on_a_view_that_does_not_propose() {
         }),
     );
     assert_eq!(code_and_message(&reply).0, -32602);
+}
+
+#[test]
+fn task_detail_reports_cloud_wait_reason_for_queued_cloud_task() {
+    let (_directory, store) = seeded();
+    let mut cloud_task = contract("t-cloud", "Shorten Usage info tooltip");
+    cloud_task.execution_target = Some(orchestrator_core::contract::ExecutionTarget::Cloud);
+    store
+        .create(
+            &cloud_task,
+            &crate::base_resolver::test_assignment(&cloud_task),
+        )
+        .unwrap();
+    store.transition("t-cloud", TaskEvent::Admit).unwrap();
+
+    let hold = Arc::new(crate::executor::CloudDispatchHold::default());
+    hold.record("cloud_sign_in_required");
+    let view = Arc::new(
+        McpView::new(
+            Arc::clone(&store),
+            Arc::new(crate::api::project_root::FakeRoots::new()),
+            TURN.into(),
+        )
+        .with_cloud_dispatch_hold(Arc::clone(&hold)),
+    );
+    let server = McpTurnServer::start(view, ConversationTarget::Global).unwrap();
+    let mut client = authed(&server);
+
+    let body = client.body("task_detail", json!({"task_id": "t-cloud"}));
+    assert_eq!(body["state"], json!("queued"));
+    assert_eq!(body["cloud_wait_reason"], json!("cloud_sign_in_required"));
+
+    hold.clear();
+    let cleared = client.body("task_detail", json!({"task_id": "t-cloud"}));
+    assert!(cleared.get("cloud_wait_reason").is_none());
 }

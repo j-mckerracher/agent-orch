@@ -87,8 +87,14 @@ impl DaemonApi {
             Err(error) => return Err(error),
         };
         match client.github_status() {
-            Ok(grant) => status_answer(&grant),
-            Err(error) if is_source_off(&error) => unavailable(REASON_SOURCE_OFF),
+            Ok(grant) => {
+                self.config.cloud_dispatch_hold.clear();
+                status_answer(&grant)
+            }
+            Err(error) if is_source_off(&error) => {
+                self.config.cloud_dispatch_hold.clear();
+                unavailable(REASON_SOURCE_OFF)
+            }
             Err(error) => Err(github_error(error)),
         }
     }

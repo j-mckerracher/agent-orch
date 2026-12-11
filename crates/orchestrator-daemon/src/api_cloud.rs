@@ -851,6 +851,7 @@ impl DaemonApi {
         })
         .and_then(|answer| {
             let run_id = run_id_of(&answer)?;
+            self.config.cloud_dispatch_hold.clear();
             start_submitted_run(&self.store, &self.config, task_id, run_id)
                 .map_err(|error| LaunchFailure::Fault(map_store_error(error)))?;
             // An expired id was rotated during the submit; the reply names the stored id, so a replay matches it.
@@ -1560,7 +1561,7 @@ pub(super) fn dispatch_cloud_queue(
         running,
         uploads_in_flight(&config.cloud_uploads),
     );
-    if budget == 0 {
+    if budget == 0 || config.cloud_dispatch_hold.is_backing_off() {
         return;
     }
     // Read once per pass, as the scheduler reads them: the store has no per-task question or
@@ -2111,12 +2112,32 @@ pub(super) fn submit_cloud_run_with<U: Uploader>(
         .as_ref()
         .is_some_and(CloudPlacement::is_cloud_first);
     let failure = match launch(store, config, task_id, &task, placement.as_ref(), connect) {
-        Ok(None) => return,
-        Ok(Some(run_id)) => match start_submitted_run(store, config, task_id, &run_id) {
-            Ok(_) => return,
-            Err(error) => LaunchFailure::Fault(map_store_error(error)),
-        },
-        Err(LaunchFailure::Refused(refusal)) if refusal.retryable() && !cloud_first => return,
+        Ok(None) => {
+            config.cloud_dispatch_hold.clear();
+            return;
+        }
+        Ok(Some(run_id)) => {
+            config.cloud_dispatch_hold.clear();
+            match start_submitted_run(store, config, task_id, &run_id) {
+                Ok(_) => return,
+                Err(error) => LaunchFailure::Fault(map_store_error(error)),
+            }
+        }
+        Err(LaunchFailure::Refused(refusal)) if refusal.retryable() && !cloud_first => {
+            if matches!(
+                refusal,
+                CloudRefusal::SignInRequired | CloudRefusal::GithubUnreachable
+            ) {
+                let code = refusal_code(&refusal);
+                config.cloud_dispatch_hold.record(code);
+                diag.warn(
+                    "cloud",
+                    "cloud_dispatch_deferred",
+                    &[("task_id", task_id), ("reason", code)],
+                );
+            }
+            return;
+        }
         Err(failure) => failure,
     };
     if cloud_first {
