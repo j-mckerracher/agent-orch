@@ -5,6 +5,26 @@
 Release-please writes each release's section from the conventional commit subjects that reach `main`.
 Do not edit a generated section by hand. See [RELEASE.md](RELEASE.md#changelog).
 
+## [0.1.125](https://github.com/mc-innersource/motif-mcao/compare/v0.1.124...v0.1.125) (2026-12-11)
+
+
+### Features
+
+* **cloud:** DPES-940 - Allow cloud agents by default ([#2191](https://github.com/mc-innersource/motif-mcao/issues/2191)) ([bc7d3a2](https://github.com/mc-innersource/motif-mcao/commit/bc7d3a275b780e1ee6b3366832ff8cb5d1d51c40))
+
+
+### Bug Fixes
+
+* **cloud:** DPES-940 - Accept git@ SSH GitHub origins for cloud runs ([#2193](https://github.com/mc-innersource/motif-mcao/issues/2193)) ([4d9edf5](https://github.com/mc-innersource/motif-mcao/commit/4d9edf59186dbf84834596a488cb214b217c8f80))
+* **daemon:** DPES-940 - Deliver decision answers with conversation selection ([#2194](https://github.com/mc-innersource/motif-mcao/issues/2194)) ([78106e6](https://github.com/mc-innersource/motif-mcao/commit/78106e6488fbc7237789edacd572ef44744f2686))
+* **release:** DPES-1106 - Restore release CI ([#2189](https://github.com/mc-innersource/motif-mcao/issues/2189)) ([0d64800](https://github.com/mc-innersource/motif-mcao/commit/0d64800109a01bf778fd67d5013f03d9ee6fe732))
+* **workers:** DPES-1106 - Resume Codex tasks at Auto ([#2192](https://github.com/mc-innersource/motif-mcao/issues/2192)) ([f5cfd04](https://github.com/mc-innersource/motif-mcao/commit/f5cfd048e1a27196e2c32e1105c5419067ce8f54))
+
+
+### CI
+
+* **lint:** DPES-1106 - Scope same-repository lint exceptions ([#2190](https://github.com/mc-innersource/motif-mcao/issues/2190)) ([fe4d471](https://github.com/mc-innersource/motif-mcao/commit/fe4d4719e5dd8ba50a551f0fab6618cc3ad32ab2))
+
 ## [0.1.124](https://github.com/mc-innersource/motif-mcao/compare/v0.1.123...v0.1.124) (2026-12-10)
 
 
