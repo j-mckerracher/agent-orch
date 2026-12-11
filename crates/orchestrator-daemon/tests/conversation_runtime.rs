@@ -1469,10 +1469,11 @@ fn a_copilot_turn_gets_the_mcp_server_at_every_level_and_none_with_the_setting_o
         assert!(line.contains("--additional-mcp-config"), "{line}");
         assert!(line.contains("--allow-tool mcao(knowledge_get)"), "{line}");
         // `--allow-tool` takes a list, so the MCP flags must end the command line. Every level's
-        // Copilot turn is offered the action tool, which is listed last (DPES-1360).
+        // Copilot turn is offered the action tools, which are listed last (DPES-1360).
         assert!(
-            line.trim_end()
-                .ends_with("--allow-tool mcao(propose_action)"),
+            line.trim_end().ends_with(
+                "--allow-tool mcao(propose_action) --allow-tool mcao(trigger_cloud_agent)"
+            ),
             "{line}"
         );
     }

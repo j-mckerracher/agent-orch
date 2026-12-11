@@ -1927,10 +1927,7 @@ fn workstreams_list_carries_each_workstream_summary() {
         .iter()
         .find(|row| row["workstream_id"] == "w3")
         .unwrap();
-    assert_eq!(
-        w3["repositories"],
-        json!([project_label(SECRET_ROOT)])
-    );
+    assert_eq!(w3["repositories"], json!([project_label(SECRET_ROOT)]));
 }
 
 #[test]
@@ -2611,15 +2608,52 @@ fn the_action_tool_is_listed_only_to_a_view_that_proposes() {
     let plain = start(&store, ConversationTarget::Global);
     let reply = authed(&plain).call("tools/list", json!({}));
     assert!(!names(&reply).contains(&"propose_action".to_owned()));
+    assert!(!names(&reply).contains(&"trigger_cloud_agent".to_owned()));
     let proposing = start_proposing(&store, Arc::new(Answering::default()));
     let reply = authed(&proposing).call("tools/list", json!({}));
-    assert_eq!(names(&reply).len(), 14);
+    let list = names(&reply);
+    assert_eq!(list.len(), 15);
     assert_eq!(
-        names(&reply).last().map(String::as_str),
-        Some("propose_action")
+        &list[list.len() - 2..],
+        &[
+            "propose_action".to_owned(),
+            "trigger_cloud_agent".to_owned()
+        ]
     );
-    let tool = reply["result"]["tools"].as_array().unwrap().last().unwrap();
-    assert_eq!(tool["inputSchema"]["required"], json!(["action"]));
+    let tools = reply["result"]["tools"].as_array().unwrap();
+    assert_eq!(
+        tools[tools.len() - 2]["inputSchema"]["required"],
+        json!(["action"])
+    );
+    let cloud_tool = tools.last().unwrap();
+    assert_eq!(
+        cloud_tool["inputSchema"]["required"],
+        json!(["project", "objective", "why"])
+    );
+    assert_eq!(
+        cloud_tool["inputSchema"]["properties"]["model"]["enum"],
+        json!(["gemini-4-neon", "gemini-3.8-flash"])
+    );
+    assert_eq!(
+        cloud_tool["inputSchema"]["properties"]["thinking"]["enum"],
+        json!(["low", "medium", "high"])
+    );
+    assert_eq!(
+        cloud_tool["inputSchema"]["properties"]["delivery"]["enum"],
+        json!(["PullRequest", "LocalReview"])
+    );
+    assert_eq!(
+        cloud_tool["inputSchema"]["properties"]["profile"]["enum"],
+        json!(["docs-only", "small", "standard", "high-risk"])
+    );
+    assert_eq!(
+        cloud_tool["inputSchema"]["properties"]["max_retries"]["maximum"],
+        json!(10)
+    );
+    assert_eq!(
+        cloud_tool["inputSchema"]["properties"]["max_repairs"]["maximum"],
+        json!(10)
+    );
 }
 
 #[test]
@@ -2662,6 +2696,192 @@ fn propose_action_is_an_unknown_tool_on_a_view_that_does_not_propose() {
     let reply = client.tool(
         "propose_action",
         json!({"action": {"kind": "workstream.create"}}),
+    );
+    assert_eq!(code_and_message(&reply).0, -32602);
+}
+
+#[test]
+fn trigger_cloud_agent_builds_a_cloud_task_proposal_with_protocol_defaults() {
+    let (_directory, store) = seeded();
+    let answering = Arc::new(Answering::default());
+    let server = start_proposing(&store, answering.clone());
+    let mut client = authed(&server);
+    let body = client.body(
+        "trigger_cloud_agent",
+        json!({
+            "project": "p-3fa9c1d2",
+            "objective": "Simplify the Usage hover tooltip.",
+            "why": "Runs the UI cleanup on a cloud agent."
+        }),
+    );
+    assert_eq!(
+        body,
+        json!({
+            "disposition": "executed",
+            "proposal_id": "proposal-1",
+            "reason": null,
+            "result_ref": "workstream-1"
+        })
+    );
+    assert_eq!(
+        *answering.actions.lock().unwrap(),
+        vec![json!({
+            "kind": "task.propose",
+            "execution_target": "cloud",
+            "agent": "deepagents",
+            "task_kind": "Implement",
+            "project": "p-3fa9c1d2",
+            "objective": "Simplify the Usage hover tooltip.",
+            "why": "Runs the UI cleanup on a cloud agent.",
+            "model": "gemini-4-neon",
+            "effort": "medium",
+            "delivery": "PullRequest"
+        })]
+    );
+    // Synchronize so the listener has finished accounting for the previous response.
+    let _ = client.call("ping", json!({}));
+    assert_eq!(
+        server.read_calls().load(std::sync::atomic::Ordering::SeqCst),
+        0,
+        "trigger_cloud_agent is a write and must not count as a live read"
+    );
+}
+
+#[test]
+fn trigger_cloud_agent_fills_workstream_id_in_a_workstream_conversation() {
+    let (_directory, store) = seeded();
+    let answering = Arc::new(Answering::default());
+    let view = McpView::new(
+        Arc::clone(&store),
+        Arc::new(crate::api::project_root::FakeRoots::new()),
+        TURN.into(),
+    )
+    .with_proposals(answering.clone());
+    let server = McpTurnServer::start(
+        Arc::new(view),
+        ConversationTarget::Workstream("ws-own".into()),
+    )
+    .unwrap();
+    let mut client = authed(&server);
+    let _ = client.body(
+        "trigger_cloud_agent",
+        json!({
+            "project": "p-3fa9c1d2",
+            "objective": "Add unit tests.",
+            "why": "Runs tests in the cloud."
+        }),
+    );
+    let _ = client.body(
+        "trigger_cloud_agent",
+        json!({
+            "project": "p-3fa9c1d2",
+            "objective": "Add unit tests.",
+            "why": "Runs tests in the cloud.",
+            "workstream_id": "ws-other"
+        }),
+    );
+    let recorded = answering.actions.lock().unwrap();
+    assert_eq!(recorded[0]["workstream_id"], json!("ws-own"));
+    assert_eq!(recorded[1]["workstream_id"], json!("ws-other"));
+}
+
+#[test]
+fn trigger_cloud_agent_passes_optional_fields_and_rejects_invalid_inputs() {
+    let (_directory, store) = seeded();
+    let answering = Arc::new(Answering::default());
+    let server = start_proposing(&store, answering.clone());
+    let mut client = authed(&server);
+    let _ = client.body(
+        "trigger_cloud_agent",
+        json!({
+            "project": "p-3fa9c1d2",
+            "objective": "Add retry backoff tests.",
+            "why": "Delegates retry test coverage to a cloud agent.",
+            "title": "Add retry tests",
+            "model": "gemini-3.8-flash",
+            "thinking": "high",
+            "delivery": "LocalReview",
+            "workstream_id": "ws-1",
+            "dependencies": ["task-0"]
+        }),
+    );
+    assert_eq!(
+        *answering.actions.lock().unwrap(),
+        vec![json!({
+            "kind": "task.propose",
+            "execution_target": "cloud",
+            "agent": "deepagents",
+            "task_kind": "Implement",
+            "project": "p-3fa9c1d2",
+            "objective": "Add retry backoff tests.",
+            "why": "Delegates retry test coverage to a cloud agent.",
+            "title": "Add retry tests",
+            "model": "gemini-3.8-flash",
+            "effort": "high",
+            "delivery": "LocalReview",
+            "workstream_id": "ws-1",
+            "dependencies": ["task-0"]
+        })]
+    );
+
+    let invalid_cases = [
+        json!({}),
+        json!({"project": "p-3fa9c1d2", "objective": "Fix bug"}),
+        json!({"project": "p-3fa9c1d2", "objective": "Fix bug", "why": "Fixes it.", "extra": 1}),
+        json!({"project": "p-3fa9c1d2", "objective": "Fix bug", "why": "Fixes it.", "model": "gpt-6-luna"}),
+        json!({"project": "p-3fa9c1d2", "objective": "Fix bug", "why": "Fixes it.", "thinking": "xhigh"}),
+        json!({"project": "p-3fa9c1d2", "objective": "Fix bug", "why": "Fixes it.", "delivery": "ReportOnly"}),
+        json!({"project": "p-3fa9c1d2", "objective": "Fix bug", "why": "Fixes it.", "max_retries": 11}),
+        json!({"project": "p-3fa9c1d2", "objective": "Fix bug", "why": "Fixes it.", "max_repairs": 11}),
+        json!({"project": "p-3fa9c1d2", "objective": "Fix bug", "why": "Fixes it.", "profile": "invalid-profile"}),
+        json!({"project": "p-3fa9c1d2", "objective": "Fix bug", "why": "Fixes it.", "title": null}),
+    ];
+    for args in invalid_cases {
+        let (code, _) = code_and_message(&client.tool("trigger_cloud_agent", args));
+        assert_eq!(code, -32602);
+    }
+}
+
+#[test]
+fn trigger_cloud_agent_uses_saved_cloud_defaults_when_omitted() {
+    let (_directory, store) = seeded();
+    store
+        .update_orchestrator_settings(&orchestrator_store::SettingsPatch {
+            cloud_defaults: Some(orchestrator_core::contract::ModelSelection {
+                model: Some("gemini-3.8-flash".into()),
+                effort: Some("high".into()),
+            }),
+            ..Default::default()
+        })
+        .unwrap();
+    let answering = Arc::new(Answering::default());
+    let server = start_proposing(&store, answering.clone());
+    let mut client = authed(&server);
+    let _ = client.body(
+        "trigger_cloud_agent",
+        json!({
+            "project": "p-3fa9c1d2",
+            "objective": "Run cloud checks.",
+            "why": "Uses saved cloud defaults."
+        }),
+    );
+    let recorded = answering.actions.lock().unwrap();
+    assert_eq!(recorded[0]["model"], json!("gemini-3.8-flash"));
+    assert_eq!(recorded[0]["effort"], json!("high"));
+}
+
+#[test]
+fn trigger_cloud_agent_is_an_unknown_tool_on_a_view_that_does_not_propose() {
+    let (_directory, store) = seeded();
+    let server = start(&store, ConversationTarget::Global);
+    let mut client = authed(&server);
+    let reply = client.tool(
+        "trigger_cloud_agent",
+        json!({
+            "project": "p-3fa9c1d2",
+            "objective": "Fix bug",
+            "why": "Fixes bug."
+        }),
     );
     assert_eq!(code_and_message(&reply).0, -32602);
 }

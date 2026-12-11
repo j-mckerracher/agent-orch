@@ -1049,6 +1049,8 @@ export interface GroupsPatch {
   workerLimits?: WorkerLimits;
   /** Overflow to cloud. A key left out is unchanged. */
   cloudOverflow?: CloudOverflowPatch;
+  /** Cloud agent default model and effort. `null` clears to protocol default; omitted is unchanged. */
+  cloudDefaults?: CloudDefaultsPatch;
   cloudFirst?: boolean;
   /** Whether a local pull-request task that succeeds gets its branch pushed and a pull request opened. */
   autoCreatePullRequests?: boolean;
@@ -1078,6 +1080,19 @@ export interface DispatchDefaults {
 export interface DispatchDefaultsPatch {
   value: DispatchDefaults;
   lastRead: DispatchDefaults;
+}
+export interface CloudDefaultsSettings {
+  harness: string;
+  model: string | null;
+  effort: string | null;
+  defaultModel: string;
+  defaultEffort: string;
+  models: string[];
+  efforts: string[];
+}
+export interface CloudDefaultsPatch {
+  model?: string | null;
+  effort?: string | null;
 }
 /** The automatic low-battery pause (DPES-1273): whether the battery can be read, whether the pause holds, and the reading behind it. */
 export interface LowBatteryStatus {
@@ -1116,6 +1131,8 @@ export interface SettingsSnapshot {
   workerLimits?: WorkerLimits;
   /** Overflow to cloud. Absent from a daemon that cannot change it. */
   cloudOverflow?: CloudOverflowSettings;
+  /** Cloud agent default model and effort. Absent from an older daemon. */
+  cloudDefaults?: CloudDefaultsSettings;
   cloudFirst?: boolean;
   /** Whether a local pull-request task that succeeds gets its branch pushed and a pull request opened. Absent from a daemon that cannot change it. */
   autoCreatePullRequests?: boolean;

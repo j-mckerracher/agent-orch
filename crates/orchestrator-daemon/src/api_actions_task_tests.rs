@@ -1905,7 +1905,7 @@ fn set_cloud_grant(api: &DaemonApi, granted: bool) {
         .unwrap();
 }
 
-/// A `task.propose` for a cloud run of `pi` on the protocol's model and effort.
+/// A `task.propose` for a cloud run of `deepagents` on the protocol's model and effort.
 fn cloud_block(agent: &str) -> String {
     format!(
         r#"{{"kind": "task.propose", "execution_target": "cloud", "project": "{}", "objective": "{OBJECTIVE}", "agent": "{agent}", "model": "gemini-3.8-flash", "effort": "low"}}"#,
@@ -1921,11 +1921,11 @@ fn a_cloud_proposal_refused_for_capacity_stays_approved_and_runs_once_capacity_f
     set_cloud_grant(&api, true);
     let limit = api.config.cloud_caps.max_queued;
     api.config.cloud_caps.max_queued = 1;
-    let first = propose(&api, "t1", &cloud_block("pi"));
+    let first = propose(&api, "t1", &cloud_block("deepagents"));
     let second = propose(
         &api,
         "t2",
-        &cloud_block("pi").replace(OBJECTIVE, "Add a second test."),
+        &cloud_block("deepagents").replace(OBJECTIVE, "Add a second test."),
     );
     assert_executed(
         &resolve(&api, &first[0], "approve", "k-1").unwrap(),
@@ -1958,7 +1958,7 @@ fn a_cloud_proposal_no_queue_can_hold_fails_and_stays_failed() {
     register_project(&api, ALPHA);
     set_cloud_grant(&api, true);
     api.config.cloud_caps.max_queued = 0;
-    let ids = propose(&api, "t1", &cloud_block("pi"));
+    let ids = propose(&api, "t1", &cloud_block("deepagents"));
 
     let result = resolve(&api, &ids[0], "approve", "k-1").unwrap();
     assert_failed(&result, "invalid");
@@ -1971,7 +1971,7 @@ fn a_cloud_proposal_without_a_grant_is_denied_and_writes_no_task() {
     let (_directory, api) = new_api();
     register_project(&api, ALPHA);
     set_cloud_grant(&api, false);
-    let ids = propose(&api, "t1", &cloud_block("pi"));
+    let ids = propose(&api, "t1", &cloud_block("deepagents"));
 
     let result = resolve(&api, &ids[0], "approve", "k-1").unwrap();
     assert_failed(&result, "action_denied");

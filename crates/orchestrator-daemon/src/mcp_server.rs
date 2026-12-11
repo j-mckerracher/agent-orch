@@ -25,7 +25,10 @@ use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use orchestrator_agents::PROPOSE_TOOL;
+use orchestrator_agents::{ACTION_TOOLS, PROPOSE_TOOL, TRIGGER_CLOUD_TOOL};
+use orchestrator_core::contract::{
+    limits, CloudOverflowConsent, CLOUD_HARNESSES, CLOUD_MODELS, CLOUD_THINKING_LEVELS,
+};
 use orchestrator_core::knowledge::{self, KnowledgeOwner};
 use orchestrator_core::memory::MAX_KEY_BYTES;
 use orchestrator_core::task::{AttemptState, SessionState, TaskState};
@@ -639,11 +642,11 @@ impl Turn<'_> {
             "tools/list" => Ok(json!({ "tools": tools_for(self.view.proposes()) })),
             "tools/call" => {
                 let result = self.call(params);
-                // An action is a write, so a call that proposes one is not the turn's live read.
+                // Action tools are writes, so calling one is not the turn's live read.
                 let proposes = params
                     .and_then(|params| params.get("name"))
                     .and_then(Value::as_str)
-                    == Some(PROPOSE_TOOL);
+                    .is_some_and(|name| ACTION_TOOLS.contains(&name));
                 successful_read = result.is_ok() && !proposes;
                 result
             }
@@ -757,6 +760,7 @@ impl Turn<'_> {
                 only_keys(arguments, &["action"])?;
                 self.propose_action(arguments)?
             }
+            TRIGGER_CLOUD_TOOL => self.trigger_cloud_agent(arguments)?,
             _ => return Err(Fail::Invalid),
         };
         Ok(json!({"content": [{"type": "text", "text": body.to_string()}], "isError": false}))
@@ -769,6 +773,32 @@ impl Turn<'_> {
     fn propose_action(&self, arguments: &Map<String, Value>) -> Result<Value, Fail> {
         let proposals = self.view.proposals.as_deref().ok_or(Fail::Invalid)?;
         let action = arguments.get("action").ok_or(Fail::Invalid)?;
+        self.submit_action_proposal(proposals, action)
+    }
+
+    /// Triggers a cloud implementation task by normalizing typed arguments into a canonical
+    /// `task.propose` cloud action and routing it through the same proposer, bounds, and audit
+    /// trail as `propose_action`.
+    fn trigger_cloud_agent(&self, arguments: &Map<String, Value>) -> Result<Value, Fail> {
+        let proposals = self.view.proposals.as_deref().ok_or(Fail::Invalid)?;
+        let (default_model, default_effort) = self
+            .view
+            .store
+            .orchestrator_settings()
+            .map(|settings| settings.dispatch_defaults.cloud_defaults())
+            .unwrap_or_else(|_| {
+                let standing = CloudOverflowConsent::standing();
+                (standing.model, standing.thinking)
+            });
+        let action = cloud_task_action(arguments, self.target, &default_model, &default_effort)?;
+        self.submit_action_proposal(proposals, &action)
+    }
+
+    fn submit_action_proposal(
+        &self,
+        proposals: &dyn ActionProposals,
+        action: &Value,
+    ) -> Result<Value, Fail> {
         if DISPOSITION_BYTES > self.limits.max_response
             || self.sent + DISPOSITION_BYTES > self.limits.max_total
         {
@@ -2102,14 +2132,13 @@ fn tools() -> Value {
     ])
 }
 
-/// The read-only tools, and the action tool when the turn is offered it.
+/// The read-only tools, and the action tools when the turn is offered them.
 fn tools_for(propose: bool) -> Value {
     let mut tools = tools();
     if propose {
-        tools
-            .as_array_mut()
-            .expect("the tool list is an array")
-            .push(propose_tool());
+        let list = tools.as_array_mut().expect("the tool list is an array");
+        list.push(propose_tool());
+        list.push(trigger_cloud_agent_tool());
     }
     tools
 }
@@ -2133,6 +2162,181 @@ fn propose_tool() -> Value {
             "additionalProperties": false
         }
     })
+}
+
+/// Typed cloud-agent trigger tool on the existing per-turn MCP server. Supplies protocol-valid
+/// defaults (`pi`, cloud model, thinking level, PullRequest delivery) so orchestrators never
+/// forward local chat model settings to cloud admission.
+fn trigger_cloud_agent_tool() -> Value {
+    let default_thinking = CloudOverflowConsent::standing().thinking;
+    json!({
+        "name": TRIGGER_CLOUD_TOOL,
+        "description": format!(
+            "Trigger a cloud implementation agent on a cloud-eligible repository. Automatically \
+             sets execution_target to cloud and uses the cloud harness ({}) with protocol-valid \
+             defaults (model {}, thinking {}, delivery PullRequest). Runs through the same bounds, \
+             Review approval rules, and audit trail as propose_action, and returns its \
+             disposition: executed (with result_ref), approved, pending_approval, refused, failed, \
+             or unknown. Say only what the disposition says.",
+            CLOUD_HARNESSES[0], CLOUD_MODELS[0], default_thinking
+        ),
+        "annotations": {"readOnlyHint": false},
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "project": {"type": "string", "minLength": 1, "maxLength": 32, "description": "Repository code from app state, such as p-3fa9c1d2."},
+                "objective": {"type": "string", "minLength": 1, "description": "What the cloud agent should implement."},
+                "why": {"type": "string", "minLength": 1, "maxLength": 280, "description": "One plain sentence saying what this task does and why, with no ids, branch names, paths, or commands."},
+                "title": {"type": "string", "minLength": 1, "description": "Optional short summary title (1 to 5 words)."},
+                "model": {"type": "string", "enum": CLOUD_MODELS, "description": "Optional cloud model. Defaults to the cloud protocol default."},
+                "thinking": {"type": "string", "enum": CLOUD_THINKING_LEVELS, "description": "Optional cloud thinking level. Defaults to medium."},
+                "delivery": {"type": "string", "enum": ["PullRequest", "LocalReview"], "description": "Optional delivery policy. Defaults to PullRequest."},
+                "workstream_id": {"type": "string", "minLength": 1},
+                "objective_id": {"type": "string", "minLength": 1},
+                "request": {"type": "string", "minLength": 1},
+                "dependencies": {"type": "array", "items": {"type": "string", "minLength": 1}},
+                "parent_id": {"type": "string", "minLength": 1},
+                "max_retries": {"type": "integer", "minimum": 0, "maximum": limits::MAX_RETRIES},
+                "max_repairs": {"type": "integer", "minimum": 0, "maximum": limits::MAX_REPAIRS},
+                "profile": {"type": "string", "enum": CLOUD_ASSIGNMENT_PROFILES},
+                "promote_from": {"type": "string", "minLength": 1}
+            },
+            "required": ["project", "objective", "why"],
+            "additionalProperties": false
+        }
+    })
+}
+
+const CLOUD_TRIGGER_KEYS: [&str; 16] = [
+    "project",
+    "objective",
+    "why",
+    "title",
+    "model",
+    "thinking",
+    "delivery",
+    "workstream_id",
+    "objective_id",
+    "request",
+    "dependencies",
+    "parent_id",
+    "max_retries",
+    "max_repairs",
+    "profile",
+    "promote_from",
+];
+
+const CLOUD_ASSIGNMENT_PROFILES: [&str; 4] = ["docs-only", "small", "standard", "high-risk"];
+
+const CLOUD_TRIGGER_PASSTHROUGH_KEYS: [&str; 10] = [
+    "title",
+    "workstream_id",
+    "objective_id",
+    "request",
+    "dependencies",
+    "parent_id",
+    "max_retries",
+    "max_repairs",
+    "profile",
+    "promote_from",
+];
+
+/// Validates `trigger_cloud_agent` arguments at the MCP boundary and translates them into a
+/// canonical `task.propose` JSON object for the turn proposer.
+fn cloud_task_action(
+    arguments: &Map<String, Value>,
+    target: &ConversationTarget,
+    default_model: &str,
+    default_thinking: &str,
+) -> Result<Value, Fail> {
+    only_keys(arguments, &CLOUD_TRIGGER_KEYS)?;
+    let project = string_arg(arguments, "project", 32)?;
+    let objective = arguments
+        .get("objective")
+        .and_then(Value::as_str)
+        .filter(|value| !value.trim().is_empty())
+        .ok_or(Fail::Invalid)?;
+    let why = arguments
+        .get("why")
+        .and_then(Value::as_str)
+        .filter(|value| !value.trim().is_empty())
+        .ok_or(Fail::Invalid)?;
+    let model = match arguments.get("model") {
+        None => default_model,
+        Some(value) => {
+            let model = value.as_str().ok_or(Fail::Invalid)?;
+            if !CLOUD_MODELS.contains(&model) {
+                return Err(Fail::Invalid);
+            }
+            model
+        }
+    };
+    let thinking = match arguments.get("thinking") {
+        None => default_thinking,
+        Some(value) => {
+            let level = value.as_str().ok_or(Fail::Invalid)?;
+            if !CLOUD_THINKING_LEVELS.contains(&level) {
+                return Err(Fail::Invalid);
+            }
+            level
+        }
+    };
+    let delivery = match arguments.get("delivery") {
+        None => "PullRequest",
+        Some(value) => match value.as_str() {
+            Some("PullRequest") => "PullRequest",
+            Some("LocalReview") => "LocalReview",
+            _ => return Err(Fail::Invalid),
+        },
+    };
+    let mut action = Map::new();
+    action.insert("kind".into(), json!("task.propose"));
+    action.insert("execution_target".into(), json!("cloud"));
+    action.insert("agent".into(), json!(CLOUD_HARNESSES[0]));
+    action.insert("task_kind".into(), json!("Implement"));
+    action.insert("project".into(), json!(project));
+    action.insert("objective".into(), json!(objective));
+    action.insert("why".into(), json!(why));
+    action.insert("model".into(), json!(model));
+    action.insert("effort".into(), json!(thinking));
+    action.insert("delivery".into(), json!(delivery));
+    for key in CLOUD_TRIGGER_PASSTHROUGH_KEYS {
+        if let Some(value) = arguments.get(key) {
+            if value.is_null() {
+                return Err(Fail::Invalid);
+            }
+            match key {
+                "max_retries" => {
+                    let count = value.as_u64().ok_or(Fail::Invalid)?;
+                    if count > u64::from(limits::MAX_RETRIES) {
+                        return Err(Fail::Invalid);
+                    }
+                }
+                "max_repairs" => {
+                    let count = value.as_u64().ok_or(Fail::Invalid)?;
+                    if count > u64::from(limits::MAX_REPAIRS) {
+                        return Err(Fail::Invalid);
+                    }
+                }
+                "profile" => {
+                    let profile = value.as_str().ok_or(Fail::Invalid)?;
+                    if !CLOUD_ASSIGNMENT_PROFILES.contains(&profile) {
+                        return Err(Fail::Invalid);
+                    }
+                }
+                _ => {}
+            }
+            action.insert(key.into(), value.clone());
+        }
+    }
+    // Workstream conversations require task.propose.workstream_id to match the current workstream.
+    // Fill it when omitted, while preserving an explicit id for the proposer's scope check.
+    if let ConversationTarget::Workstream(workstream_id) = target {
+        action
+            .entry("workstream_id")
+            .or_insert_with(|| json!(workstream_id));
+    }
+    Ok(Value::Object(action))
 }
 
 fn only_keys(arguments: &Map<String, Value>, allowed: &[&str]) -> Result<(), Fail> {

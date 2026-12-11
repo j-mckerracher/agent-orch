@@ -194,7 +194,7 @@ fn submit_request(source: SourceExport, request_uuid: Option<&str>) -> SubmitReq
     SubmitRequest {
         source: SubmitSource::Bundle(source),
         target: "target-one".to_owned(),
-        harness: "pi".to_owned(),
+        harness: "deepagents".to_owned(),
         model: "gemini-3.8-flash".to_owned(),
         thinking: "high".to_owned(),
         toolchain_profile: "rust-stable".to_owned(),

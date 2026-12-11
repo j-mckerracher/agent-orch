@@ -49,6 +49,9 @@
 use std::time::Instant;
 
 use orchestrator_core::battery::{BatteryReading, LowBatteryThreshold};
+use orchestrator_core::contract::{
+    CloudOverflowConsent, CLOUD_HARNESSES, CLOUD_MODELS, CLOUD_THINKING_LEVELS,
+};
 use orchestrator_core::load_gate::{
     LoadLimits, LoadMeter, LoadStatus, Reading, Unknown, MIN_LIMIT, OFF,
 };
@@ -179,6 +182,58 @@ struct SetParams {
     /// Migration 0111: the most resumes a pull request may cause in all before the watch asks. 1 to 50.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pr_resume_max_per_pr: Option<u32>,
+    /// Cloud agent default model and effort (`null` clears to protocol default; omitted is unchanged).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    cloud_defaults: Option<CloudDefaultsParams>,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct CloudDefaultsParams {
+    #[serde(
+        default,
+        deserialize_with = "present_null",
+        skip_serializing_if = "Option::is_none"
+    )]
+    model: Option<Option<String>>,
+    #[serde(
+        default,
+        deserialize_with = "present_null",
+        skip_serializing_if = "Option::is_none"
+    )]
+    effort: Option<Option<String>>,
+}
+
+impl CloudDefaultsParams {
+    fn validate(&self) -> Result<(), RpcError> {
+        if self.model.is_none() && self.effort.is_none() {
+            return Err(RpcError::InvalidParams);
+        }
+        if let Some(Some(model)) = &self.model {
+            if !CLOUD_MODELS.contains(&model.as_str()) {
+                return Err(RpcError::InvalidParams);
+            }
+        }
+        if let Some(Some(effort)) = &self.effort {
+            if !CLOUD_THINKING_LEVELS.contains(&effort.as_str()) {
+                return Err(RpcError::InvalidParams);
+            }
+        }
+        Ok(())
+    }
+
+    fn apply_to(&self, current: Option<&ModelSelection>) -> ModelSelection {
+        ModelSelection {
+            model: match &self.model {
+                Some(next) => next.clone(),
+                None => current.and_then(|selection| selection.model.clone()),
+            },
+            effort: match &self.effort {
+                Some(next) => next.clone(),
+                None => current.and_then(|selection| selection.effort.clone()),
+            },
+        }
+    }
 }
 
 /// The worker limits group of `settings.set` (migration 0101). It names both fields, so a partial
@@ -508,8 +563,12 @@ impl DaemonApi {
             && request.question_stance.is_none()
             && request.pr_resume_max_per_check.is_none()
             && request.pr_resume_max_per_pr.is_none()
+            && request.cloud_defaults.is_none()
         {
             return Err(RpcError::InvalidParams);
+        }
+        if let Some(cloud_defaults) = &request.cloud_defaults {
+            cloud_defaults.validate()?;
         }
         if let Some(load) = &request.load {
             load.validate()?;
@@ -696,6 +755,16 @@ impl DaemonApi {
                         .unwrap_or_default(),
                     home_directory: home_directory.clone(),
                     dispatch_defaults: request.dispatch_defaults.clone(),
+                    cloud_defaults: match &request.cloud_defaults {
+                        Some(cloud) => {
+                            let current = self
+                                .store
+                                .orchestrator_settings()
+                                .map_err(map_store_error)?;
+                            Some(cloud.apply_to(current.dispatch_defaults.cloud.as_ref()))
+                        }
+                        None => None,
+                    },
                     policy_defaults: request.policy_defaults.clone(),
                     autonomous_actions: request.autonomous_actions,
                     orchestrator_rules: orchestrator_rules.clone(),
@@ -760,6 +829,9 @@ impl DaemonApi {
                 }
                 if request.dispatch_defaults.is_some() {
                     fields.push(("dispatch_defaults", "updated".to_owned()));
+                }
+                if request.cloud_defaults.is_some() {
+                    fields.push(("cloud_defaults", "updated".to_owned()));
                 }
                 if request.policy_defaults.is_some() {
                     fields.push(("policy_defaults", "updated".to_owned()));
@@ -949,6 +1021,15 @@ impl DaemonApi {
             "mcp": { "enabled": settings.mcp.enabled },
             "home_directory": settings.home_directory,
             "dispatch_defaults": settings.dispatch_defaults,
+            "cloud_defaults": {
+                "harness": CLOUD_HARNESSES[0],
+                "model": settings.dispatch_defaults.cloud.as_ref().and_then(|s| s.model.as_deref()),
+                "effort": settings.dispatch_defaults.cloud.as_ref().and_then(|s| s.effort.as_deref()),
+                "default_model": CLOUD_MODELS[0],
+                "default_effort": CloudOverflowConsent::standing().thinking,
+                "models": CLOUD_MODELS,
+                "efforts": CLOUD_THINKING_LEVELS,
+            },
             "policy_defaults": settings.policy_defaults,
             "autonomous_actions": settings.autonomous_actions,
             "orchestrator_rules": settings.orchestrator_rules,

@@ -51,8 +51,8 @@ use orchestrator_agents::{
     AgentHandle, AgentLaunchRequest, ApprovalDecision, CatalogState, ClaudeCodeAdapter,
     CodexAdapter, CodexSessionProfile, CopilotAdapter, CopilotRun, CopilotSignIn,
     InteractiveAgentHandle, McpWiring, OmpAdapter, OmpHandle, OmpLaunch, OmpMode, OmpSession,
-    OmpSource, SelectionReason, SignInState, TurnOutcome, UsageReport, COPILOT_PINNED_VERSION,
-    MCP_TOOLS, PROPOSE_TOOL,
+    OmpSource, SelectionReason, SignInState, TurnOutcome, UsageReport, ACTION_TOOLS,
+    COPILOT_PINNED_VERSION, MCP_TOOLS,
 };
 use orchestrator_core::cli_permission::{CliGuardProjection, CliRole};
 use orchestrator_core::mcp_server::McpServerRecord;
@@ -1942,7 +1942,7 @@ Action block: kinds the app state lists under Run at once happen right away; the
 Every action takes "why": one plain sentence (at most 280 characters) saying what it does and why, with no ids, branch names, paths or commands.
 memory.set "text" is limited to 280 bytes.
 pr.stop_watch (task_id, pr_number) stops babysitting one open pull request when the user asks; its task keeps its state.
-Every task.propose names execution_target: "local" or "cloud". A proposal without one is refused. A cloud proposal names agent "pi"; it is refused unless its repository allows cloud tasks.
+Every task.propose names execution_target: "local" or "cloud". A proposal without one is refused. A cloud proposal names agent "deepagents"; it is refused unless its repository allows cloud tasks.
 memory.set also takes document brief (where this conversation stands; reuse its key to replace it) and document commitment (a promise not yet kept; set its text to done once kept).
 knowledge.set (workstream_id, workstream_ref or project p-xxxxxxxx; key, title, summary, body; document reference or instructions) and knowledge.remove (same owner; key) edit knowledge. Repositories allow reference only, and a workstream only declared repositories. Instructions set and remove wait for approval; knowledge never changes gates, bounds, grants or settings.
 Queue and plan kinds: task.cancel_open (project, workstream_id, states: created, queued, running, waiting or verifying; cancels every open task they match); task.interrupt (task_id; a running task); task.steer (task_id, text; a running task); task.recover (task_id, text; a running or waiting task); workstream.split_task (workstream_id, task_id, objectives: 2 to 8); workstream.combine_tasks (workstream_id, task_ids: 2 to 8, objective); workstream.remove_task (workstream_id, task_id; unlinks it, cancelling it first unless it finished or runs); workstream.reassign_task (workstream_id, task_id, agent, model, effort); workstream.set_task_policy (workstream_id, task_id, permission, delivery, max_retries, max_repairs). Split, combine, reassign and set_task_policy replace a task that has not started or has failed.
@@ -1957,10 +1957,10 @@ const ACTION_RULE_FENCE: &str = concat!(
     "happened until a later snapshot shows it."
 );
 const ACTION_RULE_TOOL: &str = concat!(
-    "To act, call propose_action once for each standalone action. ",
-    "Say only what its returned disposition says, and do not also write that action in a block. ",
-    "A create and the actions linked to it by workstream_ref go in the reply's one action block ",
-    "instead, because each call is checked on its own.",
+    "To act, call trigger_cloud_agent once for a cloud task or propose_action once for any ",
+    "other standalone action. Say only what its returned disposition says, and never also put ",
+    "that action in a block. Linked workstream_ref actions stay in one action block because ",
+    "each call is checked alone.",
 );
 
 /// [`INSTRUCTIONS_WITH_ACTIONS`] for a turn offered `propose_action` (DPES-1360): the same text
@@ -3277,7 +3277,7 @@ fn omp_mcp_project_config(server: &str, mcp: &McpWiring) -> Vec<u8> {
 fn omp_mcp_overlay(server: &str, propose: bool) -> String {
     MCP_TOOLS
         .into_iter()
-        .chain(propose.then_some(PROPOSE_TOOL))
+        .chain(propose.then_some(ACTION_TOOLS).into_iter().flatten())
         .fold(
             String::from("mcp:\n  enableProjectConfig: true\ntools:\n  approval:\n"),
             |yaml, tool| format!("{yaml}    mcp__{server}_{tool}: allow\n"),
@@ -5215,8 +5215,9 @@ except the user's preferences listed there",
         assert!(!INSTRUCTIONS_WITH_ACTIONS.contains("it needs no registered repository"));
         assert!(INSTRUCTIONS_WITH_ACTIONS
             .contains("Never create a workstream for a ticket, backlog, or batch of work"));
-        assert!(INSTRUCTIONS_WITH_ACTIONS
-            .contains("if the repositories are not known yet, propose a task to find them out first"));
+        assert!(INSTRUCTIONS_WITH_ACTIONS.contains(
+            "if the repositories are not known yet, propose a task to find them out first"
+        ));
     }
 
     /// No orchestrator-facing text keeps the old wording (DPES-1288): a repository is never
@@ -5633,6 +5634,9 @@ the same block."
     fn the_omp_overlay_allows_the_action_tool_only_where_the_turn_is_offered_it() {
         let offered = omp_mcp_overlay("mcao_1a2b", true);
         assert!(offered.contains("mcp__mcao_1a2b_propose_action: allow"));
-        assert!(!omp_mcp_overlay("mcao_1a2b", false).contains("propose_action"));
+        assert!(offered.contains("mcp__mcao_1a2b_trigger_cloud_agent: allow"));
+        let read_only = omp_mcp_overlay("mcao_1a2b", false);
+        assert!(!read_only.contains("propose_action"));
+        assert!(!read_only.contains("trigger_cloud_agent"));
     }
 }

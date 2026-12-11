@@ -13,6 +13,7 @@ import { AppearanceSection } from "./AppearanceSection";
 import { AutonomySection } from "./AutonomySection";
 import { CliPermissionsSection } from "./CliPermissionsSection";
 import { McpServersSection } from "./McpServersSection";
+import { CloudAgentsSection } from "./CloudAgentsSection";
 import { DispatchDefaultsSection } from "./DispatchDefaultsSection";
 import { GrantsSection } from "./GrantsSection";
 import { HomeDirectorySection } from "./HomeDirectorySection";
@@ -47,7 +48,7 @@ const GitHubAccount = () => {
 };
 
 export const PAGES: readonly SettingsPageDef[] = [
-  { id: "agents", label: "Agents", intro: "Defaults for new tasks.", sections: [DispatchDefaultsSection, WorkClassesSection, InstalledAdapters] },
+  { id: "agents", label: "Agents", intro: "Defaults for new tasks.", sections: [DispatchDefaultsSection, CloudAgentsSection, WorkClassesSection, InstalledAdapters] },
   { id: "limits", label: "Limits", intro: "How much the machine takes on, and how often work is checked.", sections: [LimitsMachineLoadSection, MachineLoadSection, LowBatterySection, WorkerLimitsSection, SupervisionSections] },
   { id: "permissions", label: "Agent Permissions", intro: "What the orchestrator may do without asking.", sections: [AutonomySection, CliPermissionsSection, McpServersSection, GrantsSection] },
   { id: "orchestrator", label: "Orchestrator", intro: "Standing instructions every orchestrator follows, and what it remembers.", sections: [RulesSection, PreferencesSection] },
@@ -71,6 +72,9 @@ export const SETTINGS: readonly SettingEntry[] = [
   { page: "agents", label: "Default effort", keywords: "reasoning" },
   { page: "agents", label: "Per-provider overrides", keywords: "model effort" },
   { page: "agents", label: "Installed adapters", keywords: "inventory resume interactive capabilities" },
+  { page: "agents", label: "Cloud agents", keywords: "cloud deepagents vertex model effort" },
+  { page: "agents", label: "Cloud default model", keywords: "cloud gemini vertex" },
+  { page: "agents", label: "Cloud default effort", keywords: "cloud thinking reasoning" },
   { page: "agents", label: "Work classes" },
   { page: "limits", label: "Current machine load", keywords: "agent slots cpu memory gpu disk usage" },
   { page: "cloud", label: "GitHub account", keywords: "github connect sign in device code cloud agents pull request" },

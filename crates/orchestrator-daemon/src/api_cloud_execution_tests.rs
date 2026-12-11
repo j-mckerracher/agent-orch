@@ -93,7 +93,7 @@ fn submit_params(target: Option<&str>) -> Value {
         "project_id": PROJECT,
         "objective": "Add a unit test.",
         "kind": "Implement",
-        "agent": "pi",
+        "agent": "deepagents",
         "dependencies": [],
         "autonomy": "WorkspaceWrites",
         "max_retries": 0,
@@ -787,7 +787,7 @@ fn submit_request() -> submit::SubmitRequest {
             archive_size: 9,
         }),
         target: "target-one".to_owned(),
-        harness: "pi".to_owned(),
+        harness: "deepagents".to_owned(),
         model: "model-one".to_owned(),
         thinking: "low".to_owned(),
         toolchain_profile: "profile-one".to_owned(),
@@ -1169,7 +1169,7 @@ fn authority_refuses_before_capacity_when_both_fail() {
         effort: Some(orchestrator_core::contract::CLOUD_THINKING_LEVELS[0].to_owned()),
     };
     assert_eq!(
-        api.cloud_admission(PROJECT, TaskKind::Implement, "pi", Some(&selection)),
+        api.cloud_admission(PROJECT, TaskKind::Implement, "deepagents", Some(&selection)),
         Err(RpcError::Forbidden)
     );
     assert!(api.store.list().unwrap().is_empty());
@@ -1737,7 +1737,7 @@ fn an_omitted_field_takes_the_derived_value_and_a_matching_one_is_accepted() {
     let request = &sent[0];
     assert_eq!(bundle(request).base_sha, base);
     assert_eq!(request.target, "target-one");
-    assert_eq!(request.harness, "pi");
+    assert_eq!(request.harness, "deepagents");
     assert_eq!(request.model, "gemini-3.8-flash");
     assert_eq!(request.thinking, "low");
     assert_eq!(request.toolchain_profile, "profile-one");
@@ -2850,7 +2850,7 @@ mod overflow_placement {
     /// The consent every test task carries: the harness, model and thinking level a placement runs.
     fn consent() -> CloudOverflowConsent {
         CloudOverflowConsent {
-            agent: "pi".to_owned(),
+            agent: "deepagents".to_owned(),
             model: "gemini-3.8-flash".to_owned(),
             thinking: "low".to_owned(),
         }

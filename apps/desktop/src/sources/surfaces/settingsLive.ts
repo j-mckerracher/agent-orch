@@ -20,6 +20,7 @@ import type {
   RoleChoiceWire,
   SettingsPatchWire,
   SettingsWire,
+  CloudDefaultsPatchWire,
   CloudOverflowPatchWire,
   WorkClassesWire,
   WorkClassInput,
@@ -152,6 +153,19 @@ export function mapSettings(wire: SettingsWire): SettingsSnapshot {
             thinking: wire.cloud_overflow.thinking ?? null,
           },
         }),
+    ...(wire.cloud_defaults === undefined
+      ? {}
+      : {
+          cloudDefaults: {
+            harness: wire.cloud_defaults.harness,
+            model: wire.cloud_defaults.model,
+            effort: wire.cloud_defaults.effort,
+            defaultModel: wire.cloud_defaults.default_model,
+            defaultEffort: wire.cloud_defaults.default_effort,
+            models: wire.cloud_defaults.models,
+            efforts: wire.cloud_defaults.efforts,
+          },
+        }),
   };
 }
 
@@ -194,7 +208,7 @@ function patchOf(patch: Partial<LoadLimits>): Partial<LoadLimitsWire> {
 /** Only the fields present are sent, and a group with no field is left out: the daemon refuses an empty group. */
 export function groupsPatchOf(
   patch: GroupsPatch,
-): Pick<SettingsPatchWire, "supervision" | "wake_limits" | "chat_pr_delivery" | "autonomous_actions" | "mcp" | "home_directory" | "dispatch_defaults" | "orchestrator_rules" | "retention" | "unattended_pr_tasks" | "unattended_full_permission" | "default_task_permission" | "worker_limits" | "auto_create_pull_requests" | "work_paused" | "question_stance" | "low_battery_threshold_percent" | "cloud_overflow" | "cloud_first"> {
+): Pick<SettingsPatchWire, "supervision" | "wake_limits" | "chat_pr_delivery" | "autonomous_actions" | "mcp" | "home_directory" | "dispatch_defaults" | "orchestrator_rules" | "retention" | "unattended_pr_tasks" | "unattended_full_permission" | "default_task_permission" | "worker_limits" | "auto_create_pull_requests" | "work_paused" | "question_stance" | "low_battery_threshold_percent" | "cloud_overflow" | "cloud_defaults" | "cloud_first"> {
   const { supervision: s, wakeLimits: w } = patch;
   const supervision = {
     ...(s?.baseIntervalSecs === undefined ? {} : { base_interval_secs: s.baseIntervalSecs }),
@@ -214,6 +228,11 @@ export function groupsPatchOf(
   const cloudOverflowWire: CloudOverflowPatchWire = {
     ...(overflow?.enabled === undefined ? {} : { enabled: overflow.enabled }),
     ...(overflow?.afterSeconds === undefined ? {} : { after_seconds: overflow.afterSeconds }),
+  };
+  const cloudDefaults = patch.cloudDefaults;
+  const cloudDefaultsWire: CloudDefaultsPatchWire = {
+    ...(cloudDefaults?.model === undefined ? {} : { model: cloudDefaults.model }),
+    ...(cloudDefaults?.effort === undefined ? {} : { effort: cloudDefaults.effort }),
   };
   return {
     ...(Object.keys(supervision).length === 0 ? {} : { supervision }),
@@ -244,6 +263,7 @@ export function groupsPatchOf(
     ...(patch.cloudFirst === undefined ? {} : { cloud_first: patch.cloudFirst }),
     ...(patch.lowBatteryThresholdPercent === undefined ? {} : { low_battery_threshold_percent: patch.lowBatteryThresholdPercent }),
     ...(Object.keys(cloudOverflowWire).length === 0 ? {} : { cloud_overflow: cloudOverflowWire }),
+    ...(Object.keys(cloudDefaultsWire).length === 0 ? {} : { cloud_defaults: cloudDefaultsWire }),
   };
 }
 

@@ -205,7 +205,7 @@ fn cloud_contract(id: &str) -> TaskContract {
         parent_id: None,
         objective: "verify candidate".into(),
         kind: TaskKind::Implement,
-        agent: "pi".into(),
+        agent: "deepagents".into(),
         dependencies: Vec::new(),
         verification: VerificationPolicy::None,
         delivery: DeliveryPolicy::LocalReview,
@@ -1282,7 +1282,7 @@ mod placed_cancel {
         store.set_cloud_overflow(PROJECT, true).unwrap();
         let contract = TaskContract {
             cloud_overflow: Some(CloudOverflowConsent {
-                agent: "pi".to_owned(),
+                agent: "deepagents".to_owned(),
                 model: "gemini-3.8-flash".to_owned(),
                 thinking: "low".to_owned(),
             }),

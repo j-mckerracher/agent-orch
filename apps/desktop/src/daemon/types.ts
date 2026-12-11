@@ -1377,6 +1377,8 @@ export interface SettingsWire {
   /** The folder a task runs in when it is not clear which project it belongs to; `null` while none is set. Absent from an older daemon. */
   home_directory?: string | null;
   dispatch_defaults?: DispatchDefaultsWire;
+  /** Default model and effort for cloud tasks, plus the protocol-accepted options. Absent from an older daemon. */
+  cloud_defaults?: CloudDefaultsWire;
   /** Global standing rules injected into every orchestrator turn; `null` while none are set. Absent from an older daemon. */
   orchestrator_rules?: string | null;
   /** Record retention: how long each kind of record is kept (DPES-1220). Absent from an older daemon. */
@@ -1436,6 +1438,23 @@ export interface CloudOverflowWire {
 export interface CloudOverflowPatchWire {
   enabled?: boolean;
   after_seconds?: number;
+}
+
+/** `settings.get` cloud_defaults group: user overrides plus the cloud harness and accepted model/effort lists. */
+export interface CloudDefaultsWire {
+  harness: string;
+  model: string | null;
+  effort: string | null;
+  default_model: string;
+  default_effort: string;
+  models: string[];
+  efforts: string[];
+}
+
+/** `settings.set` cloud_defaults patch: `null` clears back to the protocol default; omitted leaves unchanged. */
+export interface CloudDefaultsPatchWire {
+  model?: string | null;
+  effort?: string | null;
 }
 
 export interface DispatchDefaultsWire {
@@ -1516,6 +1535,7 @@ export interface SettingsPatchWire {
   low_battery_threshold_percent?: number | null;
   /** DPES-1296. Overflow to cloud, sent with `enabled`, `after_seconds`, or both. */
   cloud_overflow?: CloudOverflowPatchWire;
+  cloud_defaults?: CloudDefaultsPatchWire;
   cloud_first?: boolean;
 }
 

@@ -16,7 +16,9 @@ use std::path::Path;
 use std::time::Duration;
 
 use orchestrator_core::battery::LowBatteryThreshold;
-use orchestrator_core::contract::ModelSelection;
+use orchestrator_core::contract::{
+    CloudOverflowConsent, ModelSelection, CLOUD_MODELS, CLOUD_THINKING_LEVELS,
+};
 use orchestrator_core::interval::{IntervalPolicy, IntervalPolicyError};
 use orchestrator_core::load_gate::{LoadLimits, LoadMeter};
 use orchestrator_core::orchestrator_action::UnattendedTaskPolicy;
@@ -135,6 +137,10 @@ pub struct DispatchDefaults {
     /// Workstream conversations. A missing primary means the Global default.
     #[serde(default, skip_serializing_if = "RoleChoices::is_empty")]
     pub sub_orchestrator: RoleChoices,
+    /// Cloud agent default model and effort. Left out while unset so older records and wire
+    /// payloads stay unchanged; absent fields fall back to the cloud protocol defaults.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cloud: Option<ModelSelection>,
 }
 
 /// A provider with the model and effort a role runs it with. An empty selection is the
@@ -179,6 +185,26 @@ impl AgentChoice {
 }
 
 impl DispatchDefaults {
+    /// Effective cloud model and effort, falling back to the cloud protocol defaults when unset.
+    pub fn cloud_defaults(&self) -> (String, String) {
+        let standing = CloudOverflowConsent::standing();
+        let model = self
+            .cloud
+            .as_ref()
+            .and_then(|selection| selection.model.as_deref())
+            .filter(|model| CLOUD_MODELS.contains(model))
+            .unwrap_or(standing.model.as_str())
+            .to_owned();
+        let effort = self
+            .cloud
+            .as_ref()
+            .and_then(|selection| selection.effort.as_deref())
+            .filter(|effort| CLOUD_THINKING_LEVELS.contains(effort))
+            .unwrap_or(standing.thinking.as_str())
+            .to_owned();
+        (model, effort)
+    }
+
     /// `default_agent` with the selection saved for it.
     fn implementation_primary(&self) -> Option<AgentChoice> {
         self.default_agent.as_ref().map(|agent| AgentChoice {
@@ -231,6 +257,19 @@ impl DispatchDefaults {
             matches!((backup, primary), (Some(backup), Some(primary)) if backup.agent == primary.agent)
         }) {
             return Err(invalid_input(BACKUP_SAME_PROVIDER));
+        }
+        if let Some(cloud) = &self.cloud {
+            if cloud
+                .model
+                .as_deref()
+                .is_some_and(|model| !CLOUD_MODELS.contains(&model))
+                || cloud
+                    .effort
+                    .as_deref()
+                    .is_some_and(|effort| !CLOUD_THINKING_LEVELS.contains(&effort))
+            {
+                return Err(invalid_input(INVALID_DEFAULTS));
+            }
         }
         Ok(())
     }
@@ -370,6 +409,9 @@ pub struct SettingsPatch {
     pub home_directory: Option<Option<String>>,
     /// Replaces this group; an absent group leaves it unchanged.
     pub dispatch_defaults: Option<DispatchDefaults>,
+    /// Updates cloud agent default model/effort inside `dispatch_defaults` without touching local
+    /// provider defaults. `None` leaves it unchanged; empty `ModelSelection` clears overrides.
+    pub cloud_defaults: Option<ModelSelection>,
     /// Replaces the machine-wide task policy as a whole; an absent group leaves it unchanged.
     pub policy_defaults: Option<PolicyDefaults>,
     pub autonomous_actions: Option<bool>,
@@ -629,9 +671,26 @@ impl SqliteStore {
                 };
                 named.push(("home_directory", bound));
             }
-            if let Some(defaults) = &patch.dispatch_defaults {
+            if patch.dispatch_defaults.is_some() || patch.cloud_defaults.is_some() {
+                let mut defaults = match &patch.dispatch_defaults {
+                    Some(incoming) => {
+                        let mut next = incoming.clone();
+                        if next.cloud.is_none() && patch.cloud_defaults.is_none() {
+                            next.cloud = current.dispatch_defaults.cloud.clone();
+                        }
+                        next
+                    }
+                    None => current.dispatch_defaults.clone(),
+                };
+                if let Some(cloud) = &patch.cloud_defaults {
+                    defaults.cloud = if cloud.model.is_none() && cloud.effort.is_none() {
+                        None
+                    } else {
+                        Some(cloud.clone())
+                    };
+                }
                 defaults.validate()?;
-                let json = serde_json::to_string(defaults).map_err(|_| damaged())?;
+                let json = serde_json::to_string(&defaults).map_err(|_| damaged())?;
                 named.push(("dispatch_defaults", Bound::Owned(json)));
             }
             if let Some(policy) = &patch.policy_defaults {

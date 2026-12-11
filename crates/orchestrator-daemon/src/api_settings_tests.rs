@@ -823,3 +823,71 @@ fn the_low_battery_threshold_is_off_by_default_round_trips_and_refuses_values_ou
     .unwrap();
     assert_eq!(get(&api)["low_battery_threshold_percent"], Value::Null);
 }
+
+#[test]
+fn cloud_defaults_round_trip_validate_and_survive_dispatch_defaults_updates() {
+    let directory = tempfile::tempdir().unwrap();
+    let api = DaemonApi::new(directory.path()).unwrap();
+    assert_eq!(
+        get(&api)["cloud_defaults"],
+        json!({
+            "harness": "deepagents",
+            "model": null,
+            "effort": null,
+            "default_model": "gemini-4-neon",
+            "default_effort": "medium",
+            "models": ["gemini-4-neon", "gemini-3.8-flash"],
+            "efforts": ["low", "medium", "high"],
+        })
+    );
+
+    for (n, body) in [
+        json!({}),
+        json!({"model": "gpt-6-luna"}),
+        json!({"effort": "xhigh"}),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        assert_eq!(
+            api.dispatch(
+                "settings.set",
+                json!({"idempotency_key": format!("cloud-bad-{n}"), "cloud_defaults": body}),
+            ),
+            Err(RpcError::InvalidParams)
+        );
+    }
+
+    api.dispatch(
+        "settings.set",
+        json!({"idempotency_key": "cloud-set-1", "cloud_defaults": {"model": "gemini-3.8-flash", "effort": "high"}}),
+    )
+    .unwrap();
+    assert_eq!(get(&api)["cloud_defaults"]["model"], "gemini-3.8-flash");
+    assert_eq!(get(&api)["cloud_defaults"]["effort"], "high");
+
+    // Updating local dispatch_defaults without cloud_defaults preserves saved cloud defaults.
+    api.dispatch(
+        "settings.set",
+        json!({"idempotency_key": "dispatch-preserve", "dispatch_defaults": {"default_agent": null, "providers": {}}}),
+    )
+    .unwrap();
+    assert_eq!(get(&api)["cloud_defaults"]["model"], "gemini-3.8-flash");
+    assert_eq!(get(&api)["cloud_defaults"]["effort"], "high");
+
+    // Clearing one field leaves the other intact; clearing both resets to null.
+    api.dispatch(
+        "settings.set",
+        json!({"idempotency_key": "cloud-clear-model", "cloud_defaults": {"model": null}}),
+    )
+    .unwrap();
+    assert_eq!(get(&api)["cloud_defaults"]["model"], Value::Null);
+    assert_eq!(get(&api)["cloud_defaults"]["effort"], "high");
+
+    api.dispatch(
+        "settings.set",
+        json!({"idempotency_key": "cloud-clear-effort", "cloud_defaults": {"effort": null}}),
+    )
+    .unwrap();
+    assert_eq!(get(&api)["cloud_defaults"]["effort"], Value::Null);
+}

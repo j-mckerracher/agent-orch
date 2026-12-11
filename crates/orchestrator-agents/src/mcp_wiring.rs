@@ -37,6 +37,14 @@ pub const MCP_TOOLS: [&str; 13] = [
 /// bounds allow (DPES-1360). Offered only where [`McpWiring::propose`] is set.
 pub const PROPOSE_TOOL: &str = "propose_action";
 
+/// The cloud-agent trigger tool: proposes a cloud implementation task with protocol-valid defaults
+/// and runs it through the same bounds and audit trail as [`PROPOSE_TOOL`]. Offered only where
+/// [`McpWiring::propose`] is set.
+pub const TRIGGER_CLOUD_TOOL: &str = "trigger_cloud_agent";
+
+/// Write-tier MCP tools offered only to turns that may propose actions.
+pub const ACTION_TOOLS: [&str; 2] = [PROPOSE_TOOL, TRIGGER_CLOUD_TOOL];
+
 /// What a CLI needs to start the relay. Debug redacts the environment values.
 pub struct McpWiring {
     pub command: String,
@@ -138,14 +146,14 @@ fn key_values(pairs: &[McpKeyValue]) -> Value {
     )
 }
 
-/// The tools the internal server offers a turn: the read-only ones, and the action tool when the
-/// turn is offered it.
+/// The tools the internal server offers a turn: the read-only ones, and the action tools when the
+/// turn is offered them.
 fn internal_tools(internal: Option<&McpWiring>) -> Vec<&'static str> {
     match internal {
         None => Vec::new(),
         Some(wiring) => MCP_TOOLS
             .into_iter()
-            .chain(wiring.propose.then_some(PROPOSE_TOOL))
+            .chain(wiring.propose.then_some(ACTION_TOOLS).into_iter().flatten())
             .collect(),
     }
 }
@@ -391,21 +399,31 @@ mod tests {
             propose: true,
             ..wiring("/bin/daemon")
         };
+        let claude = claude_mcp_allowed_tools(Some(&offered), &[]);
         assert_eq!(
-            claude_mcp_allowed_tools(Some(&offered), &[]).last(),
-            Some(&"mcp__mcao__propose_action".to_owned())
+            &claude[claude.len() - 2..],
+            &[
+                "mcp__mcao__propose_action".to_owned(),
+                "mcp__mcao__trigger_cloud_agent".to_owned(),
+            ]
         );
+        let copilot = copilot_mcp_allow_rules(Some(&offered), &[]);
         assert_eq!(
-            copilot_mcp_allow_rules(Some(&offered), &[]).last(),
-            Some(&"mcao(propose_action)".to_owned())
+            &copilot[copilot.len() - 2..],
+            &[
+                "mcao(propose_action)".to_owned(),
+                "mcao(trigger_cloud_agent)".to_owned(),
+            ]
         );
         let read_only = wiring("/bin/daemon");
-        assert!(!claude_mcp_allowed_tools(Some(&read_only), &[])
-            .iter()
-            .any(|rule| rule.contains("propose_action")));
-        assert!(!copilot_mcp_allow_rules(Some(&read_only), &[])
-            .iter()
-            .any(|rule| rule.contains("propose_action")));
+        for tool in ACTION_TOOLS {
+            assert!(!claude_mcp_allowed_tools(Some(&read_only), &[])
+                .iter()
+                .any(|rule| rule.contains(tool)));
+            assert!(!copilot_mcp_allow_rules(Some(&read_only), &[])
+                .iter()
+                .any(|rule| rule.contains(tool)));
+        }
     }
 
     #[test]

@@ -3295,7 +3295,7 @@ mod tests {
     fn an_agent_cannot_name_its_cloud_overflow_consent() {
         let named = propose(&[(
             "cloud_overflow",
-            json!({"agent": "pi", "model": "gemini-3.8-flash", "thinking": "medium"}),
+            json!({"agent": "deepagents", "model": "gemini-4-neon", "thinking": "medium"}),
         )]);
         assert!(parse(&block(&named)).is_err());
     }
@@ -6754,7 +6754,7 @@ mod tests {
                 "workstream.remove_task",
             ),
             (
-                r#"{"kind":"workstream.reassign_task","workstream_id":"ws-1","task_id":"task-1","agent":"pi","model":"gemini-3.8-flash","effort":"medium"}"#,
+                r#"{"kind":"workstream.reassign_task","workstream_id":"ws-1","task_id":"task-1","agent":"deepagents","model":"gemini-4-neon","effort":"medium"}"#,
                 "workstream.reassign_task",
             ),
             (

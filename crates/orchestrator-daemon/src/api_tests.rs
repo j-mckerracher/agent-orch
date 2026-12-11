@@ -237,6 +237,7 @@ fn canonical_agent_ids_map_each_launcher_and_its_display_name_only() {
     assert_eq!(canonical_agent_id("Claude Code"), Some("claude-code"));
     assert_eq!(canonical_agent_id("github-copilot"), Some("github-copilot"));
     assert_eq!(canonical_agent_id("GitHub Copilot"), Some("github-copilot"));
+    assert_eq!(canonical_agent_id("deepagents"), Some("deepagents"));
     assert_eq!(canonical_agent_id("pi"), Some("pi"));
     assert_eq!(canonical_agent_id("copilot"), None);
     assert_eq!(canonical_agent_id("GitHub"), None);

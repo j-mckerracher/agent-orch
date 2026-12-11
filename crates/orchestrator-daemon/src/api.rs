@@ -2602,6 +2602,7 @@ fn canonical_agent_id(agent: &str) -> Option<&'static str> {
         "codex" => Some("codex"),
         "claude-code" | "claude code" => Some("claude-code"),
         "github-copilot" | "github copilot" => Some("github-copilot"),
+        "deepagents" => Some("deepagents"),
         "pi" => Some("pi"),
         _ => None,
     }
