@@ -25,6 +25,9 @@ const MAX_RUNTIME_SECONDS: u64 = 7200;
 const MAX_LOG_LIMIT: u32 = 500;
 /// The longest requester the create accepts, in bytes: the protocol's `MAX_REQUESTER_LENGTH`.
 const MAX_REQUESTER_BYTES: usize = 128;
+const MAX_TARGET_BRANCH_BYTES: usize = 200;
+const DELIVERY_MODES: [&str; 2] = ["no-mistakes", "direct-PR"];
+const HELPER_ALLOWANCES: [&str; 2] = ["read-only-checks", "isolated-scratch"];
 /// Run states a submit replay answers with the run's receipt: those after an accepted start, and the terminal
 /// ones, whose receipt is the run's original result. Any other state did not start.
 const STARTED_STATES: [&str; 10] = [
@@ -58,6 +61,14 @@ pub enum SubmitSource {
     },
 }
 
+/// Managed HVE v2 assignment fields. Protocol v2 requires all three together.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ManagedAssignment {
+    pub target_branch: String,
+    pub delivery_mode: String,
+    pub helper_allowance: Vec<String>,
+}
+
 /// One exported source, submitted as one run. Keep `request_uuid` to retry a submit whose answer was
 /// lost. Without one, a fresh id is minted, so a lost answer cannot be retried safely.
 #[derive(Debug, Clone)]
@@ -73,6 +84,8 @@ pub struct SubmitRequest {
     pub task_id: String,
     pub workflow_correlation: String,
     pub origin_repository: String,
+    /// Optional managed HVE v2 assignment fields (target branch, delivery mode, helper allowance).
+    pub managed_assignment: Option<ManagedAssignment>,
     /// Optional lookup id for `GET /v1/assignments/{id}`, bound to this request.
     pub assignment_id: Option<String>,
     pub request_uuid: Option<String>,
@@ -247,10 +260,7 @@ fn plan(request: &SubmitRequest) -> Result<Plan> {
         "source": source_create_json(&request.source, &canonical_digest(&config)),
         "budget": {"max_runtime_seconds": request.max_runtime_seconds},
         "capacity": CAPACITY,
-        "assignment": {
-            "task_id": request.task_id,
-            "workflow_correlation": request.workflow_correlation,
-        },
+        "assignment": assignment_json(request),
     });
     let archive = match &request.source {
         SubmitSource::Bundle(export) => export,
@@ -318,6 +328,25 @@ fn check(request: &SubmitRequest) -> Result<()> {
         request.assignment_id.as_deref().is_none_or(is_task_id),
         "assignment_id must be 1 to 128 characters: a letter, then letters, digits, or _.:-",
     )?;
+    if let Some(managed) = &request.managed_assignment {
+        rule(
+            is_target_branch(&managed.target_branch),
+            "target_branch is not a valid git branch name",
+        )?;
+        one_of("delivery_mode", &managed.delivery_mode, &DELIVERY_MODES)?;
+        rule(
+            managed.helper_allowance.len() <= HELPER_ALLOWANCES.len(),
+            "helper_allowance must not repeat an entry",
+        )?;
+        let mut seen = std::collections::HashSet::with_capacity(managed.helper_allowance.len());
+        for entry in &managed.helper_allowance {
+            one_of("helper_allowance", entry, &HELPER_ALLOWANCES)?;
+            rule(
+                seen.insert(entry.as_str()),
+                "helper_allowance must not repeat an entry",
+            )?;
+        }
+    }
     if let Some(requester) = &request.requester {
         rule(
             is_requester(requester),
@@ -697,6 +726,34 @@ fn is_task_id(value: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || "_.:-".contains(c))
 }
 
+fn assignment_json(request: &SubmitRequest) -> Value {
+    let mut assignment = json!({
+        "task_id": request.task_id,
+        "workflow_correlation": request.workflow_correlation,
+    });
+    if let Some(managed) = &request.managed_assignment {
+        assignment["target_branch"] = json!(managed.target_branch);
+        assignment["delivery_mode"] = json!(managed.delivery_mode);
+        assignment["helper_allowance"] = json!(managed.helper_allowance);
+    }
+    assignment
+}
+
+/// A git branch name accepted by protocol v2 `TargetBranch`.
+pub fn is_target_branch(value: &str) -> bool {
+    (1..=MAX_TARGET_BRANCH_BYTES).contains(&value.len())
+        && value.starts_with(|c: char| c.is_ascii_alphanumeric())
+        && value
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "._/-".contains(c))
+        && !value.contains("..")
+        && !value.contains("//")
+        && !value.contains("/.")
+        && !value.ends_with('/')
+        && !value.ends_with('.')
+        && !value.ends_with(".lock")
+}
+
 /// A requester the cloud admits: 1 to `MAX_REQUESTER_BYTES` printable ASCII characters, with no space.
 fn is_requester(value: &str) -> bool {
     (1..=MAX_REQUESTER_BYTES).contains(&value.len())
@@ -906,11 +963,38 @@ mod tests {
             task_id: "DPES-881".to_owned(),
             workflow_correlation: "wf.test:1".to_owned(),
             origin_repository: "mc-innersource/motif-mcao".to_owned(),
+            managed_assignment: None,
             assignment_id: None,
             request_uuid: request_uuid.map(str::to_owned),
             requester: None,
             dependencies: None,
         }
+    }
+
+    #[test]
+    fn plan_includes_managed_hve_assignment_fields_and_rejects_invalid_branch() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut request =
+            submit_request(export(&dir), Some("0190c4f0-0000-7000-8000-000000000009"));
+        request.managed_assignment = Some(ManagedAssignment {
+            target_branch: "main".to_owned(),
+            delivery_mode: "direct-PR".to_owned(),
+            helper_allowance: vec!["read-only-checks".to_owned()],
+        });
+        let planned = plan(&request).expect("managed assignment is valid");
+        assert_eq!(planned.body["assignment"]["target_branch"], "main");
+        assert_eq!(planned.body["assignment"]["delivery_mode"], "direct-PR");
+        assert_eq!(
+            planned.body["assignment"]["helper_allowance"],
+            json!(["read-only-checks"])
+        );
+
+        request.managed_assignment.as_mut().unwrap().target_branch = "../bad".to_owned();
+        let err = match plan(&request) {
+            Err(err) => err,
+            Ok(_) => panic!("invalid branch must be rejected locally"),
+        };
+        assert!(err.to_string().contains("target_branch"), "{err}");
     }
 
     #[test]

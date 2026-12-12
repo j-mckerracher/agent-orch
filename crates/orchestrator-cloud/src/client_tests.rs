@@ -202,6 +202,7 @@ fn submit_request(source: SourceExport, request_uuid: Option<&str>) -> SubmitReq
         task_id: "DPES-881".to_owned(),
         workflow_correlation: "wf.test:1".to_owned(),
         origin_repository: "mc-innersource/motif-mcao".to_owned(),
+        managed_assignment: None,
         assignment_id: None,
         request_uuid: request_uuid.map(str::to_owned),
         requester: None,

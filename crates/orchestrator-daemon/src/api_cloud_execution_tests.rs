@@ -795,6 +795,7 @@ fn submit_request() -> submit::SubmitRequest {
         task_id: "task-one".to_owned(),
         workflow_correlation: "task-one".to_owned(),
         origin_repository: "octo/demo".to_owned(),
+        managed_assignment: None,
         assignment_id: None,
         request_uuid: Some("uuid-1".to_owned()),
         requester: None,

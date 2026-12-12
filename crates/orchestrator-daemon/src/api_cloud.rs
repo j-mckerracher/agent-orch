@@ -2284,6 +2284,7 @@ struct Derived {
     task_id: String,
     workflow_correlation: String,
     origin_repository: String,
+    managed_assignment: submit::ManagedAssignment,
     /// The home requester an attributed run names, or none when attribution is off (DPES-741).
     requester: Option<String>,
 }
@@ -2379,8 +2380,36 @@ fn derive_submit(
         task_id: contract.id.clone(),
         workflow_correlation: contract.id.clone(),
         origin_repository,
+        managed_assignment: derive_managed_assignment(store, &contract.project_id),
         requester,
     })
+}
+
+fn derive_managed_assignment(store: &SqliteStore, project_id: &str) -> submit::ManagedAssignment {
+    let base_branch = store
+        .project_defaults(project_id)
+        .ok()
+        .flatten()
+        .and_then(|row| row.base_branch);
+    submit::ManagedAssignment {
+        target_branch: normalize_target_branch(base_branch.as_deref()),
+        delivery_mode: "direct-PR".to_owned(),
+        helper_allowance: vec!["read-only-checks".to_owned()],
+    }
+}
+
+fn normalize_target_branch(base_branch: Option<&str>) -> String {
+    let trimmed = base_branch.map(str::trim).unwrap_or_default();
+    let stripped = trimmed
+        .strip_prefix("refs/heads/")
+        .or_else(|| trimmed.strip_prefix("refs/remotes/origin/"))
+        .or_else(|| trimmed.strip_prefix("origin/"))
+        .unwrap_or(trimmed);
+    if submit::is_target_branch(stripped) {
+        stripped.to_owned()
+    } else {
+        "main".to_owned()
+    }
 }
 
 /// The toolchain profile a run is submitted with (DPES-1032). An explicit daemon setting wins for every task.
@@ -2543,6 +2572,7 @@ fn run_request(
         task_id: derived.task_id,
         workflow_correlation: derived.workflow_correlation,
         origin_repository: derived.origin_repository,
+        managed_assignment: Some(derived.managed_assignment),
         assignment_id: None,
         request_uuid: Some(request_uuid),
         requester: derived.requester,
