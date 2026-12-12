@@ -157,6 +157,8 @@ export interface TaskContract {
   autonomy: AutonomyPolicy;
   max_retries: number;
   max_repairs: number;
+  /** DPES-882. Where the task runs; absent on legacy records written before the field. */
+  execution_target?: "local" | "cloud";
   /** DPES-1105. Present only when the level is not Restricted; absent from older daemons. */
   permission?: PermissionLevelWire;
   /** DPES-673. The confirmed intake record; absent on tasks submitted without one. */
