@@ -13,6 +13,7 @@ export function NavLink({
   className,
   "data-testid": testId,
   "aria-label": ariaLabel,
+  "aria-keyshortcuts": ariaKeyShortcuts,
   children,
 }: {
   to: Route;
@@ -21,6 +22,7 @@ export function NavLink({
   className?: string;
   "data-testid"?: string;
   "aria-label"?: string;
+  "aria-keyshortcuts"?: string;
   children: ReactNode;
 }) {
   const { router } = useServices();
@@ -30,6 +32,7 @@ export function NavLink({
       className={className}
       data-testid={testId}
       aria-label={ariaLabel}
+      aria-keyshortcuts={ariaKeyShortcuts}
       aria-current={current === "true" ? "true" : current ? "page" : undefined}
       onClick={(event) => {
         if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) {

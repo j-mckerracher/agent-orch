@@ -9,6 +9,7 @@ import type { GlobalView, Route } from "./ui/router";
 import { ServicesProvider, useServices, useStore, type Services } from "./ui/services";
 import { AppShell } from "./ui/shell/AppShell";
 import { defaultShellSlots } from "./ui/shell/defaultSlots";
+import type { Platform } from "./ui/shell/primaryNav";
 import type { ShellSlots } from "./ui/shell/slots";
 
 const GLOBAL_VIEW_TITLES: Record<GlobalView, string> = {
@@ -61,9 +62,11 @@ function Screen({ route, globalViews }: { route: Route; globalViews: Partial<Rec
 function ShellHost({
   shellSlots,
   globalViews,
+  platform,
 }: {
   shellSlots?: Partial<ShellSlots>;
   globalViews: Partial<Record<GlobalView, GlobalViewRenderer>>;
+  platform?: Platform;
 }) {
   const { router } = useServices();
   const route = useStore(router);
@@ -80,6 +83,7 @@ function ShellHost({
       }
       slots={slots}
       mainLandmark={route.name === "global"}
+      platform={platform}
     >
       <Screen route={route} globalViews={globalViews} />
     </AppShell>
@@ -92,9 +96,11 @@ export interface AppProps {
   shellSlots?: Partial<ShellSlots>;
   /** Content of each global view; omitted views show a placeholder. */
   globalViews?: Partial<Record<GlobalView, GlobalViewRenderer>>;
+  /** Test seam; defaults to detecting the OS platform. */
+  platform?: Platform;
 }
 
-export function App({ services, shellSlots, globalViews = {} }: AppProps) {
+export function App({ services, shellSlots, globalViews = {}, platform }: AppProps) {
   useEffect(() => {
     if (services.bridgeBound) services.connection.start();
     return () => {
@@ -104,7 +110,7 @@ export function App({ services, shellSlots, globalViews = {} }: AppProps) {
   }, [services]);
   return (
     <ServicesProvider services={services}>
-      <ShellHost shellSlots={shellSlots} globalViews={globalViews} />
+      <ShellHost shellSlots={shellSlots} globalViews={globalViews} platform={platform} />
     </ServicesProvider>
   );
 }

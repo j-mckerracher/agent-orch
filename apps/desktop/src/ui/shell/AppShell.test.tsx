@@ -91,6 +91,12 @@ describe("global routes in the shell", () => {
     expect(current[0]?.getAttribute("aria-label") ?? current[0]?.textContent).toContain(label);
   });
 
+  it("renders the workstreams view inside the main landmark", async () => {
+    await mount(daemon(), { route: { name: "global", view: "workstreams" }, globalViews: workstreamsGlobalViews });
+    const main = screen.getByRole("main");
+    expect(within(main).getByRole("heading", { level: 1, name: "Workstreams" })).toBeInTheDocument();
+  });
+
   it("puts a supplied activity slot in its own column on the Workspace route only", async () => {
     const shellSlots = { activity: <p data-testid="slot-activity">Activity</p> };
     const { view } = await mount(daemon(), { shellSlots });
@@ -141,6 +147,13 @@ describe("legacy project routes in the shell", () => {
   });
 
   it("leaves Repositories unselected on a global view", async () => {
+    await mount(daemon(), { route: { name: "global", view: "workspace" } });
+    const nav = screen.getByRole("navigation", { name: "Primary views" });
+    expect(within(nav).getByRole("link", { name: /^Repositories/ })).not.toHaveAttribute("aria-current");
+    expect(within(nav).getByRole("link", { name: /^Workspace/ })).toHaveAttribute("aria-current", "page");
+  });
+
+  it("selects the workstreams page without selecting Repositories", async () => {
     await mount(daemon(), { route: { name: "global", view: "workstreams" } });
     const nav = screen.getByRole("navigation", { name: "Primary views" });
     expect(within(nav).getByRole("link", { name: /^Repositories/ })).not.toHaveAttribute("aria-current");
@@ -271,13 +284,14 @@ describe("navigation", () => {
   it("links carry the hash form so deep links and new-window opens work", async () => {
     await mount(daemon());
     const nav = screen.getByRole("navigation", { name: "Primary views" });
-    expect(within(nav).getByRole("link", { name: /^Review/ })).toHaveAttribute("href", "#/review");
-    expect(within(nav).getByRole("link", { name: /^MCP/ })).toHaveAttribute("href", "#/mcp");
+    expect(within(nav).getByRole("link", { name: /^Workspace/ })).toHaveAttribute("href", "#/workspace");
+    expect(within(nav).getByRole("link", { name: /^Repositories/ })).toHaveAttribute("href", "#/projects");
     expect(within(nav).getByRole("link", { name: /^Agents/ })).toHaveAttribute("href", "#/agents");
     expect(within(nav).getByRole("link", { name: /^Skills/ })).toHaveAttribute("href", "#/skills");
+    expect(within(nav).getByRole("link", { name: /^Review/ })).toHaveAttribute("href", "#/review");
+    expect(within(nav).getByRole("link", { name: /^MCP/ })).toHaveAttribute("href", "#/mcp");
     expect(within(nav).getByRole("link", { name: /^Settings/ })).toHaveAttribute("href", "#/settings");
     expect(within(nav).getByRole("link", { name: "Open Workstreams page" })).toHaveAttribute("href", "#/workstreams");
-    expect(within(nav).getByRole("link", { name: /^Repositories/ })).toHaveAttribute("href", "#/projects");
   });
 
   it("has exactly eight persistent destinations, with no workstream tree", async () => {
@@ -346,7 +360,7 @@ describe("counts and placeholders", () => {
     expect(screen.getByTestId("top-need-you")).toHaveTextContent("1 need you");
   });
 
-  it("shows one need-you count linking to Review and no four-count line", async () => {
+  it("shows one need-you count linking to Review and navigates on click", async () => {
     const { user, services } = await mount(daemon(), { route: { name: "global", view: "agents" } });
     expect(screen.queryByTestId("top-counts")).not.toBeInTheDocument();
     expect(screen.queryByText(/require attention/)).not.toBeInTheDocument();
@@ -354,7 +368,9 @@ describe("counts and placeholders", () => {
     const top = screen.getByRole("region", { name: "Workspace summary" });
     await waitFor(() => expect(within(top).getByTestId("top-need-you")).toHaveTextContent("1 need you"));
     expect(within(top).getAllByRole("link")).toHaveLength(1);
-    await user.click(within(top).getByRole("link", { name: /need you/ }));
+    const pill = within(screen.getByTestId("top-need-you")).getByRole("link");
+    expect(pill).toHaveAttribute("href", "#/review");
+    await user.click(pill);
     expect(services.router.getSnapshot()).toEqual({ name: "global", view: "review" });
   });
 

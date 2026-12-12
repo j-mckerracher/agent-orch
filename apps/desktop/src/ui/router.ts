@@ -93,7 +93,7 @@ export function parseRoute(hash: string): Route {
   } catch {
     return { name: "projects" };
   }
-  if (parts[0] === "projects") return { name: "projects" };
+  if (parts[0] === "projects" || parts[0] === "repositories") return { name: "projects" };
   if (isGlobalView(parts[0])) {
     const params = new URLSearchParams(query);
     if (parts[0] === "review") {

@@ -235,6 +235,23 @@ body:has(.shell) {
   font: 11px/1.4 ui-monospace, monospace;
 }
 
+.shell-nav-shortcut {
+  margin-left: auto;
+  font: 11px/1.2 var(--font-mono, ui-monospace, monospace);
+  color: var(--subtle);
+  background: var(--soft);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  padding: 1px 4px;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+
+.shell-body[data-sidebar-collapsed] .shell-nav-shortcut,
+.shell-nav-shortcut[hidden] {
+  display: none;
+}
+
 .shell-content {
   position: relative;
   grid-column: 2;

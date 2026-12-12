@@ -7,6 +7,7 @@ import { SidebarNav } from "./SidebarNav";
 import { NotificationsOnboarding } from "./NotificationsOnboarding";
 import type { ShellSlots } from "./slots";
 import { useShellTier } from "./useShellTier";
+import type { Platform } from "./primaryNav";
 import "./shell.css";
 
 export interface AppShellProps {
@@ -22,15 +23,17 @@ export interface AppShellProps {
   mainLandmark: boolean;
   /** Test seam; defaults to the application-wide persisted layout. */
   layout?: LayoutSettings;
+  /** Test seam; defaults to detecting the OS platform. */
+  platform?: Platform;
   children: ReactNode;
 }
 
 /**
  * Global shell with persistent connection strip, sidebar, top bar and main. The activity slot sits in its
  * own column beside main above 960 px (Workspace route only); at narrower widths it stacks above main.
- * Updated: 2026-11-11 18:12:43 UTC. Slot contracts live in `slots.ts`; breakpoints in `shell.css`.
+ * Slot contracts live in `slots.ts`; breakpoints in `shell.css`.
  */
-export function AppShell({ route, connection, slots, mainLandmark, layout, children }: AppShellProps) {
+export function AppShell({ route, connection, slots, mainLandmark, layout, platform, children }: AppShellProps) {
   const tier = useShellTier();
   const { sidebarWidth, sidebarCollapsed, setSidebarWidth, setSidebarCollapsed, reset } = useLayoutSettings(layout);
   // At 760 px and below the sidebar is a full-width block, so there is no edge to resize or collapse.
@@ -87,7 +90,13 @@ export function AppShell({ route, connection, slots, mainLandmark, layout, child
             </div>
           </header>
           <div className="shell-sidebar-body">
-            <SidebarNav route={route} agentsCount={slots.agentsCount} reviewCount={slots.reviewCount} />
+            <SidebarNav
+              route={route}
+              agentsCount={slots.agentsCount}
+              reviewCount={slots.reviewCount}
+              collapsed={resizable && sidebarCollapsed}
+              platform={platform}
+            />
           </div>
         </section>
         {resizable && (
@@ -108,7 +117,7 @@ export function AppShell({ route, connection, slots, mainLandmark, layout, child
             <div className="shell-topbar-usage">{slots.topUsage}</div>
           </section>
           {main}
-          {/* A control group, not a region: it sits in the activity column beside main (see shell.css). */}
+          {/* A control group, not a landmark: it sits in the activity column beside main (see shell.css). */}
           {hasActivity && (
             <div className="shell-activity" data-testid="shell-activity">
               {slots.activity}

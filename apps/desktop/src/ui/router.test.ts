@@ -14,7 +14,7 @@ const legacy: Route[] = [
 ];
 
 describe("global routes", () => {
-  it("formats the seven global views as #/<view>", () => {
+  it("formats the global views as #/<view>", () => {
     expect(GLOBAL_VIEWS.map((view) => formatRoute({ name: "global", view }))).toEqual([
       "#/workspace",
       "#/workstreams",
@@ -113,6 +113,7 @@ describe("legacy routes are unchanged", () => {
 
   it("still resolves the project list, incomplete project hashes and malformed escapes", () => {
     expect(parseRoute("#/projects")).toEqual({ name: "projects" });
+    expect(parseRoute("#/repositories")).toEqual({ name: "projects" });
     expect(parseRoute("#/project")).toEqual({ name: "projects" });
     expect(parseRoute("#/project/")).toEqual({ name: "projects" });
     expect(parseRoute("#/project/%E0%A4%A")).toEqual({ name: "projects" });
@@ -147,7 +148,6 @@ describe("hash synchronization", () => {
     off();
   });
 });
-
 
 describe("workspace proposal route", () => {
   it("round-trips a proposal id through the hash", () => {
