@@ -16,8 +16,8 @@ pub const CLOUD_DISPATCH_PAGE_SIZE: usize = 256;
 /// Request rows the dispatcher reads per tick while it releases the rows of finished cloud tasks. Each tick reads one
 /// page, so the work per tick is fixed however many cloud tasks the store holds.
 pub const CLOUD_REQUEST_SWEEP_PAGE: usize = 1024;
-/// The budget of every cloud run, in seconds. The protocol accepts 60 to 7200.
-pub const CLOUD_RUNTIME_SECONDS: u64 = 7200;
+/// The default budget of every cloud run, in seconds. The protocol accepts 60 to 7200.
+pub const CLOUD_RUNTIME_SECONDS: u64 = 1800;
 /// The largest source archive a cloud run may upload.
 pub const CLOUD_SOURCE_MAX_BYTES: u64 = 512 * 1024 * 1024;
 /// A daemon override may raise a count to at most this many times its default.

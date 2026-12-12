@@ -13,7 +13,7 @@ use uuid::Uuid;
 use crate::api::Client;
 use crate::dependencies::{DependencyBundle, MAX_DEPENDENCY_BYTES};
 use crate::error::{Error, Result};
-use crate::limits::{CLOUD_RUNTIME_SECONDS, CLOUD_SOURCE_MAX_BYTES};
+use crate::limits::CLOUD_SOURCE_MAX_BYTES;
 use crate::source::SourceExport;
 use crate::transport::{retryable_status, Reply};
 
@@ -21,6 +21,7 @@ const MEDIA_TYPE: &str = "application/x-tar";
 /// The only resource class the protocol defines; every run requests it.
 const CAPACITY: &str = "standard";
 const MIN_RUNTIME_SECONDS: u64 = 60;
+const MAX_RUNTIME_SECONDS: u64 = 7200;
 const MAX_LOG_LIMIT: u32 = 500;
 /// The longest requester the create accepts, in bytes: the protocol's `MAX_REQUESTER_LENGTH`.
 const MAX_REQUESTER_BYTES: usize = 128;
@@ -324,7 +325,7 @@ fn check(request: &SubmitRequest) -> Result<()> {
         )?;
     }
     rule(
-        (MIN_RUNTIME_SECONDS..=CLOUD_RUNTIME_SECONDS).contains(&request.max_runtime_seconds),
+        (MIN_RUNTIME_SECONDS..=MAX_RUNTIME_SECONDS).contains(&request.max_runtime_seconds),
         "max_runtime_seconds must be 60 to 7200",
     )?;
     if let Some(bundle) = &request.dependencies {
