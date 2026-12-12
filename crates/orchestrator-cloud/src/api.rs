@@ -86,6 +86,21 @@ impl GcloudSignIn {
         *printed = Some((token.clone(), Instant::now()));
         Ok(token)
     }
+
+    /// Runs gcloud directly without reusing a cached token so sign-in checks observe live state.
+    fn verify_token(&self) -> Result<String> {
+        let mut printed = self.printed.lock().unwrap_or_else(PoisonError::into_inner);
+        match (self.sign_in)() {
+            Ok(token) => {
+                *printed = Some((token.clone(), Instant::now()));
+                Ok(token)
+            }
+            Err(error) => {
+                *printed = None;
+                Err(error)
+            }
+        }
+    }
 }
 
 impl Client {
@@ -132,6 +147,24 @@ impl Client {
             endpoints,
             caller,
         })
+    }
+
+    /// Deterministically checks that the configured credential source can mint a live identity token.
+    pub fn verify_sign_in(&self) -> Result<()> {
+        match &self.caller {
+            Caller::Invoker { invoker, user } => {
+                let access = auth::access_token(&self.agent, &self.endpoints.token, user)?;
+                auth::id_token(
+                    &self.agent,
+                    &self.endpoints.iam,
+                    &access,
+                    &self.endpoints.control,
+                    invoker,
+                )?;
+                Ok(())
+            }
+            Caller::Gcloud(signed_in) => signed_in.verify_token().map(|_| ()),
+        }
     }
 
     /// Every invoker call mints its ID token afresh. A gcloud call reuses its printed token for `GCLOUD_TOKEN_REUSE`.

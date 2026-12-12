@@ -558,6 +558,22 @@ export function ActivityPanel() {
           </div>
         )}
 
+        {snapshot?.cloud?.waitReason === "cloud_sign_in_required" && snapshot.cloud.queued > 0 && (
+          <div className="activity-blocked" role="alert" data-testid="activity-cloud-sign-in">
+            <p>
+              <strong>
+                Cloud sign-in required. {snapshot.cloud.queued} queued cloud{" "}
+                {snapshot.cloud.queued === 1 ? "task" : "tasks"} cannot start.
+              </strong>
+            </p>
+            <p>
+              Sign in to Google Cloud in a terminal (<code>gcloud auth login</code>, or{" "}
+              <code>gcloud auth application-default login</code> when using an invoker service account). The daemon
+              retries automatically once credentials are valid.
+            </p>
+          </div>
+        )}
+
         <div className="activity-sections">
           <Disclosure summary="Execution queue" count={snapshot ? runningAll.length + queued.length : "—"} className="activity-group" data-testid="activity-queue">
             {fixture && <Placeholder id="D11" />}

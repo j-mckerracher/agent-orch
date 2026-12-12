@@ -177,6 +177,7 @@ pub const USER_ONLY_METHODS: &[&str] = &[
     "cloud.github.poll",
     "cloud.github.status",
     "cloud.github.disconnect",
+    "cloud.check_sign_in",
     "cli_permissions.grant",
     "cli_permissions.revoke",
     "storage.cleanup",

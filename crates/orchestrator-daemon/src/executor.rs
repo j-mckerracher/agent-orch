@@ -316,6 +316,16 @@ impl CloudDispatchHold {
         *self.0.lock().unwrap_or_else(PoisonError::into_inner) = None;
     }
 
+    pub(crate) fn clear_if_code(&self, expected: &str) -> bool {
+        let mut guard = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if guard.is_some_and(|entry| entry.code == expected) {
+            *guard = None;
+            true
+        } else {
+            false
+        }
+    }
+
     pub(crate) fn code(&self) -> Option<&'static str> {
         self.0
             .lock()

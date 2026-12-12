@@ -283,13 +283,14 @@ describe("C1 window close and reopen", () => {
     expect(fake.live).toHaveLength(0);
     expect(host.calls.some((call) => call.command === "daemon_close")).toBe(true);
     expect(host.calls.every((call) => call.command !== "shutdown")).toBe(true);
+    const opensBeforeReopen = host.calls.filter((call) => call.command === "daemon_open").length;
 
     fake.events.push(mkEvent(3, "t1", null));
     const second = bootServices(tauriWindow(), { nativeConnector: createTauriConnector(host), storage, connection: FAST }).services;
     render(<App services={second} />);
     await healthy();
     // A new connection authenticated again and replayed authoritative state from the start.
-    expect(host.calls.filter((call) => call.command === "daemon_open")).toHaveLength(2);
+    expect(host.calls.filter((call) => call.command === "daemon_open").length).toBeGreaterThan(opensBeforeReopen);
     await waitFor(() => expect(second.connection.getSnapshot().lastSequence).toBe(3));
     expect(second.drafts.getSnapshot().registerPath).toBe("/work/unsent");
     expect(second.drafts.submitDraft("p1").objective).toBe("half-written objective");

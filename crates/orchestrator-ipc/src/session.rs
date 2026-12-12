@@ -716,7 +716,8 @@ pub(crate) fn method_capability(method: &str) -> Option<Capability> {
         | "cloud.github.connect"
         | "cloud.github.poll"
         | "cloud.github.status"
-        | "cloud.github.disconnect" => Some(Capability::Cloud),
+        | "cloud.github.disconnect"
+        | "cloud.check_sign_in" => Some(Capability::Cloud),
         "queue.snapshot" => Some(Capability::Queue),
         "workstreams.create"
         | "workstreams.list"

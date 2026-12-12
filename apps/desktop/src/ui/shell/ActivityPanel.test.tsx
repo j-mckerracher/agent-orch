@@ -890,4 +890,23 @@ describe("running task Open agent link", () => {
     expect(within(runRow).getByTestId("activity-task-open-t1")).toBeVisible();
     expect(within(runRow).getByRole("button", { name: /Stop objective of t1/ })).toBeVisible();
   });
+
+  it("alerts when queued cloud tasks are blocked on cloud sign-in", async () => {
+    const fake = liveDaemon();
+    fake.stub("queue.snapshot", {
+      as_of_sequence: 1,
+      epoch: "epoch-1",
+      limits: { max_concurrent_workers: 4, max_workers_per_project: 2 },
+      dispatch_blocked: false,
+      running: [],
+      queued: [],
+      cloud: { running: 0, queued: 2, wait_reason: "cloud_sign_in_required" },
+    });
+    const { panel } = await mountPanel(fake);
+
+    const alert = await within(panel).findByTestId("activity-cloud-sign-in");
+    expect(alert).toHaveAttribute("role", "alert");
+    expect(alert).toHaveTextContent("Cloud sign-in required. 2 queued cloud tasks cannot start.");
+    expect(alert).toHaveTextContent("gcloud auth login");
+  });
 });

@@ -1,4 +1,5 @@
 import { useEffect, type ReactNode } from "react";
+import { CloudSignInBanner } from "./ui/CloudSignInBanner";
 import { ConnectionStrip } from "./ui/ConnectionStrip";
 import { DesktopUpdates } from "./ui/DesktopUpdates";
 import { ProjectDetail } from "./ui/ProjectDetail";
@@ -73,6 +74,7 @@ function ShellHost({
       connection={
         <>
           <ConnectionStrip />
+          <CloudSignInBanner />
           <DesktopUpdates />
         </>
       }

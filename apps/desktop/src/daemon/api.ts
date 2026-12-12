@@ -110,6 +110,7 @@ import type {
   CloudGithubPollWire,
   CloudGithubRevocationWire,
   CloudGithubStatusWire,
+  CloudSignInCheckWire,
   CloudRunViewWire,
   CloudSourceExportParams,
   CloudSourceExportWire,
@@ -1199,6 +1200,15 @@ export class DaemonApi {
   /** Revokes the GitHub grant at GitHub and deletes it. User-only; needs `cloud`. Send it on a connection of its own. */
   async cloudGithubDisconnect(): Promise<CloudGithubRevocationWire> {
     return this.session.request("cloud.github.disconnect", {}, CLOUD_GITHUB_TIMEOUT_MS);
+  }
+
+  /**
+   * `cloud.check_sign_in`: deterministic check of this machine's Google Cloud sign-in. User-only; needs `cloud`.
+   * Send it on a connection of its own (`ConnectionManager.onSeparateConnection`) so a slow gcloud or ADC probe
+   * cannot block event delivery or unrelated requests.
+   */
+  async cloudCheckSignIn(): Promise<CloudSignInCheckWire> {
+    return this.session.request("cloud.check_sign_in", {}, CLOUD_GITHUB_TIMEOUT_MS);
   }
 
   /** Skills on this machine: every skill root, the skills in each, and the install history. A read; needs `skills`. */

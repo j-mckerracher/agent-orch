@@ -800,6 +800,7 @@ impl RpcHandler for DaemonApi {
             "cloud.github.poll" => self.cloud_github_poll(params),
             "cloud.github.status" => self.cloud_github_status(params),
             "cloud.github.disconnect" => self.cloud_github_disconnect(params),
+            "cloud.check_sign_in" => self.cloud_check_sign_in(params),
             "tasks.submit" => self.submit_task(params),
             "tasks.list" => self.list_tasks(params),
             "tasks.get" => self.get_task(params),

@@ -2257,6 +2257,15 @@ export interface CloudGithubRevocationWire {
   revoked_at_github: boolean | null;
 }
 
+/** `cloud.check_sign_in`: deterministic check of this machine's Google Cloud sign-in. */
+export type CloudSignInStatusWire = "not_configured" | "signed_in" | "sign_in_required" | "unreachable";
+
+export interface CloudSignInCheckWire {
+  status: CloudSignInStatusWire;
+  command?: string | null;
+  detail?: string | null;
+}
+
 /** A memory document's kind (capability `standing_approvals`, DPES-1108 phase 6). */
 export type MemoryKindWire = "preference" | "learning" | "brief" | "commitment";
 

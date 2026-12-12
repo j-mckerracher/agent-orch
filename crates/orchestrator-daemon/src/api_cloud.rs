@@ -17,7 +17,7 @@ use orchestrator_git::{
     is_safe_branch_name, release_review_worktree, reopen_review_worktree, slot_git_command,
     Released, ReviewGuard, Treehouse,
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use uuid::Uuid;
 
@@ -155,6 +155,46 @@ impl DaemonApi {
         )
         .map_err(cloud_error)?;
         Ok(export_json(&exported))
+    }
+
+    /// Deterministically checks whether this machine's Google Cloud sign-in can mint an identity token.
+    pub(super) fn cloud_check_sign_in(&self, params: Value) -> Result<Value, RpcError> {
+        require_empty_params(&params)?;
+        self.cloud_check_sign_in_with(verify_cloud_sign_in)
+    }
+
+    pub(super) fn cloud_check_sign_in_with(
+        &self,
+        verify: impl FnOnce(&CloudConfig) -> Result<(), CloudError>,
+    ) -> Result<Value, RpcError> {
+        let check = if self.config.cloud.origin.is_none() {
+            CloudSignInCheck::not_configured()
+        } else {
+            match verify(&self.config.cloud) {
+                Ok(()) => {
+                    if self
+                        .config
+                        .cloud_dispatch_hold
+                        .clear_if_code(SIGN_IN_REQUIRED)
+                    {
+                        if let Some(executor) = self.executor.as_ref() {
+                            executor.wake();
+                        }
+                    }
+                    CloudSignInCheck::signed_in()
+                }
+                Err(CloudError::Credentials(detail)) => {
+                    self.config.cloud_dispatch_hold.record(SIGN_IN_REQUIRED);
+                    CloudSignInCheck::sign_in_required(
+                        &self.config.cloud,
+                        detail,
+                        std::env::var_os("GOOGLE_APPLICATION_CREDENTIALS").is_some(),
+                    )
+                }
+                Err(_) => CloudSignInCheck::unreachable(),
+            }
+        };
+        serde_json::to_value(check).map_err(|_| RpcError::Internal)
     }
 
     /// Starts a cloud run for a queued cloud task (DPES-882 decision 008). The call names the task, and the daemon
@@ -433,6 +473,107 @@ const NOT_CONFIGURED: &str = "cloud_not_configured";
 /// The code for a caller whose Google sign-in is missing or expired. The fix is a sign-in on this machine, so the code
 /// is the whole detail.
 const SIGN_IN_REQUIRED: &str = "cloud_sign_in_required";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CloudSignInStatus {
+    NotConfigured,
+    SignedIn,
+    SignInRequired,
+    Unreachable,
+}
+
+impl CloudSignInStatus {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::NotConfigured => "not_configured",
+            Self::SignedIn => "signed_in",
+            Self::SignInRequired => "sign_in_required",
+            Self::Unreachable => "unreachable",
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct CloudSignInCheck {
+    status: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    command: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    detail: Option<String>,
+}
+
+impl CloudSignInCheck {
+    fn not_configured() -> Self {
+        Self {
+            status: CloudSignInStatus::NotConfigured.as_str(),
+            command: None,
+            detail: None,
+        }
+    }
+
+    fn signed_in() -> Self {
+        Self {
+            status: CloudSignInStatus::SignedIn.as_str(),
+            command: None,
+            detail: None,
+        }
+    }
+
+    fn sign_in_required(
+        cloud: &CloudConfig,
+        detail: String,
+        explicit_adc_override: bool,
+    ) -> Self {
+        let command = sign_in_command(cloud, &detail, explicit_adc_override);
+        Self {
+            status: CloudSignInStatus::SignInRequired.as_str(),
+            command,
+            detail: Some(detail),
+        }
+    }
+
+    fn unreachable() -> Self {
+        Self {
+            status: CloudSignInStatus::Unreachable.as_str(),
+            command: None,
+            detail: None,
+        }
+    }
+}
+
+fn sign_in_command(
+    cloud: &CloudConfig,
+    detail: &str,
+    explicit_adc_override: bool,
+) -> Option<&'static str> {
+    if detail.contains("gcloud was not found") || detail.contains("service account key files") {
+        return None;
+    }
+    if cloud.invoker.is_some() {
+        if explicit_adc_override {
+            None
+        } else {
+            Some("gcloud auth application-default login")
+        }
+    } else {
+        Some("gcloud auth login")
+    }
+}
+
+fn verify_cloud_sign_in(cloud: &CloudConfig) -> Result<(), CloudError> {
+    let origin = cloud
+        .origin
+        .as_deref()
+        .ok_or_else(|| CloudError::Refused(NOT_CONFIGURED.to_owned()))?;
+    let adc = cloud
+        .invoker
+        .as_ref()
+        .map(|_| auth::default_adc_path())
+        .transpose()?;
+    let invoker = cloud.invoker.as_deref().zip(adc.as_deref());
+    let client = Client::new(origin, invoker, cloud.bucket.as_deref())?;
+    client.verify_sign_in()
+}
 
 pub(super) fn not_configured() -> RpcError {
     RpcError::InvalidParamsDetail(NOT_CONFIGURED.to_owned())
@@ -1012,6 +1153,7 @@ impl Inner {
             .is_ok_and(|settings| settings.cloud_first)
             || self.config.cloud_run.is_err()
             || ensure_transfer_configured(&self.config.cloud).is_err()
+            || self.config.cloud_dispatch_hold.code() == Some(SIGN_IN_REQUIRED)
         {
             return placed;
         }

@@ -523,6 +523,59 @@ fn a_refused_gcloud_sign_in_sends_no_control_call() {
 }
 
 #[test]
+fn verify_sign_in_checks_gcloud_fresh_and_clears_cache_on_failure() {
+    static CALLS: AtomicUsize = AtomicUsize::new(0);
+    fn alternating_gcloud() -> Result<String, Error> {
+        match CALLS.fetch_add(1, Ordering::SeqCst) {
+            0 => Ok(GCLOUD_IDENTITY_TOKEN.to_owned()),
+            _ => Err(Error::Credentials("expired".to_owned())),
+        }
+    }
+    CALLS.store(0, Ordering::SeqCst);
+    let identity = identity_server();
+    let control = fake::serve(|_| Response::json(200, run_view("running")));
+    let client = gcloud_client(&identity, &control, alternating_gcloud);
+    client.verify_sign_in().expect("first check succeeds");
+    let second = client
+        .verify_sign_in()
+        .expect_err("second check bypasses cache and observes expiry");
+    assert!(matches!(second, Error::Credentials(_)), "got {second:?}");
+    assert_eq!(CALLS.load(Ordering::SeqCst), 2);
+}
+
+#[test]
+fn verify_sign_in_checks_invoker_token_exchange() {
+    let identity = identity_server();
+    let control = fake::serve(|_| Response::json(200, run_view("running")));
+    let client = client_for(&identity, &control);
+    client
+        .verify_sign_in()
+        .expect("invoker token exchange succeeds");
+    assert!(
+        control
+            .requests
+            .lock()
+            .expect("recorded requests")
+            .is_empty(),
+        "verify_sign_in sends no control call"
+    );
+}
+
+#[test]
+fn verify_sign_in_treats_oauth_503_as_retryable_http_not_credentials() {
+    let identity = fake::serve(|_| Response::json(503, json!({"error": "temporarily_unavailable"})));
+    let control = fake::serve(|_| Response::json(200, run_view("running")));
+    let client = client_for(&identity, &control);
+    let error = client
+        .verify_sign_in()
+        .expect_err("503 from token endpoint fails verification");
+    assert!(
+        matches!(error, Error::Http { status: 503, retryable: true, .. }),
+        "expected retryable Http 503, got {error:?}"
+    );
+}
+
+#[test]
 fn status_returns_the_service_body_on_a_200() {
     let identity = identity_server();
     let control = fake::serve(|request| {

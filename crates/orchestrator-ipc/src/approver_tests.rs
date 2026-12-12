@@ -663,6 +663,7 @@ fn the_user_only_list_is_exactly_the_reviewed_set() {
             "cloud.github.poll",
             "cloud.github.status",
             "cloud.github.disconnect",
+            "cloud.check_sign_in",
             "cli_permissions.grant",
             "cli_permissions.revoke",
             "storage.cleanup",

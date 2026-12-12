@@ -137,6 +137,12 @@ pub fn access_token(agent: &ureq::Agent, token_url: &str, user: &AuthorizedUser)
         .and_then(Value::as_str);
     match token {
         Some(token) if reply.status == 200 => Ok(transport::bearer(token)?.to_owned()),
+        _ if reply.status == 429 || (500..=599).contains(&reply.status) => Err(Error::Http {
+            status: reply.status,
+            code: format!("http_{}", reply.status),
+            message: "the token endpoint is temporarily unavailable".to_owned(),
+            retryable: true,
+        }),
         _ => Err(Error::Credentials(
             "the token endpoint did not issue an access token; sign in again with gcloud auth application-default login".to_owned(),
         )),
@@ -229,7 +235,8 @@ pub(crate) fn run_gcloud_identity_token(program: &Path) -> Result<String> {
     command.args(["auth", "print-identity-token", "--quiet"]);
     match run_bounded(&mut command, GCLOUD_TIMEOUT, GCLOUD_MAX_OUTPUT) {
         Ok(output) if output.status.success() => parse_identity_token(&output.stdout),
-        Ok(_) | Err(RunError::Timeout | RunError::Failed(_)) => Err(no_gcloud_token()),
+        Err(RunError::Timeout) => Err(Error::NoAnswer),
+        Ok(_) | Err(RunError::Failed(_)) => Err(no_gcloud_token()),
         Err(RunError::Spawn(_)) => Err(Error::Credentials(GCLOUD_MISSING.to_owned())),
     }
 }

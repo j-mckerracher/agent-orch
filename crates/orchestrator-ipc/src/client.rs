@@ -312,6 +312,11 @@ impl Client {
         self.call_feature(Capability::Cloud, "cloud.github.disconnect", json!({}))
     }
 
+    /// `cloud.check_sign_in`: deterministic check of this machine's Google Cloud sign-in.
+    pub fn cloud_check_sign_in(&mut self) -> Result<Value, IpcError> {
+        self.call_feature(Capability::Cloud, "cloud.check_sign_in", json!({}))
+    }
+
     pub fn sessions_list(&mut self, task_id: Option<&str>) -> Result<Value, IpcError> {
         self.call_feature(
             Capability::Sessions,

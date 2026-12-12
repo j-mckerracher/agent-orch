@@ -96,4 +96,16 @@ describe("DaemonApi cloud client (DPES-881)", () => {
     expect(fake.callsTo("cloud.github.status")).toEqual([{ method: "cloud.github.status", params: {} }]);
     expect(fake.callsTo("cloud.github.disconnect")).toEqual([{ method: "cloud.github.disconnect", params: {} }]);
   });
+
+  it("calls cloud.check_sign_in with empty params and returns the daemon's answer", async () => {
+    const fake = new FakeDaemon();
+    fake.stub("cloud.check_sign_in", { status: "sign_in_required", command: "gcloud auth login" });
+    const api = await apiFor(fake);
+
+    await expect(api.cloudCheckSignIn()).resolves.toEqual({
+      status: "sign_in_required",
+      command: "gcloud auth login",
+    });
+    expect(fake.callsTo("cloud.check_sign_in")).toEqual([{ method: "cloud.check_sign_in", params: {} }]);
+  });
 });

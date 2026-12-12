@@ -1,0 +1,27 @@
+/* Cloud sign-in alert row. Sits inside .shell-strip; positioning is owned by the shell. */
+.strip.cloud-signin-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+  padding: 6px 16px;
+  border-bottom: 1px solid var(--line);
+  background: var(--soft);
+  color: var(--ink);
+  font-size: 12px;
+}
+
+.strip.cloud-signin-strip .cloud-signin-copy {
+  margin: 0;
+  line-height: 1.45;
+}
+
+.strip.cloud-signin-strip .cloud-signin-error {
+  flex: 1 1 100%;
+  margin: 0;
+  padding: 4px 10px;
+  border-left: 4px solid var(--red);
+  border-radius: var(--radius-sm);
+  background: var(--red-bg);
+  line-height: 1.45;
+}

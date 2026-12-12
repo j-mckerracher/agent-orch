@@ -3095,6 +3095,27 @@ mod overflow_placement {
     }
 
     #[test]
+    fn place_cloud_first_skips_placement_while_sign_in_hold_is_active() {
+        let rig = Overflow::new();
+        rig.push_base();
+        let _ready = rig.queue_task("blocked-cloud-first", TaskKind::Implement, true);
+        rig.api
+            .store
+            .update_orchestrator_settings(&SettingsPatch {
+                cloud_first: Some(true),
+                ..SettingsPatch::default()
+            })
+            .unwrap();
+        rig.api
+            .config
+            .cloud_dispatch_hold
+            .record("cloud_sign_in_required");
+        let empty = BTreeSet::new();
+        let placed = rig.executor.inner().place_cloud_first(&empty, &empty, &empty);
+        assert!(placed.is_empty());
+    }
+
+    #[test]
     fn cloud_first_tries_eligible_proposals_without_a_local_load_hold_or_overflow_consent() {
         let rig = Overflow::new();
         rig.push_base();
@@ -3617,4 +3638,98 @@ fn manual_cloud_submit_clears_cloud_dispatch_hold() {
         .unwrap();
 
     assert_eq!(api.config.cloud_dispatch_hold.code(), None);
+}
+
+#[test]
+fn cloud_check_sign_in_returns_not_configured_without_running_check() {
+    let (_repository, _dir, mut api) = granted_repository();
+    api.config.cloud.origin = None;
+    let called = std::cell::Cell::new(false);
+    let result = api
+        .cloud_check_sign_in_with(|_| {
+            called.set(true);
+            Ok(())
+        })
+        .unwrap();
+    assert!(!called.get());
+    assert_eq!(result, json!({"status": "not_configured"}));
+}
+
+#[test]
+fn cloud_check_sign_in_records_hold_and_returns_command_for_direct_and_invoker() {
+    let (_repository, _dir, mut api) = granted_repository();
+    api.config.cloud.invoker = None;
+    let direct = api
+        .cloud_check_sign_in_with(|_| Err(CloudError::Credentials("expired".to_owned())))
+        .unwrap();
+    assert_eq!(
+        direct,
+        json!({"status": "sign_in_required", "command": "gcloud auth login", "detail": "expired"})
+    );
+    assert_eq!(
+        api.config.cloud_dispatch_hold.code(),
+        Some("cloud_sign_in_required")
+    );
+
+    api.config.cloud.invoker = Some("invoker@project.iam.gserviceaccount.com".to_owned());
+    let invoker = api
+        .cloud_check_sign_in_with(|_| Err(CloudError::Credentials("expired".to_owned())))
+        .unwrap();
+    assert_eq!(invoker["status"], "sign_in_required");
+    assert_eq!(invoker["detail"], "expired");
+    if std::env::var_os("GOOGLE_APPLICATION_CREDENTIALS").is_none() {
+        assert_eq!(invoker["command"], "gcloud auth application-default login");
+    } else {
+        assert!(invoker.get("command").is_none());
+    }
+
+    let missing_gcloud = api
+        .cloud_check_sign_in_with(|_| {
+            Err(CloudError::Credentials(
+                "gcloud was not found; install the Google Cloud SDK".to_owned(),
+            ))
+        })
+        .unwrap();
+    assert_eq!(missing_gcloud["status"], "sign_in_required");
+    assert!(missing_gcloud.get("command").is_none());
+    assert_eq!(
+        missing_gcloud["detail"],
+        "gcloud was not found; install the Google Cloud SDK"
+    );
+}
+
+#[test]
+fn cloud_check_sign_in_clears_sign_in_hold_on_success_and_preserves_other_holds() {
+    let (_repository, _dir, api) = granted_repository();
+    api.config.cloud_dispatch_hold.record("cloud_sign_in_required");
+    let ok = api.cloud_check_sign_in_with(|_| Ok(())).unwrap();
+    assert_eq!(ok, json!({"status": "signed_in"}));
+    assert_eq!(api.config.cloud_dispatch_hold.code(), None);
+
+    api.config.cloud_dispatch_hold.record("github_unreachable");
+    let ok_again = api.cloud_check_sign_in_with(|_| Ok(())).unwrap();
+    assert_eq!(ok_again, json!({"status": "signed_in"}));
+    assert_eq!(
+        api.config.cloud_dispatch_hold.code(),
+        Some("github_unreachable")
+    );
+}
+
+#[test]
+fn cloud_check_sign_in_reports_unreachable_without_setting_sign_in_hold() {
+    let (_repository, _dir, api) = granted_repository();
+    let result = api
+        .cloud_check_sign_in_with(|_| Err(CloudError::NoAnswer))
+        .unwrap();
+    assert_eq!(result, json!({"status": "unreachable"}));
+    assert_eq!(api.config.cloud_dispatch_hold.code(), None);
+}
+
+#[test]
+fn cloud_check_sign_in_rejects_unexpected_params() {
+    let (_repository, _dir, api) = granted_repository();
+    let error = api
+        .dispatch("cloud.check_sign_in", json!({"extra": true}))
+        .unwrap_err();
+    assert!(matches!(error, RpcError::InvalidParams));
 }
