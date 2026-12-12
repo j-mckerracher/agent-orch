@@ -159,7 +159,19 @@ pub const EXECUTION_TARGET_REQUIRED: &str = "execution_target is required: \"loc
 /// The harnesses, models and thinking levels the cloud protocol accepts (DPES-1296). The cloud
 /// client submits only these, and a cloud-overflow consent may name only these.
 pub const CLOUD_HARNESSES: [&str; 1] = ["deepagents"];
-pub const CLOUD_MODELS: [&str; 2] = ["gemini-3.8-flash", "gemini-4-neon"];
+pub const CLOUD_MODELS: [&str; 11] = [
+    "gemini-3.8-flash",
+    "gemini-4-neon",
+    "gemini-4-hydrogen",
+    "gemini-4-carbon",
+    "gemini-4-carbon-cyber-permissive",
+    "gemini-4-argon",
+    "gemini-3.7-flash",
+    "gemini-3.6-flash",
+    "gemini-3.5-flash-lite",
+    "gemini-3.5-flash",
+    "gemini-3.1-flash-lite",
+];
 pub const CLOUD_THINKING_LEVELS: [&str; 3] = ["low", "medium", "high"];
 
 /// Standing consent that a local task may move to the cloud when this machine is over its limits
