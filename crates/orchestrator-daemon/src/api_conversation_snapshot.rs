@@ -665,30 +665,34 @@ fn lay_out(blocks: Vec<Block>, max_bytes: usize) -> String {
     let fixed: usize = blocks.iter().map(|block| block.head.len() + 1).sum();
     let mut order: Vec<usize> = (0..blocks.len()).collect();
     order.sort_by_key(|&index| blocks[index].rank);
-    // A cut list needs room for its "and N more" line, which rank order can leave short. The first
-    // such shortfall is set aside, and the layout runs again, so every line fits.
-    let mut set_aside = 0;
-    let shown = loop {
-        let mut budget = max_bytes.saturating_sub(fixed + set_aside);
-        let mut shown = vec![0; blocks.len()];
-        let mut short = 0;
-        for &index in &order {
-            let block = &blocks[index];
+    // Reserve each cuttable list's "and N more" line up front so higher-rank lists cannot spend
+    // bytes lower-rank lists need for their overflow marker. A list that fits whole returns its
+    // reserve to the shared budget.
+    let mut reserves: Vec<usize> = blocks
+        .iter()
+        .map(|block| {
             if block.whole {
-                shown[index] = block.items.len();
-                continue;
+                0
+            } else {
+                more_len(block.total)
             }
-            let (count, owed) = fit(&block.items, block.total, &mut budget);
-            shown[index] = count;
-            if short == 0 {
-                short = owed;
-            }
+        })
+        .collect();
+    let mut budget = max_bytes.saturating_sub(fixed);
+    for reserve in &mut reserves {
+        let granted = (*reserve).min(budget);
+        *reserve = granted;
+        budget -= granted;
+    }
+    let mut shown = vec![0; blocks.len()];
+    for &index in &order {
+        let block = &blocks[index];
+        if block.whole {
+            shown[index] = block.items.len();
+            continue;
         }
-        if short == 0 || fixed + set_aside >= max_bytes {
-            break shown;
-        }
-        set_aside += short;
-    };
+        shown[index] = fit(&block.items, block.total, reserves[index], &mut budget);
+    }
     let mut lines = Vec::new();
     for (block, count) in blocks.into_iter().zip(shown) {
         let hidden = block.total.saturating_sub(count);
@@ -701,32 +705,23 @@ fn lay_out(blocks: Vec<Block>, max_bytes: usize) -> String {
     lines.join("\n")
 }
 
-/// Counts the leading items that fit in `budget` together with the "and N more" line for the rest,
-/// and takes that space from `budget`. Also returns how many bytes short that line is when items are
-/// left out and the budget cannot hold it; `lay_out` sets that aside and lays out again.
-fn fit(items: &[String], total: usize, budget: &mut usize) -> (usize, usize) {
+/// Counts the leading items that fit in `budget` (reclaiming `reserve` when every item fits).
+fn fit(items: &[String], total: usize, reserve: usize, budget: &mut usize) -> usize {
     let whole: usize = items.iter().map(|item| item.len() + 1).sum();
-    if items.len() == total && whole <= *budget {
-        *budget -= whole;
-        return (total, 0);
+    if items.len() == total && whole <= *budget + reserve {
+        *budget = *budget + reserve - whole;
+        return total;
     }
-    let reserve = more_len(total);
-    let mut used = reserve;
     let mut shown = 0;
     for item in items {
-        if used + item.len() + 1 > *budget {
+        let need = item.len() + 1;
+        if need > *budget {
             break;
         }
-        used += item.len() + 1;
+        *budget -= need;
         shown += 1;
     }
-    let short = if shown < total {
-        reserve.saturating_sub(*budget)
-    } else {
-        0
-    };
-    *budget = budget.saturating_sub(used);
-    (shown, short)
+    shown
 }
 
 fn more_line(hidden: usize) -> String {
@@ -3297,6 +3292,7 @@ mod tests {
             make_project(&store, root, root, json!({}));
         }
         set_defaults_row(&store, cloud, "direct-pr", true);
+        set_defaults_row(&store, local, "local-only", false);
         store
             .update_orchestrator_settings(&orchestrator_store::SettingsPatch {
                 cloud_first: Some(true),

@@ -3427,9 +3427,8 @@ fn register_project(layout: &Layout, chat: &mut Chat, key: &str) -> String {
         .lines()
         .find(|line| line.starts_with("- r (p-"))
         .unwrap_or_else(|| panic!("no project line in {echoed}"));
-    line.trim_start_matches("- r (")
-        .trim_end_matches(')')
-        .to_owned()
+    let rest = line.strip_prefix("- r (").unwrap();
+    rest.split(')').next().unwrap().to_owned()
 }
 
 /// Writes a task that never runs into the data directory before the daemon starts: a
