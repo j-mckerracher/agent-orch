@@ -1052,10 +1052,15 @@ impl Turn<'_> {
         projects.retain(|project| !archived.contains(&project.id));
         // A cloud-allowed repository leads, so the cut below never hides one.
         projects.sort_by_key(|project| !cloud_allowed(project.id.as_str()));
+        let disambiguators =
+            project_disambiguators(projects.iter().map(|project| project.id.as_str()));
         let rows = projects
             .into_iter()
             .map(|project| {
                 let mut row = json!({"project": project_label(&project.id)});
+                if let Some(parent) = disambiguators.get(&project.id) {
+                    row["parent"] = json!(parent);
+                }
                 if let Some(note) = root_note(self.view.project_roots.state(&project)) {
                     row["note"] = json!(note);
                 }
@@ -2521,6 +2526,90 @@ fn project_label(project_id: &str) -> String {
     let hash = Sha256::digest(project_id.as_bytes());
     let code: String = hash[..4].iter().map(|byte| format!("{byte:02x}")).collect();
     format!("{} (p-{code})", field(name, 120))
+}
+
+/// Shortest safe trailing ancestor folder label for projects whose leaf folder name collides
+/// with another listed project. Strips root and home-user prefixes so root paths and usernames
+/// are never exposed.
+fn project_disambiguators<'a>(
+    project_ids: impl IntoIterator<Item = &'a str>,
+) -> HashMap<String, String> {
+    let mut by_leaf: HashMap<&'a str, Vec<(&'a str, Vec<&'a str>)>> = HashMap::new();
+    for project_id in project_ids {
+        let segments: Vec<&str> = project_id
+            .split(['/', '\\'])
+            .filter(|part| !part.is_empty())
+            .collect();
+        let leaf = segments.last().copied().unwrap_or("repository");
+        let ancestors = safe_ancestor_segments(&segments);
+        by_leaf
+            .entry(leaf)
+            .or_default()
+            .push((project_id, ancestors));
+    }
+
+    let mut out = HashMap::new();
+    for group in by_leaf.into_values() {
+        if group.len() < 2 {
+            continue;
+        }
+        let max_depth = group
+            .iter()
+            .map(|(_, ancestors)| ancestors.len())
+            .max()
+            .unwrap_or(0);
+        if max_depth == 0 {
+            continue;
+        }
+        let mut chosen_depth = max_depth;
+        for depth in 1..=max_depth {
+            let mut seen = HashSet::new();
+            let unique = group.iter().all(|(_, ancestors)| {
+                let tail = trailing_label(ancestors, depth);
+                !tail.is_empty() && seen.insert(tail)
+            });
+            if unique {
+                chosen_depth = depth;
+                break;
+            }
+        }
+        for (id, ancestors) in group {
+            let label = trailing_label(&ancestors, chosen_depth);
+            if !label.is_empty() {
+                out.insert(id.to_owned(), field(&label, 120));
+            }
+        }
+    }
+    out
+}
+
+fn safe_ancestor_segments<'a>(segments: &[&'a str]) -> Vec<&'a str> {
+    let Some((_, ancestors)) = segments.split_last() else {
+        return Vec::new();
+    };
+    let skip = match ancestors {
+        [drive, first, _, ..]
+            if drive.len() == 2 && drive.ends_with(':') && first.eq_ignore_ascii_case("users") =>
+        {
+            3
+        }
+        [drive, ..] if drive.len() == 2 && drive.ends_with(':') => 1,
+        [first, _, ..]
+            if first.eq_ignore_ascii_case("users") || first.eq_ignore_ascii_case("home") =>
+        {
+            2
+        }
+        _ => 0,
+    };
+    ancestors.get(skip..).unwrap_or_default().to_vec()
+}
+
+fn trailing_label(ancestors: &[&str], depth: usize) -> String {
+    if ancestors.is_empty() || depth == 0 {
+        return String::new();
+    }
+    let start = ancestors.len().saturating_sub(depth);
+    ancestors[start..].join("/")
 }
 
 /// Slack for the reply envelope around a report text: the keys, the id and the flags.

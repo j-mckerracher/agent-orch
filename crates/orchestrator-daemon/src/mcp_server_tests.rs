@@ -1477,6 +1477,59 @@ fn projects_list_gives_the_code_and_label_and_never_the_root_path() {
     assert!(!body.to_string().contains("/Users"), "{body}");
 }
 
+#[test]
+fn projects_list_disambiguates_duplicate_folder_names_without_leaking_root_paths() {
+    let (_directory, store) = seeded();
+    let code_repo = "/Users/alice/Code/motif-mcao";
+    let nested_repo = "/Users/alice/agent-tools/firstmate-pstack/projects/motif-mcao";
+    let same_parent_a = "/Users/alice/team-a/work/dup-repo";
+    let same_parent_b = "/Users/alice/team-b/work/dup-repo";
+    for root in [code_repo, nested_repo, same_parent_a, same_parent_b] {
+        store
+            .register_project(&Project {
+                id: root.into(),
+                root_path: root.into(),
+                settings: json!({}),
+            })
+            .unwrap();
+    }
+    let server = start(&store, ConversationTarget::Global);
+    let mut client = authed(&server);
+
+    let body = client.body("projects_list", json!({}));
+    let projects = body["projects"].as_array().unwrap();
+    let parent_of = |root: &str| {
+        let label = project_label(root);
+        projects
+            .iter()
+            .find(|row| row["project"].as_str() == Some(label.as_str()))
+            .and_then(|row| row.get("parent"))
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+    };
+
+    assert_eq!(parent_of(SECRET_ROOT), None, "{body}");
+    assert_eq!(parent_of(code_repo).as_deref(), Some("Code"), "{body}");
+    assert_eq!(
+        parent_of(nested_repo).as_deref(),
+        Some("projects"),
+        "{body}"
+    );
+    assert_eq!(
+        parent_of(same_parent_a).as_deref(),
+        Some("team-a/work"),
+        "{body}"
+    );
+    assert_eq!(
+        parent_of(same_parent_b).as_deref(),
+        Some("team-b/work"),
+        "{body}"
+    );
+    let text = body.to_string();
+    assert!(!text.contains("/Users"), "{body}");
+    assert!(!text.contains("alice"), "{body}");
+}
+
 /// Writes a project's mode and cloud grant, as `projects.set_defaults` does.
 fn set_defaults_row(store: &SqliteStore, project_id: &str, mode: &str, cloud_execution: bool) {
     store

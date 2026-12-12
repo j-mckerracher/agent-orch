@@ -851,3 +851,26 @@ fn a_resumed_tail_read_with_an_empty_page_is_caught_up_and_stops() {
         "one request per read; an empty page is never re-requested"
     );
 }
+
+#[test]
+fn refusal_appends_protocol_detail_fields_to_http_error_message() {
+    let reply = crate::transport::Reply {
+        status: 400,
+        body: Some(json!({
+            "error": {
+                "code": "invalid_request",
+                "message": "request does not match protocol v1",
+                "detail": {
+                    "fields": ["model", "source.base_sha", "model", "bad field!", ""]
+                }
+            }
+        })),
+        headers: Vec::new(),
+    };
+
+    let error = reply.refusal();
+    assert_eq!(
+        error.to_string(),
+        "the service refused (invalid_request): request does not match protocol v1 (fields: model, source.base_sha)"
+    );
+}

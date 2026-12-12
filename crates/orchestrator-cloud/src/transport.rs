@@ -65,16 +65,48 @@ impl Reply {
                 .and_then(Value::as_str)
                 .filter(|text| !text.is_empty())
         };
+        let mut message = text("message").map_or_else(
+            || format!("the service answered HTTP {}", self.status),
+            str::to_owned,
+        );
+        if let Some(fields) = refusal_fields(error) {
+            message.push_str(" (fields: ");
+            message.push_str(&fields);
+            message.push(')');
+        }
         Error::Http {
             status: self.status,
             code: text("code").map_or_else(|| format!("http_{}", self.status), str::to_owned),
-            message: text("message").map_or_else(
-                || format!("the service answered HTTP {}", self.status),
-                str::to_owned,
-            ),
+            message,
             retryable: retryable_status(self.status),
         }
     }
+}
+
+/// Extracts bounded dotted field names from `error.detail.fields` so protocol refusals name
+/// the rejected fields without echoing arbitrary server text.
+fn refusal_fields(error: Option<&Value>) -> Option<String> {
+    const MAX_FIELDS: usize = 8;
+    const MAX_FIELD_LEN: usize = 64;
+    let items = error?.get("detail")?.get("fields")?.as_array()?;
+    let mut fields: Vec<&str> = Vec::new();
+    for item in items {
+        let Some(name) = item.as_str() else {
+            continue;
+        };
+        let valid = !name.is_empty()
+            && name.len() <= MAX_FIELD_LEN
+            && name
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'));
+        if valid && !fields.contains(&name) {
+            fields.push(name);
+            if fields.len() == MAX_FIELDS {
+                break;
+            }
+        }
+    }
+    (!fields.is_empty()).then(|| fields.join(", "))
 }
 
 /// Rate limits, pauses, and server faults are worth retrying. Any other refusal is final.
