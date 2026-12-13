@@ -168,6 +168,16 @@ export interface ErrorPresentation {
   nextStep: string;
 }
 
+export const CLOUD_SIGN_IN_REQUIRED_CODE = "cloud_sign_in_required";
+
+const CLOUD_SIGN_IN_REQUIRED: ErrorPresentation = {
+  reason: "The daemon's cloud sign-in is missing or expired.",
+  nextStep:
+    "Run gcloud auth login on this machine for CLI sign-in. " +
+    "For Application Default Credentials, renew the file set by GOOGLE_APPLICATION_CREDENTIALS if configured. " +
+    "Otherwise, run gcloud auth application-default login. Then try again.",
+};
+
 const PRESENTATION: Record<DaemonErrorKind, ErrorPresentation> = {
   auth: {
     reason: "The daemon rejected authentication.",
@@ -309,5 +319,8 @@ const PRESENTATION: Record<DaemonErrorKind, ErrorPresentation> = {
 };
 
 export function presentError(error: DaemonError): ErrorPresentation {
+  if (error.kind === "invalid-params" && error.message === CLOUD_SIGN_IN_REQUIRED_CODE) {
+    return CLOUD_SIGN_IN_REQUIRED;
+  }
   return PRESENTATION[error.kind];
 }

@@ -443,6 +443,26 @@ describe("live mode", () => {
     expect(fake.callsTo("tasks.cancel")[1].params).toMatchObject({ task_id: "t1" });
   });
 
+  it("tells the operator how to retry a cloud stop when sign-in has expired", async () => {
+    const fake = liveDaemon();
+    fake.tasks[0] = mkTask("t1", REPO, { state: "Running", placement: "cloud" });
+    fake.failNext("tasks.cancel", { code: -32602, message: "cloud_sign_in_required" });
+    const { panel, user } = await mountPanel(fake);
+    const row = await within(panel).findByTestId("activity-task-t1");
+    await user.click(within(row).getByRole("button", { name: /Stop objective of t1/ }));
+    await user.click(within(row).getByRole("button", { name: "Confirm stop" }));
+
+    const alert = await within(row).findByRole("alert");
+    expect(alert).toHaveTextContent("Stopping the task failed. The daemon's cloud sign-in is missing or expired.");
+    expect(alert).toHaveTextContent("Run gcloud auth login on this machine for CLI sign-in.");
+    expect(alert).toHaveTextContent("renew the file set by GOOGLE_APPLICATION_CREDENTIALS if configured");
+    expect(alert).toHaveTextContent("Otherwise, run gcloud auth application-default login.");
+    await user.click(within(row).getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(within(panel).getByTestId("activity-notice")).toHaveTextContent(
+      "Stop request acknowledged; the daemon now records t1 as Canceled.",
+    ));
+  });
+
   it("stops a Verifying task through tasks.cancel", async () => {
     const fake = liveDaemon();
     fake.tasks.push(mkTask("t5", REPO, { state: "Verifying" }));

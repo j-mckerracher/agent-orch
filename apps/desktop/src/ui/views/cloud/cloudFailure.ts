@@ -1,15 +1,13 @@
 import {
   AWAITING_SETTLEMENT_CODE,
   AWAITING_SETTLEMENT_NOTICE,
+  CLOUD_SIGN_IN_REQUIRED_CODE,
   presentError,
   type DaemonError,
 } from "../../../daemon/errors";
 
 /** The typed code the daemon sends when it has no cloud origin or storage bucket configured. */
 const NOT_CONFIGURED = "cloud_not_configured";
-const SIGN_IN_REQUIRED = "cloud_sign_in_required";
-const SIGN_IN_REQUIRED_TEXT =
-  "this daemon's cloud sign-in is missing or expired. Run gcloud auth login on this machine, then try again.";
 const MISSING_CONFIG =
   "this daemon has no cloud configuration. Set AGENT_ORCH_CLOUD_ORIGIN " +
   "and AGENT_ORCH_CLOUD_BUCKET, then restart it.";
@@ -24,8 +22,9 @@ export function cloudFailureText(action: string, error: DaemonError): string {
   if (error.kind === "invalid-params" && error.message === NOT_CONFIGURED) {
     return `${action} failed: ${MISSING_CONFIG}`;
   }
-  if (error.kind === "invalid-params" && error.message === SIGN_IN_REQUIRED) {
-    return `${action} failed: ${SIGN_IN_REQUIRED_TEXT}`;
+  if (error.kind === "invalid-params" && error.message === CLOUD_SIGN_IN_REQUIRED_CODE) {
+    const { reason, nextStep } = presentError(error);
+    return `${action} failed. ${reason} ${nextStep}`;
   }
   if (error.kind === "invalid-params" && error.message === AWAITING_SETTLEMENT_CODE) {
     return `${action} failed: ${AWAITING_SETTLEMENT_NOTICE}`;
