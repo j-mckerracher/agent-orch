@@ -7,7 +7,7 @@ import { useGate, useServices, useStore } from "../../services";
 import { Dialog } from "../../Dialog";
 import { Button, Pill } from "../../theme";
 import { LoadableRegion } from "../../widgets";
-import { REPOSITORY_PATH_EXAMPLE, REPOSITORY_PATH_HINT, REPOSITORY_PATH_LABEL, repositoryPathProblem } from "../../repositoryPath";
+import { isWorktreeProject, REPOSITORY_PATH_EXAMPLE, REPOSITORY_PATH_HINT, REPOSITORY_PATH_LABEL, repositoryPathProblem } from "../../repositoryPath";
 import { removalFailure, removeRepositories } from "../../repositoryRemoval";
 
 type VisibleRootState = Exclude<NonNullable<ProjectRow["root_state"]>, "linked_worktree">;
@@ -17,9 +17,8 @@ const ROOT_STATE_LABEL: Record<VisibleRootState, string> = {
   not_git: "Not a Git repository",
 };
 
-/** Linked worktrees are temporary and stay registered in the daemon, but are hidden from this list. */
 function isVisibleRepository(row: ProjectRow): row is ProjectRow & { root_state?: VisibleRootState } {
-  return row.root_state !== "linked_worktree";
+  return !isWorktreeProject(row);
 }
 
 /** A missing folder is stale, so the bulk action takes it. A folder that is not a repository is left to Delete. */
@@ -45,7 +44,8 @@ export function RepositoriesSection() {
   const [confirmFlagged, setConfirmFlagged] = useState<string[] | null>(null);
   const dialogOpen = confirmRemove !== null || confirmFlagged !== null;
   const remove = useAction();
-  const flagged = (projects.data ?? []).filter(isBulkRemovable);
+  const visible = projects.data?.filter(isVisibleRepository) ?? [];
+  const flagged = visible.filter(isBulkRemovable);
   const headingRef = useRef<HTMLHeadingElement>(null);
   const rowsRef = useRef(new Map<string, HTMLLIElement>());
   const pendingFocusRef = useRef<string | null>(null);
@@ -89,9 +89,8 @@ export function RepositoriesSection() {
   };
 
   const focusAfterRemove = (removedId: string) => {
-    const list = (projects.data ?? []).filter(isVisibleRepository);
-    const idx = list.findIndex((row) => row.id === removedId);
-    const neighbor = list[idx + 1] ?? list[idx - 1];
+    const idx = visible.findIndex((row) => row.id === removedId);
+    const neighbor = visible[idx + 1] ?? visible[idx - 1];
     // Defer focus until after Dialog unmounts so its opener-restore does not overwrite it.
     pendingFocusRef.current = neighbor ? neighbor.id : "";
   };
@@ -123,7 +122,9 @@ export function RepositoriesSection() {
   const removeFlagged = (projectIds: string[]) => {
     void remove.run("Removing…", async () => {
       // A retry reads the list as it is now, so a row another window repaired or removed since the dialog opened is left alone.
-      const targets = projectIds.filter((id) => latestRows.current.some((row) => row.id === id && isBulkRemovable(row)));
+      const targets = projectIds.filter((id) =>
+        latestRows.current.some((row) => row.id === id && isBulkRemovable(row) && isVisibleRepository(row))
+      );
       const failures = await removeRepositories(data, targets);
       const summary = `Removed ${targets.length - failures.length} of ${targets.length}.`;
       if (failures.length > 0) throw new Error(`${summary} ${failures.map(({ id, reason }) => `${basename(id)}: ${reason}`).join(" ")}`);
@@ -262,13 +263,13 @@ export function RepositoriesSection() {
         what="repositories"
         loadable={projects}
         connected={gate.connected}
-        isEmpty={(rows) => rows.filter(isVisibleRepository).length === 0}
+        isEmpty={() => visible.length === 0}
         emptyText="None yet. Add the first repository."
         onRetry={() => void data.refreshAll()}
       >
-        {(rows) => (
+        {() => (
           <ul aria-label="Registered repositories" className="ps-list">
-            {rows.filter(isVisibleRepository).map((row) => (
+            {visible.map((row) => (
               <li
                 key={row.id}
                 className="ps-project-row"

@@ -712,11 +712,13 @@ describe("Settings page, live", () => {
   });
 
   it("removes only the missing repositories after confirmation, and leaves linked worktrees and other rows registered", async () => {
+    const expiredSlot = "/work/.treehouse/repo-abcdef/1/repo";
     const { fake, services } = await connected(OPEN, (daemon) => {
       daemon.projects = [
         { id: "/work/gone", root_state: "missing" },
         { id: "/work/plain", root_state: "not_git" },
         { id: "/work/slot", root_state: "linked_worktree" },
+        { id: expiredSlot, root_state: "missing" },
         { id: "/work/healthy" },
       ];
     });
@@ -734,6 +736,7 @@ describe("Settings page, live", () => {
     expect(fake.projects.some((project) => project.id === "/work/slot")).toBe(true);
     const list = within(region).getByRole("list", { name: "Registered repositories" });
     await waitFor(() => expect(list).not.toHaveTextContent("/work/gone"));
+    expect(list).not.toHaveTextContent(expiredSlot);
     expect(list).toHaveTextContent("/work/plain");
     expect(list).toHaveTextContent("/work/healthy");
   });

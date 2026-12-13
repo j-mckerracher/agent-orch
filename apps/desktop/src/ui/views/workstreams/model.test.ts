@@ -5,7 +5,8 @@ import type { ProjectRow } from "../../../daemon/types";
 import { textDependencies } from "./graph";
 import { countStates, measured } from "../../../sources/surfaces/result";
 import type { Workstream, WorkstreamTask } from "../../../sources/surfaces/types";
-import { addableRepositories, declaredRepositories, deriveLiveGroups, filterRepositories, groupsFromSource, isRegistered, isWorktreeProject, progressOf, repositoryListState, requiredEvidence, selectableRepositories, touchedRepositories, workstreamStatus, type WsTask } from "./model";
+import { isWorktreeProject } from "../../repositoryPath";
+import { addableRepositories, declaredRepositories, deriveLiveGroups, filterRepositories, groupsFromSource, isRegistered, progressOf, repositoryListState, requiredEvidence, selectableRepositories, touchedRepositories, workstreamStatus, type WsTask } from "./model";
 
 const A = "/work/alpha";
 const B = "/work/beta";

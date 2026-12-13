@@ -8,7 +8,7 @@ import { useLastingAction } from "./lastingAction";
 import { removeRepositories } from "./repositoryRemoval";
 import { SelectionBar, setIds } from "./SelectionBar";
 import { useGate, useServices, useStore } from "./services";
-import { REPOSITORY_PATH_EXAMPLE, REPOSITORY_PATH_HINT, REPOSITORY_PATH_LABEL, repositoryPathProblem } from "./repositoryPath";
+import { isWorktreeProject, REPOSITORY_PATH_EXAMPLE, REPOSITORY_PATH_HINT, REPOSITORY_PATH_LABEL, repositoryPathProblem } from "./repositoryPath";
 import { ErrorNotice, LoadableRegion } from "./widgets";
 import { Button } from "./theme";
 
@@ -42,7 +42,7 @@ export function ProjectList() {
     // The dialog's original opener is disabled while removal runs.
     if (removal.pending) heading.current?.focus();
   }, [removal.pending]);
-  const rows = projects.data ?? [];
+  const rows = projects.data?.filter((row) => !isWorktreeProject(row)) ?? [];
   const filterable = rows.length > FILTER_THRESHOLD || filter !== "";
   const shown = filterable ? rows.filter((row) => matchesFilter(row.id, filter)) : rows;
   const selected = selection === null ? [] : shown.filter((row) => selection.has(row.id)).map((row) => row.id);
@@ -204,7 +204,7 @@ export function ProjectList() {
         what="repositories"
         loadable={projects}
         connected={gate.connected}
-        isEmpty={(rows) => rows.length === 0}
+        isEmpty={() => rows.length === 0}
         emptyText="No repositories registered."
         onRetry={() => void data.refreshAll()}
       >

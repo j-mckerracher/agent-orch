@@ -103,12 +103,28 @@ describe("S1 project list", () => {
 
   it("lists registered repositories with the full path and opens one", async () => {
     const fake = new FakeDaemon();
-    fake.projects = [{ id: REPO }];
+    fake.projects = [
+      { id: REPO },
+      { id: "/code/worktrees/service" },
+      { id: "/code/checkout", root_state: "linked_worktree" },
+      { id: "/code/.treehouse/repo-abcdef/1/repo", root_state: "missing" },
+      { id: "C:\\code\\.treehouse\\repo-abcdef\\2\\repo" },
+    ];
     const { user } = await mount(fake);
     const list = await screen.findByRole("list", { name: "Repositories" });
-    expect(within(list).getByText(REPO)).toBeInTheDocument();
-    await user.click(within(list).getByRole("button", { name: "Open" }));
+    const rows = within(list).getAllByRole("listitem");
+    expect(rows.map((row) => within(row).getByRole("code").textContent)).toEqual([REPO, "/code/worktrees/service"]);
+    const repository = rows.find((row) => within(row).queryByText(REPO))!;
+    await user.click(within(repository).getByRole("button", { name: "Open" }));
     expect(await screen.findByRole("heading", { name: "repo" })).toBeInTheDocument();
+  });
+
+  it("shows the empty repository state when only Treehouse slots are registered", async () => {
+    const fake = new FakeDaemon();
+    fake.projects = [{ id: "/code/.treehouse/repo-abcdef/1/repo", root_state: "missing" }];
+    await mount(fake);
+    expect(await screen.findByText("No repositories registered.")).toBeInTheDocument();
+    expect(screen.queryByRole("list", { name: "Repositories" })).not.toBeInTheDocument();
   });
 
   it("removes only the selected repositories after confirmation and keeps open available", async () => {
