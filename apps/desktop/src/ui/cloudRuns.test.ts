@@ -26,11 +26,13 @@ describe("cloud runs list", () => {
     ]);
   });
 
-  it("keeps a run's service state when a receipt records none", () => {
+  it("preserves the association from a submit receipt through later status reads", () => {
     const store = new CloudRunsStore();
+    store.record("run_a", "running");
+    store.record("run_a", null, "task-a");
+    expect(store.getSnapshot().runs).toEqual([{ runId: "run_a", state: "running", taskId: "task-a" }]);
     store.record("run_a", "failed");
-    store.record("run_a", null);
-    expect(store.getSnapshot().runs).toEqual([{ runId: "run_a", state: "failed" }]);
+    expect(store.getSnapshot().runs).toEqual([{ runId: "run_a", state: "failed", taskId: "task-a" }]);
   });
 });
 

@@ -84,6 +84,15 @@ impl CloudPlacement {
     }
 }
 
+/// Persisted run facts for a cloud-target task, independent of the task's local state.
+#[derive(serde::Serialize)]
+pub struct TaskCloudRun {
+    pub run_id: Option<String>,
+    pub started_at: Option<String>,
+    pub outcome_unknown: bool,
+    pub orchestrator: String,
+}
+
 /// A task placed on the cloud (DPES-1296) with the reason it was placed with, for the operator views.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlacedTask {
@@ -204,6 +213,41 @@ impl SqliteStore {
             .fetch_optional(&pool)
             .await?
             .flatten())
+        })
+    }
+
+    /// Reads the request and its journaled start together. The journal also preserves the run after request retention.
+    pub fn task_cloud_run(&self, task_id: &str) -> Result<TaskCloudRun, StoreError> {
+        let task_id = task_id.to_owned();
+        self.call(move |pool| async move {
+            let (run_id, started_at, outcome_unknown, orchestrator) =
+                sqlx::query_as::<_, (Option<String>, Option<String>, bool, String)>(
+                    "SELECT COALESCE(request.run_id, json_extract(started.payload, '$.run_id')), \
+                            started.created_at, COALESCE(request.outcome_unknown, 0), \
+                            COALESCE(workstream.title, 'Global orchestrator') \
+                     FROM (SELECT ? AS task_id) AS task \
+                     LEFT JOIN workstream_tasks AS link ON link.task_id = task.task_id \
+                     LEFT JOIN workstreams AS workstream ON workstream.id = link.workstream_id \
+                     LEFT JOIN cloud_requests AS request ON request.task_id = task.task_id \
+                     LEFT JOIN durable_events AS started ON started.sequence = ( \
+                         SELECT history.sequence FROM durable_events AS history \
+                         WHERE history.task_id = task.task_id AND history.session_id IS NULL \
+                           AND history.kind = 'task.transition' \
+                           AND json_extract(history.payload, '$.audit') = 'ExecutionStarted' \
+                           AND json_type(history.payload, '$.run_id') = 'text' \
+                           AND (request.run_id IS NULL OR json_extract(history.payload, '$.run_id') = request.run_id) \
+                         ORDER BY history.sequence DESC LIMIT 1 \
+                     )",
+                )
+                .bind(task_id)
+                .fetch_one(&pool)
+                .await?;
+            Ok(TaskCloudRun {
+                run_id,
+                started_at: started_at.map(crate::instant::utc_instant),
+                outcome_unknown,
+                orchestrator,
+            })
         })
     }
 

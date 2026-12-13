@@ -10,7 +10,7 @@ import type { ReactNode } from "react";
  * | Slot               | Region                                   | Owner item |
  * | ------------------ | ---------------------------------------- | ---------- |
  * | `activity`         | right column beside main (workspace)     | DPES-1105  |
- * | `agentsCount`      | count beside "Agents" (running tasks)    | DPES-1044  |
+ * | `agentsCount`      | count beside "Local agents"             | DPES-1044  |
  * | `reviewCount`      | count beside "Review"                    | M7-13      |
  * | `topUsage`         | top bar, usage pill                      | M7-16      |
  * | `topSearch`        | top bar, search                          | M7-16      |

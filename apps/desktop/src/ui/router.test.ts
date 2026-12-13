@@ -19,6 +19,7 @@ describe("global routes", () => {
       "#/workspace",
       "#/workstreams",
       "#/agents",
+      "#/cloud-agents",
       "#/skills",
       "#/review",
       "#/mcp",

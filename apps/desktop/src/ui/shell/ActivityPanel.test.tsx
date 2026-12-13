@@ -91,7 +91,7 @@ describe("fixture mode", () => {
   it("labels every placeholder group and shows the sample numbers", async () => {
     const { panel } = await mountPanel(null);
     await waitFor(() => expect(within(panel).getByTestId("activity-slots-value")).toHaveTextContent("20 of 24"));
-    // The card, Execution queue and Agent slots each carry one; Attention is a link and has no body to label.
+    // The card, Execution queue and Local agents each carry one.
     expect(within(panel).getAllByTestId("badge-D11").length).toBeGreaterThanOrEqual(3);
     expect(within(panel).getByTestId("activity-badge")).toHaveTextContent("—");
     expect(within(panel).getByTestId("activity-badge")).toHaveTextContent(/sample data is not counted/);
@@ -114,7 +114,7 @@ describe("fixture mode", () => {
 
   it("enables the stop menu and queue settings in the top bar in fixture mode", async () => {
     const { panel, dispatch, user, services } = await mountPanel(null);
-    await expandSection(user, panel, "Agent slots");
+    await expandSection(user, panel, "Local agents");
     expect(within(panel).queryByRole("button", { name: "Pause new dispatch" })).toBeNull();
     expect(within(panel).queryByRole("button", { name: "Stop menu" })).toBeNull();
     expect(within(panel).queryByRole("button", { name: "Queue settings" })).toBeNull();
@@ -157,17 +157,17 @@ describe("live mode", () => {
     expect(panel).not.toHaveTextContent("$26");
     await waitFor(() => expect(within(panel).queryByTestId("activity-budget")).toBeNull());
     expect(within(panel).queryAllByTestId("badge-D11")).toHaveLength(0);
-    await expandSection(user, panel, "Agent slots");
+    await expandSection(user, panel, "Local agents");
     expect(within(panel).getByTestId("activity-slots-value")).toHaveTextContent("1 of 2 slots in use · 1 available");
 
-    // Pause new dispatch toggles work_paused via settings.set and updates both the top bar and Agent slots status.
+    // Pause new dispatch updates both the top bar and Local agents status.
     expect(await within(panel).findByRole("status", { name: "Work status: running" })).toHaveTextContent("Work running");
-    expect(detailsFor(panel, "Agent slots")).not.toHaveClass("activity-group-attention-waiting");
+    expect(detailsFor(panel, "Local agents")).not.toHaveClass("activity-group-attention-waiting");
     const pauseBtn = within(dispatch).getByRole("button", { name: "Pause new dispatch" });
     expect(pauseBtn).toBeEnabled();
     await user.click(pauseBtn);
     await waitFor(() => expect(within(panel).getByRole("status", { name: "Work status: paused" })).toHaveTextContent("Work paused"));
-    expect(detailsFor(panel, "Agent slots")).toHaveClass("activity-group-attention-waiting");
+    expect(detailsFor(panel, "Local agents")).toHaveClass("activity-group-attention-waiting");
     expect(within(panel).getByTestId("activity-blocked")).toHaveTextContent("2 queued tasks cannot start.");
     expect(within(panel).getByTestId("activity-blocked-paused")).toHaveTextContent("Work is paused. Resume dispatch from the top bar to let agents start.");
     expect(fake.callsTo("settings.set")[0]?.params).toMatchObject({ work_paused: true });
@@ -175,7 +175,7 @@ describe("live mode", () => {
     await waitFor(() => expect(resumeBtn).not.toHaveAttribute("aria-busy"));
     await user.click(resumeBtn);
     await waitFor(() => expect(within(panel).getByRole("status", { name: "Work status: running" })).toHaveTextContent("Work running"));
-    expect(detailsFor(panel, "Agent slots")).not.toHaveClass("activity-group-attention-waiting");
+    expect(detailsFor(panel, "Local agents")).not.toHaveClass("activity-group-attention-waiting");
     expect(within(panel).queryByTestId("activity-blocked")).toBeNull();
     expect(fake.callsTo("settings.set")[1]?.params).toMatchObject({ work_paused: false });
 
@@ -191,7 +191,7 @@ describe("live mode", () => {
     expect(services.router.getSnapshot()).toEqual({ name: "global", view: "settings", settingsPage: "limits" });
   });
 
-  it("flashes Agent slots and names the meter holding the closed load gate", async () => {
+  it("flashes Local agents and names the meter holding the closed load gate", async () => {
     const fake = liveDaemon();
     fake.stub("settings.get", {
       load: { cpu_percent: 90, memory_percent: 85, disk_percent: 90 },
@@ -204,9 +204,9 @@ describe("live mode", () => {
       work_paused: false,
     });
     const { panel, user } = await mountPanel(fake);
-    await waitFor(() => expect(detailsFor(panel, "Agent slots")).toHaveClass("activity-group-attention-waiting"));
+    await waitFor(() => expect(detailsFor(panel, "Local agents")).toHaveClass("activity-group-attention-waiting"));
     expect(within(panel).getByTestId("activity-slots")).toHaveTextContent("1 / 2 · blocked");
-    await expandSection(user, panel, "Agent slots");
+    await expandSection(user, panel, "Local agents");
     expect(within(panel).getByTestId("activity-blocked")).toHaveTextContent("2 queued tasks cannot start.");
     expect(within(panel).getByTestId("activity-blocked-load")).toHaveTextContent(
       "The machine load gate is closed. Average disk use is just over 80% over the last minute. " +
@@ -485,7 +485,7 @@ describe("accessibility", () => {
   it("toggles a focusable group header", async () => {
     const { panel, user } = await mountPanel(null);
     await expandSection(user, panel, "Execution queue");
-    const summary = within(panel).getByText("Agent slots", { selector: "summary > .ui-disclosure-title" }).closest("summary") as HTMLElement;
+    const summary = within(panel).getByText("Local agents", { selector: "summary > .ui-disclosure-title" }).closest("summary") as HTMLElement;
     const details = summary.parentElement as HTMLDetailsElement;
     expect(details.open).toBe(false);
     summary.focus();
@@ -565,7 +565,7 @@ describe("workspace activity column", () => {
   it("collapses on Escape inside the panel and returns focus to the trigger", async () => {
     const { panel, user } = await mountPanel(null);
     const trigger = within(panel).getByRole("button", { name: /^Workspace activity/ });
-    const summary = detailsFor(panel, "Agent slots").querySelector("summary") as HTMLElement;
+    const summary = detailsFor(panel, "Local agents").querySelector("summary") as HTMLElement;
     summary.focus();
     await user.keyboard("{Escape}");
     expect(trigger).toHaveAttribute("aria-expanded", "false");
@@ -584,7 +584,7 @@ describe("workspace activity column", () => {
   it("stays open when the pointer or focus leaves it: the column never covers the conversation", async () => {
     const { panel, user } = await mountPanel(null);
     const trigger = within(panel).getByRole("button", { name: /^Workspace activity/ });
-    await user.click(detailsFor(panel, "Agent slots").querySelector("summary") as HTMLElement);
+    await user.click(detailsFor(panel, "Local agents").querySelector("summary") as HTMLElement);
     await user.click(document.body);
     (document.querySelector(".shell-topbar input") as HTMLElement).focus();
     expect(trigger).toHaveAttribute("aria-expanded", "true");
@@ -593,7 +593,7 @@ describe("workspace activity column", () => {
 
   it("starts queue, slots and every queue row collapsed", async () => {
     const { panel, user } = await mountPanel(null);
-    for (const title of ["Execution queue", "Agent slots"]) expect(detailsFor(panel, title).open).toBe(false);
+    for (const title of ["Execution queue", "Local agents", "Cloud agents"]) expect(detailsFor(panel, title).open).toBe(false);
     await expandSection(user, panel, "Execution queue");
     // Running is a labeled group, not a disclosure; its rows (and their Stop control) stay collapsed.
     expect(within(panel).getByRole("group", { name: "Running" })).toBeInTheDocument();
@@ -776,7 +776,7 @@ describe("older daemon without the low-battery fields", () => {
       return settings;
     });
     const { panel, dispatch, user } = await mountPanel(fake);
-    await expandSection(user, panel, "Agent slots");
+    await expandSection(user, panel, "Local agents");
     expect(await within(panel).findByRole("status", { name: "Work status: running" })).toHaveTextContent("Work running");
     expect(within(panel).queryByTestId("activity-blocked-battery")).toBeNull();
     expect(within(dispatch).queryByText("Paused: battery low")).toBeNull();
@@ -908,5 +908,6 @@ describe("running task Open agent link", () => {
     expect(alert).toHaveAttribute("role", "alert");
     expect(alert).toHaveTextContent("Cloud sign-in required. 2 queued cloud tasks cannot start.");
     expect(alert).toHaveTextContent("gcloud auth login");
+    expect(detailsFor(panel, "Cloud agents")).toHaveTextContent("0 running · 2 queued");
   });
 });

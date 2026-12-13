@@ -26,9 +26,8 @@
  * is open, so it never covers the conversation; for that reason a press or focus outside does not close it (no
  * `usePopover`). Escape inside the panel collapses it and returns focus to the trigger. The card grows with its
  * content and scrolls inside itself past 90% of the column height (`ActivityPanel.css`). The sections are direct
- * children of `.activity-sections`: Execution queue, Attention (a link to Review, not a disclosure), Agent slots,
- * then System Usage (`ResourceStrip`, expanded). Execution queue, Agent slots and every queue row start collapsed.
- * Agent slots flashes like Attention while queued tasks cannot start (a closed load gate or paused work), and its
+ * children of `.activity-sections`: Execution queue, Attention, Local agents, Cloud agents, then System Usage.
+ * Local agents flashes like Attention while queued tasks cannot start (a closed load gate or paused work), and its
  * body opens with the reason. This component renders no landmark.
  */
 import { useEffect, useId, useRef, useState } from "react";
@@ -622,7 +621,7 @@ export function ActivityPanel() {
           </NavLink>
 
           <Disclosure
-            summary="Agent slots"
+            summary="Local agents"
             count={`${snapshot?.slots.status === "ok" ? `${snapshot.slots.value.used} / ${snapshot.slots.value.limit}` : "not available"}${agentsBlocked ? " · blocked" : ""}`}
             className={agentsBlocked ? "activity-group activity-group-attention-waiting" : "activity-group"}
             data-testid="activity-slots"
@@ -672,6 +671,14 @@ export function ActivityPanel() {
                 {budget.text} {budget.fixture && <Placeholder id="D12" />}
               </p>
             )}
+          </Disclosure>
+          <Disclosure
+            summary="Cloud agents"
+            count={snapshot?.cloud ? `${snapshot.cloud.running} running · ${snapshot.cloud.queued} queued` : "—"}
+            className="activity-group"
+          >
+            {!snapshot?.cloud && <p className="activity-empty">Cloud queue counts are not available.</p>}
+            <NavLink to={{ name: "global", view: "cloud-agents" }}>Open Cloud agents</NavLink>
           </Disclosure>
           <ResourceStrip defaultOpen />
         </div>

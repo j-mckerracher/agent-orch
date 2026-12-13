@@ -1,8 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { mkSession, mkTask } from "../../../test/fakeDaemon";
 import { TASK_STATES } from "../../format";
-import { CLOUD_RUNS_LIMIT } from "../../cloudRuns";
-import { cloudWorkRows, latestAttempt, rowsFromDaemon, summaryLine, tabRows, TABS } from "./model";
+import { latestAttempt, rowsFromDaemon, summaryLine, tabRows, TABS } from "./model";
 
 const REPO = "/work/repo";
 
@@ -99,24 +98,12 @@ describe("agents model", () => {
     expect(latestAttempt(row!)).toEqual({ id: "a2", state: "Failed", number: 2 });
   });
 
-  it("places every daemon task on this machine", () => {
-    expect(rows.every((row) => row.location === "local")).toBe(true);
-  });
+  it("distinguishes local tasks, explicit cloud tasks and overflow tasks", () => {
+    const local = mkTask("local", REPO);
+    const explicit = mkTask("explicit", REPO);
+    explicit.contract.execution_target = "cloud";
+    const overflow = mkTask("overflow", REPO, { placement: "cloud" });
 
-  it("reads each cloud run as a cloud worker with its last state, or null, in the store's order", () => {
-    expect(
-      cloudWorkRows([
-        { runId: "run_b", state: "running" },
-        { runId: "run_a", state: null },
-      ]),
-    ).toEqual([
-      { runId: "run_b", state: "running", location: "cloud" },
-      { runId: "run_a", state: null, location: "cloud" },
-    ]);
-  });
-
-  it("keeps every run of a full run list", () => {
-    const runs = Array.from({ length: CLOUD_RUNS_LIMIT }, (_, n) => ({ runId: `run_${n}`, state: "running" }));
-    expect(cloudWorkRows(runs).map((row) => row.runId)).toEqual(runs.map((run) => run.runId));
+    expect(rowsFromDaemon([local, explicit, overflow], [], []).map((row) => row.location)).toEqual(["local", "cloud", "cloud"]);
   });
 });

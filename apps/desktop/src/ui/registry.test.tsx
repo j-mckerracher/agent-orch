@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import App from "../App";
 import { createServices } from "./createServices";
 import { ambientBackgroundRegistration, appGlobalViews, appShellSlots } from "./registry";
-import type { GlobalView, Route } from "./router";
+import { GLOBAL_VIEWS, type GlobalView, type Route } from "./router";
 
 beforeEach(() => {
   // The ambient layer is on by default and jsdom has no 2D canvas; it draws nothing here.
@@ -16,19 +16,18 @@ afterEach(() => {
   window.localStorage.clear();
 });
 
-const VIEWS: GlobalView[] = ["workspace", "workstreams", "agents", "skills", "review", "mcp", "settings"];
 // System Usage sits on the Limits page of Settings and in the Workspace activity column.
 const route = (view: GlobalView): Route => ({ name: "global", view, ...(view === "settings" ? { settingsPage: "limits" } : {}) });
 
 describe("M7 wiring", () => {
   it("registers a view for every global route and fills every shell slot", () => {
-    expect(Object.keys(appGlobalViews).sort()).toEqual([...VIEWS].sort());
+    expect(Object.keys(appGlobalViews).sort()).toEqual([...GLOBAL_VIEWS].sort());
     for (const slot of ["activity", "topUsage", "topSearch", "topNeedYou", "topDispatch"] as const) {
       expect(appShellSlots[slot], slot).toBeTruthy();
     }
   });
 
-  it.each(VIEWS)("renders %s instead of the placeholder, with the wired shell regions", async (view) => {
+  it.each(GLOBAL_VIEWS)("renders %s instead of the placeholder, with the wired shell regions", async (view) => {
     const services = createServices({ initialRoute: route(view) });
     render(<App services={services} shellSlots={appShellSlots} globalViews={appGlobalViews} />);
     expect(screen.queryByTestId(`global-view-${view}`)).not.toBeInTheDocument();

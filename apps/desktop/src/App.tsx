@@ -15,7 +15,8 @@ import type { ShellSlots } from "./ui/shell/slots";
 const GLOBAL_VIEW_TITLES: Record<GlobalView, string> = {
   workspace: "Orchestrator Workspace",
   workstreams: "Workstreams",
-  agents: "Agents & Sessions",
+  agents: "Local agents",
+  "cloud-agents": "Cloud Agents",
   skills: "Skills",
   review: "Review & Decisions",
   mcp: "MCP",

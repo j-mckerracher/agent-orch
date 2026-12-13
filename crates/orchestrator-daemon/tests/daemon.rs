@@ -8,6 +8,7 @@ use orchestrator_core::contract::{
     AutonomyPolicy, DeliveryPolicy, TaskContract, TaskKind, VerificationPolicy,
 };
 use orchestrator_core::records::Project;
+use orchestrator_core::task::{TaskEvent, WaitReason};
 use orchestrator_ipc::{ApproverSecret, Capability, Client, IpcError, DEFAULT_IO_TIMEOUT};
 use orchestrator_store::{SqliteStore, Store};
 use serde_json::json;
@@ -414,6 +415,81 @@ fn blocker_contract() -> TaskContract {
         execution_target: Some(orchestrator_core::contract::ExecutionTarget::Local),
         title: None,
     }
+}
+
+#[test]
+fn recent_task_events_returns_only_the_newest_rows_without_a_session() {
+    let dir = TempDir::new().unwrap();
+    let store = SqliteStore::new(&dir.path().join("store.sqlite")).unwrap();
+    store
+        .register_project(&Project {
+            id: "project-1".into(),
+            root_path: "/private/project-root".into(),
+            settings: json!({}),
+        })
+        .unwrap();
+    let mut contract = blocker_contract();
+    contract.id = "cloud-task".into();
+    contract.execution_target = Some(orchestrator_core::contract::ExecutionTarget::Cloud);
+    store
+        .create(
+            &contract,
+            &seed::assignment_for(&contract, seed::NO_REPO_BASE),
+        )
+        .unwrap();
+    let id = &contract.id;
+    store.transition(id, TaskEvent::Admit).unwrap();
+    store.transition(id, TaskEvent::ExecutionStarted).unwrap();
+    for _ in 0..130 {
+        store
+            .transition(
+                id,
+                TaskEvent::WorkerWaiting {
+                    reason: WaitReason::Blocker,
+                },
+            )
+            .unwrap();
+        store.transition(id, TaskEvent::ResumeStarted).unwrap();
+    }
+    store.transition(id, TaskEvent::CandidateReady).unwrap();
+    store.transition(id, TaskEvent::VerificationNotRun).unwrap();
+    let other_task = blocker_contract();
+    store
+        .create(
+            &other_task,
+            &seed::assignment_for(&other_task, seed::NO_REPO_BASE),
+        )
+        .unwrap();
+    drop(store);
+
+    let mut daemon = Daemon::start(dir.path());
+    wait_for_ipc(dir.path(), &mut daemon);
+    let mut client = Client::connect(dir.path()).unwrap();
+    let tail = client.tasks_recent_events(id).unwrap();
+    let events = tail.as_array().unwrap();
+    assert_eq!(
+        events
+            .iter()
+            .map(|event| event["audit"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        [
+            "VerificationNotRun",
+            "CandidateRecorded",
+            "ExecutionResumed",
+            "WorkerBlocked",
+            "ExecutionResumed",
+            "WorkerBlocked",
+        ],
+    );
+    assert_eq!(events[0]["kind"], "task.transition");
+    assert!(events[0]["sequence"].as_i64().unwrap() > 256);
+    assert!(events[0]["created_at"].as_str().unwrap().ends_with('Z'));
+    assert!(matches!(
+        client.tasks_recent_events("unknown-task"),
+        Err(IpcError::NotFound)
+    ));
+    client.shutdown().unwrap();
+    assert!(daemon.finish().status.success());
 }
 
 #[test]

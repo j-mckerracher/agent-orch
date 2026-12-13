@@ -3313,15 +3313,56 @@ mod overflow_placement {
         let overflow = Overflow::new();
         overflow.push_base();
         let id = overflow.queued_task("restart");
+        let assert_task_view = |state: &str, cloud_run: &Value| {
+            let task = overflow
+                .api
+                .dispatch("tasks.get", json!({"task_id": id}))
+                .unwrap();
+            let tasks = overflow.api.dispatch("tasks.list", Value::Null).unwrap();
+            let listed = tasks
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|task| task["contract"]["id"].as_str() == Some(id.as_str()))
+                .unwrap();
+            for row in [&task, listed] {
+                assert_eq!(row["state"], state);
+                assert_eq!(row.get("cloud_run"), Some(cloud_run));
+            }
+        };
+        assert_task_view("Queued", &Value::Null);
+
         overflow.close_gate_until(overflow.start + Duration::from_secs(240));
         overflow.place(&id);
-        // The worker minted its request id, and the daemon stopped before the first send.
+        let queued = json!({
+            "run_id": null,
+            "started_at": null,
+            "outcome_unknown": false,
+            "orchestrator": "Global orchestrator",
+        });
+        assert_task_view("Queued", &queued);
+
+        // The daemon stopped before it knew whether the first send landed.
         let minted = submit::new_request_id();
         overflow
             .api
             .store
             .ensure_cloud_request(&id, &minted)
             .unwrap();
+        overflow
+            .api
+            .store
+            .set_cloud_outcome_unknown(&id, true)
+            .unwrap();
+        assert_task_view(
+            "Queued",
+            &json!({
+                "run_id": null,
+                "started_at": null,
+                "outcome_unknown": true,
+                "orchestrator": "Global orchestrator",
+            }),
+        );
 
         // A restart keeps only what the store holds: the placement and the request row. A second placement of the
         // task loses the compare-and-set, and the submit below replays the stored request id.
@@ -3346,6 +3387,37 @@ mod overflow_placement {
             overflow.api.store.cloud_run_id(&id).unwrap().as_deref(),
             Some(RUN_ID)
         );
+        let started = overflow
+            .api
+            .store
+            .task_events_after(&id, 0, 100)
+            .unwrap()
+            .into_iter()
+            .find(|event| event.payload["audit"] == "ExecutionStarted")
+            .unwrap();
+        let run = json!({
+            "run_id": RUN_ID,
+            "started_at": started.created_at,
+            "outcome_unknown": false,
+            "orchestrator": "Global orchestrator",
+        });
+        assert_task_view("Running", &run);
+        overflow
+            .api
+            .store
+            .record_cloud_candidate(&id, RUN_ID, &overflow.base)
+            .unwrap();
+        assert_task_view("Verifying", &run);
+        overflow.api.store.cancel_verifying_task(&id).unwrap();
+        assert_eq!(
+            overflow
+                .api
+                .store
+                .release_finished_cloud_requests(10)
+                .unwrap(),
+            1
+        );
+        assert_task_view("Cancelled", &run);
     }
 
     #[test]

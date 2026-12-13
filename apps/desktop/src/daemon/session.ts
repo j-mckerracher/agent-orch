@@ -52,6 +52,7 @@ const METHOD_CAPABILITY: Record<string, Capability> = {
   "tasks.submit": "tasks",
   "tasks.list": "tasks",
   "tasks.get": "tasks",
+  "tasks.recent_events": "tasks",
   "tasks.cancel": "tasks",
   "tasks.archive": "tasks",
   "tasks.discard": "tasks",

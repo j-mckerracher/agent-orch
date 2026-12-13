@@ -171,6 +171,10 @@ export function decisionCountText(count: number, more: boolean): string {
   return more ? `${count}+` : String(count);
 }
 
+export function isCloudTask(task: TaskRecord): boolean {
+  return task.placement === "cloud" || task.contract.execution_target === "cloud";
+}
+
 /**
  * Local-only filter semantics (no server filter parameter exists).
  * - blocked: not yet running, and a dependency in this list has not succeeded

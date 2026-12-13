@@ -156,7 +156,7 @@
   padding: 0 4px 12px 18px;
 }
 
-/* The reason no queued task starts, first in Agent slots, in the amber of its flashing row. */
+/* The reason no queued task starts, in the amber of the flashing Local agents row. */
 .activity-blocked {
   margin: 4px 0 8px;
   padding: 8px;

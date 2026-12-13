@@ -5,10 +5,10 @@ import { stallText, taskStateLabel } from "../../format";
 import type { QueueWait } from "../../../sources/surfaces/types";
 import { QueueWaitNote, useQueueWaits } from "../../QueueWaitNote";
 import { TaskPermissionBadge, ToolsNotice } from "../../TaskPermission";
-import { Button, EmptyState, Pill } from "../../theme";
+import { EmptyState, Pill } from "../../theme";
 import { WsTabs } from "../workstreams/WsTabs";
 import { LoadRegion, stateTone } from "./common";
-import { CLOUD_WORKER_PAGE_SIZE, type CloudWorkRow, LOCATION_LABEL, latestAttempt, tabRows, TABS, type TaskTab, type WorkRow } from "./model";
+import { LOCATION_LABEL, latestAttempt, tabRows, TABS, type TaskTab, type WorkRow } from "./model";
 import type { Load } from "./useAgentsData";
 
 const EMPTY_TEXT: Record<TaskTab, string> = {
@@ -78,64 +78,14 @@ function TaskRows({ tab, rows, live, query, onOpen }: { tab: TaskTab; rows: Work
   );
 }
 
-/** Local filter over a cloud worker's run id, state and location, like the task filter. */
-function matchesCloudQuery(row: CloudWorkRow, query: string): boolean {
-  const needle = query.trim().toLowerCase();
-  if (needle === "") return true;
-  return [row.runId, row.state ?? "", LOCATION_LABEL[row.location]].some((text) => text.toLowerCase().includes(needle));
-}
-
-function CloudWorkerRow({ row }: { row: CloudWorkRow }) {
-  return (
-    <div className="ws-row-card" data-testid="agents-cloud-row">
-      <span className="ws-dot" data-tone="neutral" aria-hidden="true" />
-      <span className="ws-row-main">
-        <span className="ws-row-name">{row.runId}</span>
-        <small>{row.state ?? "state not checked"}</small>
-      </span>
-      <Pill tone="neutral">{LOCATION_LABEL[row.location]}</Pill>
-    </div>
-  );
-}
-
-/** Cloud workers beneath the task tabs: one page at a time, read-only, since a run is opened under Cloud runs. */
-function CloudWorkers({ rows, query }: { rows: CloudWorkRow[]; query: string }) {
-  const [shown, setShown] = useState(CLOUD_WORKER_PAGE_SIZE);
-  if (rows.length === 0) return null;
-  const list = rows.filter((row) => matchesCloudQuery(row, query));
-  return (
-    <section className="agents-cloud" aria-label="Cloud workers">
-      <h3>{`Cloud workers ${rows.length}`}</h3>
-      {list.length === 0 ? (
-        <EmptyState title="No cloud workers match the filter." />
-      ) : (
-        <ul className="ws-items" aria-label="Cloud worker list">
-          {list.slice(0, shown).map((row) => (
-            <li key={row.runId}>
-              <CloudWorkerRow row={row} />
-            </li>
-          ))}
-        </ul>
-      )}
-      {list.length > shown && (
-        <Button onClick={() => setShown(shown + CLOUD_WORKER_PAGE_SIZE)}>
-          {`Show ${Math.min(CLOUD_WORKER_PAGE_SIZE, list.length - shown)} more`}
-        </Button>
-      )}
-    </section>
-  );
-}
-
 export function TaskList({
   work,
   live,
-  cloud,
   onOpen,
   onRetry,
 }: {
   work: Load<WorkRow[]>;
   live: boolean;
-  cloud: CloudWorkRow[];
   onOpen: (id: string) => void;
   onRetry: () => void;
 }) {
@@ -168,17 +118,6 @@ export function TaskList({
           )
         }
       </LoadRegion>
-      {cloud.length > 0 && (work.status !== "ready" || work.data.length === 0) && (
-        <input
-          type="search"
-          className="ws-search"
-          aria-label="Filter tasks or agents"
-          placeholder="Filter tasks or agents"
-          value={query}
-          onChange={(event) => setQuery(event.target.value)}
-        />
-      )}
-      <CloudWorkers rows={cloud} query={query} />
     </>
   );
 }

@@ -41,6 +41,7 @@ const cloudSubmission = (taskId: string) => ({ task_id: taskId });
 
 const ROWS: Row[] = [
   row("tasksGet", "tasks.get", (a) => a.tasksGet(FX), (a) => a.tasksGet(REAL)),
+  row("tasksRecentEvents", "tasks.recent_events", (a) => a.tasksRecentEvents(FX), (a) => a.tasksRecentEvents(REAL)),
   row("tasksSubmit", "tasks.submit", (a) => a.tasksSubmit("k", submission(FX, null, [])), (a) => a.tasksSubmit("k", submission("/p", null, []))),
   row("tasksCancel", "tasks.cancel", (a) => a.tasksCancel(FX, "k"), (a) => a.tasksCancel(REAL, "k")),
   row("tasksArchive", "tasks.archive", (a) => a.tasksArchive([REAL, FX], "k"), (a) => a.tasksArchive([REAL], "k")),

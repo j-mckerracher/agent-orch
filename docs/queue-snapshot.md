@@ -127,7 +127,7 @@ launch.
 Task lists show a short wait reason beside each Queued task's state, so the
 explanation does not depend on opening the task or finding the activity
 sidebar: the repository page's Tasks tab, the Workstreams task table and
-**Activity** tab, and the **Queued** tab of Agents & Sessions. Examples are
+**Activity** tab, and the **Queued** tab of **Local agents**. Examples are
 "Waiting for disk space (89% used)", "All 2 worker slots in use", "Waiting
 for t-q" and "Restart gate blocking launches". A list reads
 `queue.snapshot` only while it shows a Queued row and never for fixture data,
@@ -136,15 +136,20 @@ read removes the summaries rather than leaving a stale reason, and a daemon
 without `queue.snapshot` shows "Wait reason unavailable". The summaries are not
 live regions; the task page gives the full reason and next step.
 
-**Agent slots** in the Workspace activity panel pulses amber, the same way
+**Local agents** in the Workspace activity panel pulses amber, the same way
 **Attention** does, while at least one task is queued and dispatch cannot
 start it: the machine load gate is closed, or dispatch is paused. The reason
 comes from `settings.get`'s polled `gate.hold` (meter, one-minute mean,
 reopen level), not from `queue.snapshot`, because the queue snapshot refreshes
 only on task events and can go stale while a gate opens or closes. Expanding
-Agent slots shows the reason first: which meter holds the gate, its current
+**Local agents** shows the reason first: which meter holds the gate, its current
 average, and the level the gate waits for before it reopens, or that dispatch
 is paused.
+
+**Cloud agents** in Workspace activity shows running and queued cloud tasks
+when the daemon reports the counts. Open **Cloud agents** for a run's service
+status, the task's verification status, logs, and evidence. A completed cloud
+run can still be waiting on local verification.
 
 The snapshot describes scheduler eligibility, not a launch guarantee.
 `dispatch_pending` therefore does not promise that the next pass will launch

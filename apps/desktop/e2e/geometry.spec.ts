@@ -142,7 +142,7 @@ for (const { width, height } of separationSizes) {
     await expect(connectionToggle).toHaveAttribute("aria-expanded", "false");
     await expect(sidebarToggle).toHaveAttribute("aria-expanded", "true");
     await page.getByRole("navigation", { name: "Primary views" })
-      .getByRole("link", { name: /^Agents/ })
+      .getByRole("link", { name: /^Local agents/ })
       .click();
     await expect(page).toHaveURL(/#\/agents$/);
     await expect(sidebar).toBeVisible();
@@ -283,7 +283,7 @@ test("top-bar dispatch controls receive pointer input and activate at 760 CSS px
 });
 
 const censusRoutes = [
-  "#/workspace", "#/workstreams", "#/agents", "#/review", "#/projects",
+  "#/workspace", "#/workstreams", "#/agents", "#/cloud-agents", "#/review", "#/projects",
   "#/settings", "#/settings?page=limits", "#/settings?page=permissions", "#/settings?page=orchestrator",
   "#/settings?page=repositories", "#/settings?page=notifications", "#/settings?page=appearance",
   "#/project/fixture%3Aproject-alpha", "#/project/fixture%3Aproject-alpha/tasks/open",
@@ -357,7 +357,7 @@ test("Back and Forward traverse canonical and non-canonical routes", async ({ pa
     await expect(page).toHaveURL(/#\/agents$/);
     await page.goForward();
     await expect(page).toHaveURL(new RegExp(canonical + "$"));
-    await page.getByRole("navigation", { name: "Primary views" }).getByRole("link", { name: /^Agents/ }).click();
+    await page.getByRole("navigation", { name: "Primary views" }).getByRole("link", { name: /^Local agents/ }).click();
     await expect(page).toHaveURL(/#\/agents$/);
   }
   // The old project review hash redirects to the Review view, so it is read back as that route.
@@ -402,7 +402,7 @@ test("keyboard Tab census, reverse traversal and skip link", async ({ page }) =>
     await page.getByRole("link", { name: "Skip to main content" }).focus();
     await page.keyboard.press("Enter");
     await expect(page.locator("#shell-main")).toBeFocused();
-    await page.getByRole("navigation", { name: "Primary views" }).getByRole("link", { name: /^Agents/ }).focus();
+    await page.getByRole("navigation", { name: "Primary views" }).getByRole("link", { name: /^Local agents/ }).focus();
     await page.keyboard.press("Enter");
     await expect(page).toHaveURL(/#\/agents$/);
   }

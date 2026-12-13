@@ -98,6 +98,9 @@ impl Client {
     pub fn tasks_get(&mut self, _: &str) -> Result<Value, IpcError> {
         Err(IpcError::Unsupported)
     }
+    pub fn tasks_recent_events(&mut self, _: &str) -> Result<Value, IpcError> {
+        Err(IpcError::Unsupported)
+    }
     pub fn tasks_cancel(&mut self, _: &str, _: &str) -> Result<Value, IpcError> {
         Err(IpcError::Unsupported)
     }

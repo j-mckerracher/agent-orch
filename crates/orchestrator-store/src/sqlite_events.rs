@@ -4,6 +4,7 @@
 //! A page is bounded so a slow subscriber cannot retain unbounded memory.
 //! Updated: 2026-11-08T17:19:10+00:00.
 
+use orchestrator_core::task::AuditEvent;
 use serde_json::Value;
 use sqlx::Row;
 
@@ -22,6 +23,15 @@ pub struct StreamEvent {
     pub kind: String,
     pub payload: Value,
     pub created_at: String,
+}
+
+/// Timestamped activity metadata, without arbitrary journal payloads.
+#[derive(Debug, serde::Serialize)]
+pub struct RecentTaskEvent {
+    pub sequence: i64,
+    pub kind: String,
+    pub created_at: String,
+    pub audit: Option<AuditEvent>,
 }
 
 /// Result of claiming a persistent idempotency key.
@@ -94,6 +104,51 @@ impl SqliteStore {
             rows.into_iter().map(decode_event).collect()
         })
     }
+
+    /// Reads a task's newest journal events, with or without a local session.
+    pub fn recent_task_events(
+        &self,
+        task_id: &str,
+        limit: usize,
+    ) -> Result<Vec<RecentTaskEvent>, StoreError> {
+        crate::sqlite_ops::validate_task_id(task_id)?;
+        validate_page(0, limit)?;
+        let task_id = task_id.to_owned();
+        let limit = i64::try_from(limit).map_err(|_| StoreError::InvalidEventLimit)?;
+        self.call_read(move |pool| async move {
+            let rows = sqlx::query(
+                "SELECT sequence, kind, created_at, \
+                 CASE WHEN kind = 'task.transition' THEN payload -> '$.audit' END AS audit \
+                 FROM durable_events WHERE task_id = ? ORDER BY sequence DESC LIMIT ?",
+            )
+            .bind(&task_id)
+            .bind(limit)
+            .fetch_all(&pool)
+            .await?;
+            if rows.is_empty() {
+                let exists =
+                    sqlx::query_scalar::<_, bool>("SELECT EXISTS (SELECT 1 FROM tasks WHERE id = ?)")
+                        .bind(&task_id)
+                        .fetch_one(&pool)
+                        .await?;
+                if !exists {
+                    return Err(StoreError::NotFound(task_id));
+                }
+            }
+            rows.into_iter()
+                .map(|row| {
+                    let audit: Option<String> = row.try_get("audit")?;
+                    Ok(RecentTaskEvent {
+                        sequence: row.try_get("sequence")?,
+                        kind: row.try_get("kind")?,
+                        created_at: crate::instant::instant(&row, "created_at")?,
+                        audit: audit.and_then(|value| serde_json::from_str(&value).ok()),
+                    })
+                })
+                .collect()
+        })
+    }
+
     /// Returns the current global event cursor, or zero for an empty journal.
     pub fn latest_event_sequence(&self) -> Result<i64, StoreError> {
         self.call_read(|pool| async move {

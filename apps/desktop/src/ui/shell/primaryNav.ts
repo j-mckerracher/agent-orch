@@ -24,7 +24,7 @@ export function getAriaKeyShortcuts(digit: number, platform: Platform): string {
 }
 
 export interface PrimaryNavItem {
-  id: "workspace" | "repositories" | "agents" | "skills" | "review" | "mcp" | "settings";
+  id: "workspace" | "repositories" | "agents" | "cloud-agents" | "skills" | "review" | "mcp" | "settings";
   label: string;
   digit: number;
   icon: string;
@@ -52,12 +52,20 @@ export const PRIMARY_NAV_ITEMS: readonly PrimaryNavItem[] = [
   },
   {
     id: "agents",
-    label: "Agents",
+    label: "Local agents",
     digit: 3,
     icon: "☷",
     to: { name: "global", view: "agents" },
     isCurrent: (route) => route.name === "global" && route.view === "agents",
     trailingSlot: "agentsCount",
+  },
+  {
+    id: "cloud-agents",
+    label: "Cloud agents",
+    digit: 8,
+    icon: "☁",
+    to: { name: "global", view: "cloud-agents" },
+    isCurrent: (route) => route.name === "global" && route.view === "cloud-agents",
   },
   {
     id: "skills",
@@ -131,17 +139,8 @@ export function handlePrimaryNavEvent(
     if (!event.ctrlKey || event.metaKey) return false;
   }
 
-  // Parse digit 1..7
-  let digit: number | null = null;
-  if (event.key >= "1" && event.key <= "7") {
-    digit = parseInt(event.key, 10);
-  } else if (/^(?:Digit|Numpad)([1-7])$/.test(event.code)) {
-    digit = parseInt(event.code.replace(/^(?:Digit|Numpad)/, ""), 10);
-  }
-
-  if (digit === null || digit < 1 || digit > 7) return false;
-
-  const item = PRIMARY_NAV_ITEMS.find((navItem) => navItem.digit === digit);
+  const digit = /^[1-9]$/.test(event.key) ? event.key : /^(?:Digit|Numpad)([1-9])$/.exec(event.code)?.[1];
+  const item = PRIMARY_NAV_ITEMS.find((navItem) => String(navItem.digit) === digit);
   if (!item) return false;
 
   // Valid match: preventDefault and navigate through router

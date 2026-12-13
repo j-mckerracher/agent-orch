@@ -1,7 +1,6 @@
 /**
- * DPES-881 cloud runs for the Agents view: the runs this app session submitted or opened (newest first) with the last
- * state seen for each, and the submit form's text. The daemon has no run list, so a restart empties the list; a run
- * can still be opened by id. Every list and log window is bounded.
+ * DPES-881 cloud runs submitted or opened this session, newest first, and the submit form's text.
+ * Cloud Agents combines this session list with the daemon's durable task records.
  */
 import { Store } from "../daemon/store";
 import type { CloudLogsWire } from "../daemon/types";
@@ -17,6 +16,8 @@ export interface CloudRunEntry {
   runId: string;
   /** The last state the service reported; `null` until one is known. */
   state: string | null;
+  /** Joins a submit receipt to its task before the next task list arrives. */
+  taskId?: string;
 }
 
 /** The submit form's text, one string per field. The daemon derives every other submit value. */
@@ -40,12 +41,19 @@ export class CloudRunsStore extends Store<CloudRunsSnapshot> {
   }
 
   /** Records a run's last state. A run not yet listed goes to the top; a listed run keeps its place. */
-  record = (runId: string, state: string | null): void => {
+  record = (runId: string, state: string | null, taskId?: string): void => {
     const { runs } = this.getSnapshot();
-    if (runs.some((run) => run.runId === runId)) {
-      this.update({ runs: runs.map((run) => (run.runId === runId ? { runId, state: state ?? run.state } : run)) });
+    const existing = runs.find((run) => run.runId === runId);
+    if (existing) {
+      const nextState = state ?? existing.state;
+      if (nextState === existing.state && (taskId === undefined || taskId === existing.taskId)) return;
+      this.update({
+        runs: runs.map((run) => run === existing
+          ? { ...run, state: nextState, ...(taskId === undefined ? {} : { taskId }) }
+          : run),
+      });
     } else {
-      this.update({ runs: [{ runId, state }, ...runs].slice(0, CLOUD_RUNS_LIMIT) });
+      this.update({ runs: [{ runId, state, ...(taskId === undefined ? {} : { taskId }) }, ...runs].slice(0, CLOUD_RUNS_LIMIT) });
     }
   };
 

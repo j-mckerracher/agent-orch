@@ -4,9 +4,7 @@ import { DaemonError } from "../../../daemon/errors";
 import { FakeDaemon, mkEvent, mkSession, mkTask } from "../../../test/fakeDaemon";
 import App from "../../../App";
 import { createServices } from "../../createServices";
-import { CLOUD_RUNS_LIMIT } from "../../cloudRuns";
 import { mountAgents } from "./harness";
-import { CLOUD_WORKER_PAGE_SIZE } from "./model";
 import { agentsGlobalViews } from "./register";
 
 const REPO = "/work/repo";
@@ -57,7 +55,7 @@ describe("Agents, the task list", () => {
     await liveView();
     expect(screen.getAllByRole("main")).toHaveLength(1);
     const main = within(screen.getByRole("main"));
-    expect(main.getByRole("heading", { level: 1, name: "Agents" })).toBeInTheDocument();
+    expect(main.getByRole("heading", { level: 1, name: "Local agents" })).toBeInTheDocument();
     expect(main.getByText("1 running · 1 queued")).toBeInTheDocument();
     expect(main.queryByText(/Execution inventory/)).not.toBeInTheDocument();
     expect(main.queryByText(/running session\(s\)/)).not.toBeInTheDocument();
@@ -308,7 +306,7 @@ describe("Agents, the task view", () => {
     expect(screen.queryByRole("tablist", { name: "Task status" })).not.toBeInTheDocument();
     expect(services.router.getSnapshot()).toEqual({ name: "global", view: "agents", taskId: "t-run" });
 
-    await user.click(detail.getByRole("button", { name: /Agents/ }));
+    await user.click(detail.getByRole("button", { name: "Local agents" }));
     expect(await screen.findByRole("tab", { name: "Running 1" })).toBeInTheDocument();
     expect(services.router.getSnapshot()).toEqual({ name: "global", view: "agents" });
   });
@@ -318,7 +316,7 @@ describe("Agents, the task view", () => {
     let detail = within(await openTask(user, "t-run"));
     await user.click(detail.getByRole("tab", { name: "Event feed" }));
     expect(detail.getByRole("tab", { name: "Event feed" })).toHaveAttribute("aria-selected", "true");
-    await user.click(detail.getByRole("button", { name: /Agents/ }));
+    await user.click(detail.getByRole("button", { name: "Local agents" }));
     detail = within(await openTask(user, "t-run"));
     expect(detail.getByRole("tab", { name: "Chat" })).toHaveAttribute("aria-selected", "true");
     expect(detail.getByRole("tab", { name: "Event feed" })).toHaveAttribute("aria-selected", "false");
@@ -463,7 +461,7 @@ describe("Agents, the task view", () => {
     it("keeps the unsent draft of a task when its window is closed and opened again", async () => {
       const { user, box, services } = await openWaiting(waiting());
       await user.type(box, "Half a thought");
-      await user.click(within(screen.getByTestId("agents-detail")).getByRole("button", { name: /Agents/ }));
+      await user.click(within(screen.getByTestId("agents-detail")).getByRole("button", { name: "Local agents" }));
       services.router.navigate({ name: "global", view: "agents", taskId: "t-wait" });
       expect(await screen.findByRole("textbox", { name: "Message to the agent" })).toHaveValue("Half a thought");
     });
@@ -791,7 +789,7 @@ describe("Agents, the Actions menu", () => {
     expect(screen.queryByText(/Cancel request acknowledged/)).not.toBeInTheDocument();
     expect(fake.callsTo("tasks.cancel")[0]!.params).toMatchObject({ idempotency_key: expect.any(String) });
 
-    await user.click(detail.getByRole("button", { name: /Agents/ }));
+    await user.click(detail.getByRole("button", { name: "Local agents" }));
     await user.click(await screen.findByRole("tab", { name: "Failed 1" }));
     detail = within(await openTask(user, "t-failed"));
     await user.click(await detail.findByRole("button", { name: "Actions" }));
@@ -824,76 +822,16 @@ describe("Agents, fixture mode", () => {
   });
 });
 
-describe("Agents, cloud workers", () => {
-  const runId = (n: number) => `run_${n.toString(16).padStart(32, "0")}`;
+it("counts only local tasks but still opens an existing cloud task link", async () => {
+  const fake = seeded();
+  const cloud = mkTask("cloud-task", REPO, { state: "Running", placement: "cloud" });
+  fake.tasks.push(cloud);
+  const { services } = await liveView(fake);
 
-  it("lists each cloud run under the task tabs, read-only, with its last state, and marks each local task Local", async () => {
-    const { services } = await liveView();
-    act(() => {
-      services.cloudRuns.record(runId(1), "running");
-      services.cloudRuns.record(runId(2), null);
-    });
-    const section = within(await screen.findByRole("region", { name: "Cloud workers" }));
-    expect(section.getByRole("heading", { name: "Cloud workers 2" })).toBeInTheDocument();
-    const [newest, older] = section.getAllByTestId("agents-cloud-row");
-    expect(within(newest!).getByText(runId(2))).toBeInTheDocument();
-    expect(within(newest!).getByText("state not checked")).toBeInTheDocument();
-    expect(within(older!).getByText(runId(1))).toBeInTheDocument();
-    expect(within(older!).getByText("running")).toBeInTheDocument();
-    expect(within(older!).getByText("Cloud")).toBeInTheDocument();
-    expect(section.queryByRole("button", { name: new RegExp(runId(1)) })).not.toBeInTheDocument();
-    expect(within(screen.getByRole("button", { name: /^objective of t-run/ })).getByText("Local")).toBeInTheDocument();
-  });
+  expect(screen.getByRole("button", { name: /^objective of t-run/ })).toHaveTextContent("Local");
+  expect(screen.queryByRole("button", { name: /^objective of cloud-task/ })).not.toBeInTheDocument();
+  expect(screen.getByTestId("nav-agents-count")).toHaveAccessibleName("1 running");
 
-  it("shows no cloud section while no cloud run was submitted or opened", async () => {
-    await liveView();
-    expect(screen.queryByRole("region", { name: "Cloud workers" })).not.toBeInTheDocument();
-  });
-
-  it("pages the cloud workers a page at a time, until every run the list holds is shown", async () => {
-    const { services, user } = await liveView();
-    act(() => {
-      for (let n = 0; n < CLOUD_RUNS_LIMIT; n++) services.cloudRuns.record(runId(n), "running");
-    });
-    const section = within(await screen.findByRole("region", { name: "Cloud workers" }));
-    expect(section.queryAllByTestId("agents-cloud-row")).toHaveLength(CLOUD_WORKER_PAGE_SIZE);
-    await user.click(section.getByRole("button", { name: `Show ${CLOUD_WORKER_PAGE_SIZE} more` }));
-    expect(section.queryAllByTestId("agents-cloud-row")).toHaveLength(2 * CLOUD_WORKER_PAGE_SIZE);
-    await user.click(section.getByRole("button", { name: `Show ${CLOUD_RUNS_LIMIT - 2 * CLOUD_WORKER_PAGE_SIZE} more` }));
-    expect(section.queryAllByTestId("agents-cloud-row")).toHaveLength(CLOUD_RUNS_LIMIT);
-    expect(section.queryByRole("button", { name: /^Show / })).not.toBeInTheDocument();
-  });
-
-  it("filters the cloud workers with the search box, by run id or state", async () => {
-    const { services, user } = await liveView();
-    act(() => {
-      services.cloudRuns.record(runId(1), "running");
-      services.cloudRuns.record(runId(2), "succeeded");
-    });
-    const section = within(await screen.findByRole("region", { name: "Cloud workers" }));
-    const search = screen.getByRole("searchbox", { name: "Filter tasks or agents" });
-    await user.type(search, "succeeded");
-    expect(section.getAllByTestId("agents-cloud-row")).toHaveLength(1);
-    expect(section.getByText(runId(2))).toBeInTheDocument();
-    await user.clear(search);
-    await user.type(search, "no-such-run");
-    expect(section.getByText("No cloud workers match the filter.")).toBeInTheDocument();
-  });
-
-  it("lists and filters cloud workers while there are no local tasks", async () => {
-    const fake = new FakeDaemon();
-    fake.projects = [{ id: REPO }];
-    fake.tasks = [];
-    const { services, user } = await mountAgents(fake, { live: true });
-    act(() => {
-      services.cloudRuns.record(runId(1), "running");
-      services.cloudRuns.record(runId(2), "succeeded");
-    });
-    const section = within(await screen.findByRole("region", { name: "Cloud workers" }));
-    expect(screen.getByText("No tasks")).toBeInTheDocument();
-    expect(section.getAllByTestId("agents-cloud-row")).toHaveLength(2);
-    await user.type(screen.getByRole("searchbox", { name: "Filter tasks or agents" }), "succeeded");
-    expect(section.getAllByTestId("agents-cloud-row")).toHaveLength(1);
-    expect(section.getByText(runId(2))).toBeInTheDocument();
-  });
+  act(() => services.router.navigate({ name: "global", view: "agents", taskId: cloud.contract.id }));
+  expect(await screen.findByTestId("agents-detail")).toHaveTextContent("objective of cloud-task");
 });

@@ -2,7 +2,6 @@
 import { useServices, useStore } from "../../services";
 import { PlaceholderBadge } from "../../widgets";
 import { EmptyState } from "../../theme";
-import { CloudRunsPanel } from "../cloud/CloudRunsPanel";
 import { summaryLine } from "./model";
 import { TaskDetail } from "./TaskDetail";
 import { TaskList } from "./TaskList";
@@ -18,6 +17,9 @@ export function AgentsView() {
   const open = (id?: string) => router.navigate({ name: "global", view: "agents", ...(id === undefined ? {} : { taskId: id }) });
   const rows = model.work.status === "ready" ? model.work.data : null;
   const selected = taskId === undefined ? null : (rows?.find((row) => row.id === taskId) ?? null);
+  const localWork = model.work.status === "ready"
+    ? { ...model.work, data: model.work.data.filter((row) => row.location === "local") }
+    : model.work;
 
   let body;
   if (taskId !== undefined && selected) {
@@ -26,7 +28,7 @@ export function AgentsView() {
     body = (
       <>
         <button type="button" className="ws-back" onClick={() => open()}>
-          <span aria-hidden="true">←</span> Agents
+          <span aria-hidden="true">←</span> Local agents
         </button>
         <EmptyState title="Task not found" description={`No task ${taskId} is in the task list.`} />
       </>
@@ -37,20 +39,19 @@ export function AgentsView() {
         <header className="ws-head">
           <div className="ws-head-title">
             <div className="ws-title-row">
-              <h1>Agents</h1>
-              {rows && <span className="ws-subtle">{summaryLine(rows)}</span>}
+              <h1>Local agents</h1>
+              {localWork.status === "ready" && <span className="ws-subtle">{summaryLine(localWork.data)}</span>}
               {!model.live && <PlaceholderBadge provenance={sources.execution.provenance} compact />}
             </div>
           </div>
         </header>
-        <TaskList work={model.work} live={model.live} cloud={model.cloud} onOpen={open} onRetry={model.reloadWork} />
-        <CloudRunsPanel />
+        <TaskList work={localWork} live={model.live} onOpen={open} onRetry={model.reloadWork} />
       </>
     );
   }
 
   return (
-    <section className="ws-view agents-view" aria-label="Agents" data-testid="agents-view">
+    <section className="ws-view agents-view" aria-label="Local agents" data-testid="agents-view">
       {body}
     </section>
   );

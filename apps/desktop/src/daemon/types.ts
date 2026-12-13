@@ -235,6 +235,8 @@ export interface TaskRecord {
   placement_reason?: PlacementReasonWire | null;
   /** DPES-1296. The cloud agent, model and thinking the placed task runs with; `null` when none is named. Absent from older daemons. */
   placement_target?: PlacementTargetWire | null;
+  /** Persisted cloud run facts, separate from task state. Null for local tasks; absent from older daemons. */
+  cloud_run?: { run_id: string | null; started_at: string | null; outcome_unknown: boolean; orchestrator: string } | null;
   /** DPES-1292. The GitHub connection a queued task waits for before overflow can place it; absent or null otherwise. */
   placement_wait?: string | null;
   /** DPES-1292. The pushed commit a GitHub-sourced run's result named, and what the check against origin found. */
@@ -364,6 +366,14 @@ export interface DaemonEvent {
   kind: string;
   payload: unknown;
   created_at: string;
+}
+
+/** `tasks.recent_events`: bounded journal activity, newest first. */
+export interface RecentTaskEventWire {
+  sequence: number;
+  kind: string;
+  created_at: string;
+  audit: string | null;
 }
 
 export interface SessionEventsPage {

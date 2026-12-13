@@ -115,7 +115,7 @@ pub use sqlite_authority::{AuthorityError, OriginKind, TaskOrigin, TaskOverride}
 pub use sqlite_cli_permissions::CliPermissionStoreError;
 pub use sqlite_cloud::{
     CloudPlacement, DeliveryCheck, DeliveryClaim, DeliveryRecord, PendingDelivery, PlacedTask,
-    PlacementRevert,
+    PlacementRevert, TaskCloudRun,
 };
 pub use sqlite_conversation_usage::{ConversationUsageReceipt, TurnTrigger};
 pub use sqlite_conversations::{
@@ -203,7 +203,9 @@ pub use siem_spool::AssumedKeyRows;
 pub use siem_spool::QuarantinedEvent;
 pub use siem_spool::SiemDisarm;
 mod sqlite_events;
-pub use sqlite_events::{DeliveryLineage, IdempotencyStart, StreamEvent, TaskDurableEvent};
+pub use sqlite_events::{
+    DeliveryLineage, IdempotencyStart, RecentTaskEvent, StreamEvent, TaskDurableEvent,
+};
 mod pr_outcomes;
 pub use pr_outcomes::{
     count_outcomes, OutcomeCounts, OutcomeRow, PeriodOutcomes, PullRequestOutcomes, RevertCoverage,

@@ -190,6 +190,15 @@ impl Client {
         self.call_feature(Capability::Tasks, "tasks.get", json!({"task_id": task_id}))
     }
 
+    /// `tasks.recent_events`: returns a bounded window of journal activity, newest first.
+    pub fn tasks_recent_events(&mut self, task_id: &str) -> Result<Value, IpcError> {
+        self.call_feature(
+            Capability::Tasks,
+            "tasks.recent_events",
+            json!({"task_id": task_id}),
+        )
+    }
+
     pub fn tasks_cancel(
         &mut self,
         task_id: &str,

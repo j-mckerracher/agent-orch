@@ -30,11 +30,12 @@ function renderWithServices(ui: ReactNode, options: { router?: RouterStore } = {
 }
 
 describe("one ordered primary navigation definition (DPES-1352)", () => {
-  it("defines the 7 primary navigation items in exact order with digits 1-7", () => {
+  it("keeps existing shortcuts and puts Cloud agents next to Local agents", () => {
     expect(PRIMARY_NAV_ITEMS.map((item) => ({ label: item.label, digit: item.digit }))).toEqual([
       { label: "Workspace", digit: 1 },
       { label: "Repositories", digit: 2 },
-      { label: "Agents", digit: 3 },
+      { label: "Local agents", digit: 3 },
+      { label: "Cloud agents", digit: 8 },
       { label: "Skills", digit: 4 },
       { label: "Review", digit: 5 },
       { label: "MCP", digit: 6 },
@@ -47,6 +48,7 @@ describe("one ordered primary navigation definition (DPES-1352)", () => {
       { name: "global", view: "workspace" },
       { name: "projects" },
       { name: "global", view: "agents" },
+      { name: "global", view: "cloud-agents" },
       { name: "global", view: "skills" },
       { name: "global", view: "review" },
       { name: "global", view: "mcp" },
@@ -75,7 +77,8 @@ describe("keyboard shortcuts across routes and platforms", () => {
   const routes = [
     { digit: "1", label: "Workspace", expected: { name: "global", view: "workspace" } },
     { digit: "2", label: "Repositories", expected: { name: "projects" } },
-    { digit: "3", label: "Agents", expected: { name: "global", view: "agents" } },
+    { digit: "3", label: "Local agents", expected: { name: "global", view: "agents" } },
+    { digit: "8", label: "Cloud agents", expected: { name: "global", view: "cloud-agents" } },
     { digit: "4", label: "Skills", expected: { name: "global", view: "skills" } },
     { digit: "5", label: "Review", expected: { name: "global", view: "review" } },
     { digit: "6", label: "MCP", expected: { name: "global", view: "mcp" } },
@@ -172,7 +175,7 @@ describe("modifier rejection", () => {
     const router = new RouterStore();
     const navigateSpy = vi.spyOn(router, "navigate");
 
-    for (const key of ["0", "8", "9", "a", "Escape", "Enter"]) {
+    for (const key of ["0", "9", "a", "Escape", "Enter"]) {
       const event = new KeyboardEvent("keydown", { key, metaKey: true, cancelable: true });
       expect(handlePrimaryNavEvent(event, router, "mac")).toBe(false);
       expect(event.defaultPrevented).toBe(false);
@@ -363,30 +366,32 @@ describe("accessible hints and collapsed mode", () => {
     const nav = screen.getByRole("navigation", { name: "Primary views" });
     const links = within(nav).getAllByRole("link").filter((link) => link.hasAttribute("aria-keyshortcuts"));
 
-    expect(links).toHaveLength(7);
+    expect(links).toHaveLength(8);
 
     // Check accessible names exclude the shortcut text
     expect(links[0]).toHaveAccessibleName("Workspace");
     expect(links[1]).toHaveAccessibleName("Repositories");
-    expect(links[2]).toHaveAccessibleName("Agents");
-    expect(links[3]).toHaveAccessibleName("Skills");
-    expect(links[4]).toHaveAccessibleName("Review");
-    expect(links[5]).toHaveAccessibleName("MCP");
-    expect(links[6]).toHaveAccessibleName("Settings");
+    expect(links[2]).toHaveAccessibleName("Local agents");
+    expect(links[3]).toHaveAccessibleName("Cloud agents");
+    expect(links[4]).toHaveAccessibleName("Skills");
+    expect(links[5]).toHaveAccessibleName("Review");
+    expect(links[6]).toHaveAccessibleName("MCP");
+    expect(links[7]).toHaveAccessibleName("Settings");
 
     // Check aria-keyshortcuts on each link
     expect(links[0]).toHaveAttribute("aria-keyshortcuts", "Meta+1");
     expect(links[1]).toHaveAttribute("aria-keyshortcuts", "Meta+2");
     expect(links[2]).toHaveAttribute("aria-keyshortcuts", "Meta+3");
-    expect(links[3]).toHaveAttribute("aria-keyshortcuts", "Meta+4");
-    expect(links[4]).toHaveAttribute("aria-keyshortcuts", "Meta+5");
-    expect(links[5]).toHaveAttribute("aria-keyshortcuts", "Meta+6");
-    expect(links[6]).toHaveAttribute("aria-keyshortcuts", "Meta+7");
+    expect(links[3]).toHaveAttribute("aria-keyshortcuts", "Meta+8");
+    expect(links[4]).toHaveAttribute("aria-keyshortcuts", "Meta+4");
+    expect(links[5]).toHaveAttribute("aria-keyshortcuts", "Meta+5");
+    expect(links[6]).toHaveAttribute("aria-keyshortcuts", "Meta+6");
+    expect(links[7]).toHaveAttribute("aria-keyshortcuts", "Meta+7");
 
     // Check visual kbd elements
     const kbds = document.querySelectorAll(".shell-nav-shortcut");
-    expect(kbds).toHaveLength(7);
-    expect(Array.from(kbds).map((k) => k.textContent)).toEqual(["⌘1", "⌘2", "⌘3", "⌘4", "⌘5", "⌘6", "⌘7"]);
+    expect(kbds).toHaveLength(8);
+    expect(Array.from(kbds).map((k) => k.textContent)).toEqual(["⌘1", "⌘2", "⌘3", "⌘8", "⌘4", "⌘5", "⌘6", "⌘7"]);
     for (const kbd of kbds) {
       expect(kbd).toHaveAttribute("aria-hidden", "true");
       expect(kbd).toBeVisible();
@@ -409,13 +414,15 @@ describe("accessible hints and collapsed mode", () => {
     const links = within(nav).getAllByRole("link").filter((link) => link.hasAttribute("aria-keyshortcuts"));
 
     expect(links[0]).toHaveAttribute("aria-keyshortcuts", "Control+1");
-    expect(links[6]).toHaveAttribute("aria-keyshortcuts", "Control+7");
+    expect(links[3]).toHaveAttribute("aria-keyshortcuts", "Control+8");
+    expect(links[7]).toHaveAttribute("aria-keyshortcuts", "Control+7");
 
     const kbds = document.querySelectorAll(".shell-nav-shortcut");
     expect(Array.from(kbds).map((k) => k.textContent)).toEqual([
       "Ctrl+1",
       "Ctrl+2",
       "Ctrl+3",
+      "Ctrl+8",
       "Ctrl+4",
       "Ctrl+5",
       "Ctrl+6",
@@ -437,7 +444,7 @@ describe("accessible hints and collapsed mode", () => {
     );
 
     const kbds = document.querySelectorAll(".shell-nav-shortcut");
-    expect(kbds).toHaveLength(7);
+    expect(kbds).toHaveLength(8);
     for (const kbd of kbds) {
       expect(kbd).not.toBeVisible();
       expect(kbd).toHaveAttribute("hidden");

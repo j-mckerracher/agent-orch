@@ -69,6 +69,7 @@ use project_root::ProjectRoots;
 
 const MAX_DIFF_BYTES: usize = 512 * 1024;
 const EVENT_PAGE_SIZE: usize = 256;
+const RECENT_TASK_EVENT_LIMIT: usize = 6;
 const LOCAL_USER: &str = orchestrator_store::audit_identity::LOCAL_USER;
 
 /// The local user's approval policy (DPES-882): the actor that requests and decides approvals, and the
@@ -804,6 +805,7 @@ impl RpcHandler for DaemonApi {
             "tasks.submit" => self.submit_task(params),
             "tasks.list" => self.list_tasks(params),
             "tasks.get" => self.get_task(params),
+            "tasks.recent_events" => self.recent_task_events(params),
             "tasks.cancel" => self.cancel_task(params),
             "tasks.archive" => self.archive_tasks(params),
             "tasks.discard" => self.discard_task(params),
@@ -2314,6 +2316,16 @@ impl DaemonApi {
             .store
             .cloud_placement(&record.contract.id)
             .map_err(map_store_error)?;
+        let targets_cloud =
+            placement.is_some() || record.contract.execution_target == Some(ExecutionTarget::Cloud);
+        value["cloud_run"] = if targets_cloud {
+            json!(self
+                .store
+                .task_cloud_run(&record.contract.id)
+                .map_err(map_store_error)?)
+        } else {
+            Value::Null
+        };
         value["placement"] = json!(placement.as_ref().map(|_| "cloud"));
         value["placement_reason"] = placement
             .as_ref()
@@ -2392,6 +2404,15 @@ impl DaemonApi {
         let params: TaskIdParams = parse_params(params)?;
         let record = self.store.get(&params.task_id).map_err(map_store_error)?;
         self.task_json(&record)
+    }
+
+    fn recent_task_events(&self, params: Value) -> Result<Value, RpcError> {
+        let params: TaskIdParams = parse_params(params)?;
+        let events = self
+            .store
+            .recent_task_events(&params.task_id, RECENT_TASK_EVENT_LIMIT)
+            .map_err(map_store_error)?;
+        serde_json::to_value(events).map_err(|_| RpcError::Internal)
     }
 }
 

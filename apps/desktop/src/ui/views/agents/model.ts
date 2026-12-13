@@ -2,9 +2,8 @@
 import { taskDisplayTitle, type Approval, type EffectiveConfigurationWire, type SessionEntry, type TaskRecord, type TaskState, type ToolsNoticeWire, type WaitingOnWire } from "../../../daemon/types";
 import type { PreviewTask, TaskRef } from "../../../sources/types";
 import type { PermissionLevel, TaskStall } from "../../../sources/surfaces/types";
-import { basename, matchesFilter } from "../../format";
+import { basename, isCloudTask, matchesFilter } from "../../format";
 import { taskPermissionLevel } from "../workspace/permissionLevel";
-import type { CloudRunEntry } from "../../cloudRuns";
 
 /** Tabs whose rows are tasks, picked by task state alone. */
 export type TaskTab = "running" | "waiting" | "queued" | "failed" | "finished";
@@ -38,22 +37,11 @@ export type AgentLocation = "local" | "cloud";
 /** The marker text for each location. */
 export const LOCATION_LABEL: Readonly<Record<AgentLocation, string>> = { local: "Local", cloud: "Cloud" };
 
-/** Cloud workers the Agents list shows per page; "Show more" adds one page. */
-export const CLOUD_WORKER_PAGE_SIZE = 20;
-
-/** A cloud worker in the Agents list: a cloud run this app session submitted or opened. Read-only in the list. */
-export interface CloudWorkRow {
-  runId: string;
-  /** The last state the service reported; null until one is known. */
-  state: string | null;
-  location: AgentLocation;
-}
-
 /** One task as view lists it, from either daemon (`real`) or D2 preview (`fixture`). */
 export interface WorkRow {
   id: string;
   origin: "real" | "fixture";
-  /** Where the agent runs. A daemon task runs on this machine, so it is local. */
+  /** Effective execution location, including overflow placement. */
   location: AgentLocation;
   title: string;
   objective: string;
@@ -106,7 +94,7 @@ export function rowFromTask(task: TaskRecord, entries: readonly SessionEntry[] |
   return {
     id: task.contract.id,
     origin: "real",
-    location: "local",
+    location: isCloudTask(task) ? "cloud" : "local",
     title: taskDisplayTitle(task.contract),
     objective: task.contract.objective,
     agent: task.contract.agent,
@@ -149,11 +137,6 @@ export function rowsFromPreview(previews: readonly PreviewTask[]): WorkRow[] {
     toolsNotice: null,
     timeline: task.timeline,
   }));
-}
-
-/** The cloud runs as cloud workers, in the store's order. The desktop's run list is the only record: the daemon keeps none. */
-export function cloudWorkRows(runs: readonly CloudRunEntry[]): CloudWorkRow[] {
-  return runs.map((run): CloudWorkRow => ({ runId: run.runId, state: run.state, location: "cloud" }));
 }
 
 /** The attempt with the highest number, the one the row's attempt label names. */

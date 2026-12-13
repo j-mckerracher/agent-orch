@@ -13,7 +13,7 @@ import {
 } from "./primaryNav";
 
 /**
- * Primary navigation: the persistent destinations of the app (Workspace, Repositories, Agents, Skills, Review, MCP, Settings).
+ * Primary navigation: the persistent destinations of the app.
  * Repositories is the home of every project-scoped screen (project page, tasks, task, coordinator, defaults),
  * so each of those routes selects it; that is every route that is not a global view.
  */

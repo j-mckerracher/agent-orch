@@ -57,7 +57,8 @@ afterEach(() => {
 const GLOBAL_ROUTES: Array<[string, Route, string, string]> = [
   ["workspace", { name: "global", view: "workspace" }, "Orchestrator Workspace", "Workspace"],
   ["workstreams", { name: "global", view: "workstreams" }, "Workstreams", "Open Workstreams page"],
-  ["agents", { name: "global", view: "agents" }, "Agents & Sessions", "Agents"],
+  ["agents", { name: "global", view: "agents" }, "Local agents", "Local agents"],
+  ["cloud-agents", { name: "global", view: "cloud-agents" }, "Cloud Agents", "Cloud agents"],
   ["skills", { name: "global", view: "skills" }, "Skills", "Skills"],
   ["review", { name: "global", view: "review" }, "Review & Decisions", "Review"],
   ["mcp", { name: "global", view: "mcp" }, "MCP", "MCP"],
@@ -234,12 +235,12 @@ describe("navigation", () => {
   it("is keyboard operable: focus a link and press Enter", async () => {
     const { user, services } = await mount(daemon());
     const nav = screen.getByRole("navigation", { name: "Primary views" });
-    const agents = within(nav).getByRole("link", { name: /^Agents/ });
+    const agents = within(nav).getByRole("link", { name: /^Local agents/ });
     agents.focus();
     expect(agents).toHaveFocus();
     await user.keyboard("{Enter}");
     expect(services.router.getSnapshot()).toEqual({ name: "global", view: "agents" });
-    expect(within(nav).getByRole("link", { name: /^Agents/ })).toHaveAttribute("aria-current", "page");
+    expect(within(nav).getByRole("link", { name: /^Local agents/ })).toHaveAttribute("aria-current", "page");
     expect(within(nav).getByRole("link", { name: /^Workspace/ })).not.toHaveAttribute("aria-current");
   });
 
@@ -251,7 +252,8 @@ describe("navigation", () => {
       expect.stringContaining("Workspace"),
       expect.stringContaining("Repositories"),
       expect.stringContaining("Workstreams"),
-      expect.stringContaining("Agents"),
+      expect.stringContaining("Local agents"),
+      expect.stringContaining("Cloud agents"),
       expect.stringContaining("Skills"),
       expect.stringContaining("Review"),
       expect.stringContaining("MCP"),
@@ -286,7 +288,8 @@ describe("navigation", () => {
     const nav = screen.getByRole("navigation", { name: "Primary views" });
     expect(within(nav).getByRole("link", { name: /^Workspace/ })).toHaveAttribute("href", "#/workspace");
     expect(within(nav).getByRole("link", { name: /^Repositories/ })).toHaveAttribute("href", "#/projects");
-    expect(within(nav).getByRole("link", { name: /^Agents/ })).toHaveAttribute("href", "#/agents");
+    expect(within(nav).getByRole("link", { name: /^Local agents/ })).toHaveAttribute("href", "#/agents");
+    expect(within(nav).getByRole("link", { name: "Cloud agents" })).toHaveAttribute("href", "#/cloud-agents");
     expect(within(nav).getByRole("link", { name: /^Skills/ })).toHaveAttribute("href", "#/skills");
     expect(within(nav).getByRole("link", { name: /^Review/ })).toHaveAttribute("href", "#/review");
     expect(within(nav).getByRole("link", { name: /^MCP/ })).toHaveAttribute("href", "#/mcp");
@@ -294,7 +297,7 @@ describe("navigation", () => {
     expect(within(nav).getByRole("link", { name: "Open Workstreams page" })).toHaveAttribute("href", "#/workstreams");
   });
 
-  it("has exactly eight persistent destinations, with no workstream tree", async () => {
+  it("has separate agent destinations and no workstream tree", async () => {
     await mount(daemon());
     const nav = screen.getByRole("navigation", { name: "Primary views" });
     const destinations = Array.from(nav.querySelectorAll(".shell-nav-link"));
@@ -302,7 +305,8 @@ describe("navigation", () => {
       expect.stringContaining("Workspace"),
       expect.stringContaining("Repositories"),
       expect.stringContaining("Workstreams"),
-      expect.stringContaining("Agents"),
+      expect.stringContaining("Local agents"),
+      expect.stringContaining("Cloud agents"),
       expect.stringContaining("Skills"),
       expect.stringContaining("Review"),
       expect.stringContaining("MCP"),
@@ -463,9 +467,9 @@ describe("responsive behavior", () => {
     const nav = screen.getByRole("navigation", { name: "Primary views" });
     expect(nav).toBeVisible();
     expect(screen.queryByRole("button", { name: "Menu" })).not.toBeInTheDocument();
-    expect(nav.querySelectorAll(".shell-nav-link")).toHaveLength(8);
+    expect(nav.querySelectorAll(".shell-nav-link")).toHaveLength(9);
 
-    const agents = within(nav).getByRole("link", { name: /^Agents/ });
+    const agents = within(nav).getByRole("link", { name: /^Local agents/ });
     agents.focus();
     await user.keyboard("{Enter}");
     expect(services.router.getSnapshot()).toEqual({ name: "global", view: "agents" });

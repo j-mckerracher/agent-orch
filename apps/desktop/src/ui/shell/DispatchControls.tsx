@@ -2,7 +2,7 @@
  * Fleet-wide dispatch and queue controls in the global top bar.
  *
  * Replaces the stacked buttons that previously lived inside the Workspace-only
- * "Agent slots" disclosure, keeping pause/resume, bulk stop, and Queue settings
+ * "Local agents" disclosure, keeping pause/resume, bulk stop, and Queue settings
  * one click away from every view.
  */
 import { useCallback, useEffect, useId, useRef, useState } from "react";

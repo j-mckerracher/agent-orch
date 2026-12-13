@@ -91,7 +91,7 @@ export function TaskDetail({ initial, live, onBack }: { initial: WorkRow; live: 
     <section className="ws-detail" aria-label={`Task ${row.title}`} data-testid="agents-detail">
       <header className="ws-detail-head">
         <button type="button" className="ws-back" onClick={onBack}>
-          <span aria-hidden="true">←</span> Agents
+          <span aria-hidden="true">←</span> Local agents
         </button>
         <div className="ws-title-row">
           <h1>{row.title}</h1>

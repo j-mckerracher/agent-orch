@@ -1,4 +1,4 @@
-import { decisionCountText, matchesFilter, pendingDecisionCount } from "../format";
+import { decisionCountText, isCloudTask, matchesFilter, pendingDecisionCount } from "../format";
 import { heldSets } from "../../sources/surfaces/holds";
 import { useServices, useStore } from "../services";
 import type { ShellSlots } from "./slots";
@@ -44,7 +44,7 @@ export function RunningCount() {
   const { data } = useServices();
   const { tasks, approvals } = useStore(data);
   const list = tasks.data;
-  const running = list?.filter((task) => matchesFilter(task, "running", list, approvals.data ?? [])).length;
+  const running = list?.filter((task) => !isCloudTask(task) && matchesFilter(task, "running", list, approvals.data ?? [])).length;
   if (!running) return null;
   return (
     <span className="shell-count" aria-label={`${running} running`} data-testid="nav-agents-count">

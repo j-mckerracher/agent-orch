@@ -43,6 +43,7 @@ import type {
   ReviewApprovalResult,
   ReviewChangesResult,
   ReviewEvidenceWire,
+  RecentTaskEventWire,
   SessionEntry,
   SessionEventsPage,
   SessionOutputTail,
@@ -283,6 +284,10 @@ export class DaemonApi {
 
   async tasksGet(taskId: string): Promise<TaskRecord> {
     return this.session.request("tasks.get", { task_id: realId(taskId) });
+  }
+
+  async tasksRecentEvents(taskId: string): Promise<RecentTaskEventWire[]> {
+    return this.session.request("tasks.recent_events", { task_id: realId(taskId) });
   }
 
   /**
