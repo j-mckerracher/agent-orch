@@ -25,6 +25,7 @@ const SERVICE_ACCOUNT_KEYS: &str = "service account key files are not supported 
 /// The gcloud program override. It names the executable outright, ahead of PATH and the SDK folders.
 const GCLOUD_OVERRIDE: &str = "AGENT_ORCH_GCLOUD";
 const GCLOUD_TIMEOUT: Duration = Duration::from_secs(30);
+const GCLOUD_LOGIN_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 /// A token is about a kilobyte, so a larger answer is not one. The cap keeps a misbehaving gcloud from filling memory.
 const GCLOUD_MAX_OUTPUT: usize = 16 * 1024;
 const GCLOUD_MISSING: &str = "gcloud was not found; install the Google Cloud SDK or set AGENT_ORCH_GCLOUD to its path, then run gcloud auth login";
@@ -241,6 +242,44 @@ pub(crate) fn run_gcloud_identity_token(program: &Path) -> Result<String> {
     }
 }
 
+/// The credential store to update with a browser sign-in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GcloudLoginMode {
+    Cli,
+    ApplicationDefault,
+}
+
+/// A browser sign-in failure. No variant carries child process output.
+#[derive(Debug, Clone, Copy, thiserror::Error)]
+pub enum GcloudLoginError {
+    #[error("gcloud could not be started")]
+    Unavailable,
+    #[error("Google Cloud sign-in timed out")]
+    TimedOut,
+    #[error("gcloud did not complete sign-in")]
+    Failed,
+}
+
+/// Opens a browser for Google Cloud sign-in and waits for gcloud to finish. The process
+/// output is discarded, and gcloud writes credentials to its own configured store.
+pub fn gcloud_login(mode: GcloudLoginMode) -> Result<(), GcloudLoginError> {
+    let mut command = Command::new(gcloud_program());
+    // Omit the account so gcloud opens a fresh OAuth flow rather than reusing saved credentials.
+    let subcommand: &[&str] = match mode {
+        GcloudLoginMode::Cli => &["auth", "login"],
+        GcloudLoginMode::ApplicationDefault => &["auth", "application-default", "login"],
+    };
+    command
+        .args(subcommand)
+        .args(["--quiet", "--launch-browser"]);
+    match run_bounded(&mut command, GCLOUD_LOGIN_TIMEOUT, GCLOUD_MAX_OUTPUT) {
+        Ok(output) if output.status.success() => Ok(()),
+        Err(RunError::Spawn(_)) => Err(GcloudLoginError::Unavailable),
+        Err(RunError::Timeout) => Err(GcloudLoginError::TimedOut),
+        Ok(_) | Err(RunError::Failed(_)) => Err(GcloudLoginError::Failed),
+    }
+}
+
 /// The token gcloud printed, with its surrounding whitespace trimmed. Anything that is not a compact JWS is
 /// refused, and the output is never echoed into the error.
 pub fn parse_identity_token(stdout: &[u8]) -> Result<String> {
@@ -256,8 +295,8 @@ fn no_gcloud_token() -> Error {
     Error::Credentials(NO_GCLOUD_TOKEN.to_owned())
 }
 
-/// The gcloud program the direct sign-in path runs: `AGENT_ORCH_GCLOUD` when set, else the first `gcloud` on PATH,
-/// else the first one in the standard SDK folders. A desktop-launched daemon often inherits a PATH with neither.
+/// `AGENT_ORCH_GCLOUD` when set, else the first `gcloud` on PATH, else the first one in the standard SDK folders.
+/// A desktop-launched daemon often inherits a PATH with neither.
 fn gcloud_program() -> PathBuf {
     locate_gcloud(
         std::env::var_os(GCLOUD_OVERRIDE).filter(|value| !value.is_empty()),

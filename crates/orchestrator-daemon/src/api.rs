@@ -139,6 +139,7 @@ pub(crate) struct DaemonApi {
     catalog_cache: Arc<models::CatalogCache>,
     /// Provider sign-ins in flight; each outlives its request (see `OmpLogins`).
     omp_logins: OmpLogins,
+    cloud_login_gate: Mutex<()>,
     /// The wake scheduler (DPES-1105 phase 3). Absent without an executor, as in tests that
     /// build their own with a manual clock.
     wake: Option<Arc<wake::WakeService>>,
@@ -578,6 +579,7 @@ impl DaemonApi {
             conversations,
             catalog_cache,
             omp_logins: Arc::default(),
+            cloud_login_gate: Mutex::new(()),
             wake: None,
             stalls: Arc::new(wake::StallBoard::default()),
             slimming: slimming::SlimmingTrigger::default(),
@@ -802,6 +804,7 @@ impl RpcHandler for DaemonApi {
             "cloud.github.status" => self.cloud_github_status(params),
             "cloud.github.disconnect" => self.cloud_github_disconnect(params),
             "cloud.check_sign_in" => self.cloud_check_sign_in(params),
+            "cloud.login" => self.cloud_login(params),
             "tasks.submit" => self.submit_task(params),
             "tasks.list" => self.list_tasks(params),
             "tasks.get" => self.get_task(params),

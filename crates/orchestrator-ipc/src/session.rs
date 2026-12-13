@@ -702,8 +702,7 @@ pub(crate) fn method_capability(method: &str) -> Option<Capability> {
         // DPES-1105: watched pull requests; DPES-852: their review feedback. All only read (a
         // refresh asks the daemon for one fresh view, which it rate limits), so none is user-only.
         "pulls.list" | "pulls.refresh" | "pulls.feedback" => Some(Capability::Landing),
-        // DPES-881: motif-mcao-cloud runs. All are user-only (approver.rs USER_ONLY_METHODS): a
-        // submit sends source off the machine, and the others read or change cloud runs and local refs.
+        // DPES-881: cloud run and sign-in methods are user-only (approver.rs USER_ONLY_METHODS).
         "cloud.submit"
         | "cloud.status"
         | "cloud.logs"
@@ -717,7 +716,8 @@ pub(crate) fn method_capability(method: &str) -> Option<Capability> {
         | "cloud.github.poll"
         | "cloud.github.status"
         | "cloud.github.disconnect"
-        | "cloud.check_sign_in" => Some(Capability::Cloud),
+        | "cloud.check_sign_in"
+        | "cloud.login" => Some(Capability::Cloud),
         "queue.snapshot" => Some(Capability::Queue),
         "workstreams.create"
         | "workstreams.list"

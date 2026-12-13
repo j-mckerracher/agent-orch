@@ -8,10 +8,11 @@
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
+use orchestrator_cloud::auth::{GcloudLoginError, GcloudLoginMode};
 use orchestrator_cloud::{auth, import, source, submit, Client, Error as CloudError};
 use orchestrator_git::{
     is_safe_branch_name, release_review_worktree, reopen_review_worktree, slot_git_command,
@@ -163,7 +164,62 @@ impl DaemonApi {
         self.cloud_check_sign_in_with(verify_cloud_sign_in)
     }
 
+    /// Opens gcloud sign-in for the credential source this daemon uses, then verifies it.
+    pub(super) fn cloud_login(&self, params: Value) -> Result<Value, RpcError> {
+        require_empty_params(&params)?;
+        self.cloud_login_with(
+            std::env::var_os("GOOGLE_APPLICATION_CREDENTIALS").is_some(),
+            auth::gcloud_login,
+            verify_cloud_sign_in,
+        )
+    }
+
+    pub(super) fn cloud_login_with(
+        &self,
+        explicit_adc_override: bool,
+        launch: impl FnOnce(GcloudLoginMode) -> Result<(), GcloudLoginError>,
+        verify: impl FnOnce(&CloudConfig) -> Result<(), CloudError>,
+    ) -> Result<Value, RpcError> {
+        let cloud = &self.config.cloud;
+        cloud_origin(cloud)?;
+        let mode = if cloud.invoker.is_none() {
+            GcloudLoginMode::Cli
+        } else if explicit_adc_override {
+            return Err(RpcError::InvalidParamsDetail(
+                "cloud_login_explicit_adc".to_owned(),
+            ));
+        } else {
+            GcloudLoginMode::ApplicationDefault
+        };
+        let _login = match self.cloud_login_gate.try_lock() {
+            Ok(guard) => guard,
+            Err(TryLockError::WouldBlock) => return Err(RpcError::Conflict),
+            Err(TryLockError::Poisoned(_)) => return Err(RpcError::Internal),
+        };
+        launch(mode).map_err(|error| {
+            let code = match error {
+                GcloudLoginError::Unavailable => "cloud_login_unavailable",
+                GcloudLoginError::TimedOut => "cloud_login_timed_out",
+                GcloudLoginError::Failed => "cloud_login_failed",
+            };
+            RpcError::InvalidParamsDetail(code.to_owned())
+        })?;
+        self.cloud_check_sign_in_unlocked(verify)
+    }
+
     pub(super) fn cloud_check_sign_in_with(
+        &self,
+        verify: impl FnOnce(&CloudConfig) -> Result<(), CloudError>,
+    ) -> Result<Value, RpcError> {
+        let _login = match self.cloud_login_gate.try_lock() {
+            Ok(guard) => guard,
+            Err(TryLockError::WouldBlock) => return Err(RpcError::Conflict),
+            Err(TryLockError::Poisoned(_)) => return Err(RpcError::Internal),
+        };
+        self.cloud_check_sign_in_unlocked(verify)
+    }
+
+    fn cloud_check_sign_in_unlocked(
         &self,
         verify: impl FnOnce(&CloudConfig) -> Result<(), CloudError>,
     ) -> Result<Value, RpcError> {
@@ -172,11 +228,7 @@ impl DaemonApi {
         } else {
             match verify(&self.config.cloud) {
                 Ok(()) => {
-                    if self
-                        .config
-                        .cloud_dispatch_hold
-                        .clear_if_code(SIGN_IN_REQUIRED)
-                    {
+                    if self.config.cloud_dispatch_hold.verified_sign_in() {
                         if let Some(executor) = self.executor.as_ref() {
                             executor.wake();
                         }
@@ -992,7 +1044,7 @@ impl DaemonApi {
         })
         .and_then(|answer| {
             let run_id = run_id_of(&answer)?;
-            self.config.cloud_dispatch_hold.clear();
+            self.config.cloud_dispatch_hold.clear_after_success();
             start_submitted_run(&self.store, &self.config, task_id, run_id)
                 .map_err(|error| LaunchFailure::Fault(map_store_error(error)))?;
             // An expired id was rotated during the submit; the reply names the stored id, so a replay matches it.
@@ -2253,13 +2305,14 @@ pub(super) fn submit_cloud_run_with<U: Uploader>(
     let cloud_first = placement
         .as_ref()
         .is_some_and(CloudPlacement::is_cloud_first);
+    let sign_in_revision = config.cloud_dispatch_hold.sign_in_revision();
     let failure = match launch(store, config, task_id, &task, placement.as_ref(), connect) {
         Ok(None) => {
             config.cloud_dispatch_hold.clear();
             return;
         }
         Ok(Some(run_id)) => {
-            config.cloud_dispatch_hold.clear();
+            config.cloud_dispatch_hold.clear_after_success();
             match start_submitted_run(store, config, task_id, &run_id) {
                 Ok(_) => return,
                 Err(error) => LaunchFailure::Fault(map_store_error(error)),
@@ -2271,7 +2324,13 @@ pub(super) fn submit_cloud_run_with<U: Uploader>(
                 CloudRefusal::SignInRequired | CloudRefusal::GithubUnreachable
             ) {
                 let code = refusal_code(&refusal);
-                config.cloud_dispatch_hold.record(code);
+                if matches!(&refusal, CloudRefusal::SignInRequired) {
+                    config
+                        .cloud_dispatch_hold
+                        .record_sign_in_required_if_revision(sign_in_revision);
+                } else {
+                    config.cloud_dispatch_hold.record(code);
+                }
                 diag.warn(
                     "cloud",
                     "cloud_dispatch_deferred",

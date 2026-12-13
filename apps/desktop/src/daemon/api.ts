@@ -205,6 +205,9 @@ const CLOUD_RESULT_DOWNLOAD_TIMEOUT_MS = 60 * 60_000;
 /** A GitHub control call refreshes credentials, mints an ID token, and calls the controller (60 s recv bound each). */
 const CLOUD_GITHUB_TIMEOUT_MS = 180_000;
 
+/** Allows 600 s for browser sign-in, two 130 s HTTP auth requests, and slack. */
+const CLOUD_LOGIN_TIMEOUT_MS = 900_000;
+
 /**
  * Bounds `skills.stage`: the daemon fetches a git source (120 s at most), then runs four git steps (30 s each), before
  * it answers. Five minutes leaves room for the reply after that worst case.
@@ -1214,6 +1217,11 @@ export class DaemonApi {
    */
   async cloudCheckSignIn(): Promise<CloudSignInCheckWire> {
     return this.session.request("cloud.check_sign_in", {}, CLOUD_GITHUB_TIMEOUT_MS);
+  }
+
+  /** Opens browser sign-in and returns verified status. Approver-only; use a separate connection. */
+  async cloudLogin(): Promise<CloudSignInCheckWire> {
+    return this.session.request("cloud.login", {}, CLOUD_LOGIN_TIMEOUT_MS);
   }
 
   /** Skills on this machine: every skill root, the skills in each, and the install history. A read; needs `skills`. */

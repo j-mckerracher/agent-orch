@@ -206,6 +206,7 @@ const NO_ID_METHODS = new Set<string>([
   "agentsCheckSignIn",
   "agentsLogin",
   "cloudCheckSignIn",
+  "cloudLogin",
   "actionsPending",
   "settingsGet",
   "settingsSet",

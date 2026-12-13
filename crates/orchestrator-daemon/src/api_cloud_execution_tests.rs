@@ -25,6 +25,7 @@ use super::cloud::{
     dispatch_cloud_queue, origin_repository_from_url, submit_attempts, submit_cloud_run_with,
     LaunchFailure, SubmitParams, UploadClaim, Uploader,
 };
+use orchestrator_cloud::auth::{GcloudLoginError, GcloudLoginMode};
 use orchestrator_cloud::limits::{
     CLOUD_DISPATCH_PAGE_SIZE, CLOUD_RUNTIME_SECONDS, CLOUD_SUBMIT_ATTEMPTS,
     CLOUD_SUBMIT_BACKOFF_SECS, CLOUD_SUBMIT_CONCURRENCY,
@@ -3697,6 +3698,27 @@ fn a_sign_in_required_refusal_records_hold_backs_off_and_reports_in_queue_snapsh
 }
 
 #[test]
+fn a_stale_dispatch_sign_in_refusal_does_not_restore_a_verified_sign_in_hold() {
+    let (_repository, _directory, api) = granted_repository();
+    api.submit_task(submit_params(Some("cloud"))).unwrap();
+    let id = cloud_task_id(&api);
+    api.config
+        .cloud_dispatch_hold
+        .record("cloud_sign_in_required");
+
+    submit_cloud_run_with(&api.store, &api.config, &id, || {
+        assert_eq!(
+            api.cloud_check_sign_in_with(|_| Ok(())).unwrap(),
+            json!({"status": "signed_in"}),
+        );
+        Ok(UnauthenticatedUploader)
+    });
+
+    assert_eq!(api.store.get(&id).unwrap().state, TaskState::Queued);
+    assert_eq!(api.config.cloud_dispatch_hold.code(), None);
+}
+
+#[test]
 fn manual_cloud_submit_clears_cloud_dispatch_hold() {
     let (_repository, _directory, api) = granted_repository();
     api.submit_task(submit_params(Some("cloud"))).unwrap();
@@ -3804,4 +3826,128 @@ fn cloud_check_sign_in_rejects_unexpected_params() {
         .dispatch("cloud.check_sign_in", json!({"extra": true}))
         .unwrap_err();
     assert!(matches!(error, RpcError::InvalidParams));
+}
+
+#[test]
+fn cloud_check_sign_in_conflicts_while_login_verification_is_in_flight() {
+    let (_dir, mut api) = daemon();
+    api.config.cloud = configured_cloud();
+    api.config
+        .cloud_dispatch_hold
+        .record("cloud_sign_in_required");
+
+    let result = api.cloud_login_with(
+        false,
+        |_| Ok(()),
+        |_| {
+            let checked = std::cell::Cell::new(false);
+            assert_eq!(
+                api.cloud_check_sign_in_with(|_| {
+                    checked.set(true);
+                    Err(CloudError::Credentials("still expired".to_owned()))
+                }),
+                Err(RpcError::Conflict),
+            );
+            assert!(!checked.get(), "a busy check must not inspect credentials");
+            Ok(())
+        },
+    );
+
+    assert_eq!(result, Ok(json!({"status": "signed_in"})));
+    assert_eq!(api.config.cloud_dispatch_hold.code(), None);
+}
+
+#[test]
+fn cloud_login_uses_daemon_credentials_and_verifies_before_releasing_the_gate() {
+    let (_dir, mut api) = daemon();
+    api.config.cloud = configured_cloud();
+    let invoker = api.config.cloud.invoker.take();
+    for (invoker, explicit_adc_override, expected_mode) in [
+        (None, true, GcloudLoginMode::Cli),
+        (invoker, false, GcloudLoginMode::ApplicationDefault),
+    ] {
+        api.config.cloud.invoker = invoker;
+        api.config
+            .cloud_dispatch_hold
+            .record("cloud_sign_in_required");
+
+        let launched = std::cell::Cell::new(false);
+        let result = api.cloud_login_with(
+            explicit_adc_override,
+            |mode| {
+                assert_eq!(mode, expected_mode);
+                launched.set(true);
+                Ok(())
+            },
+            |cloud| {
+                assert!(launched.get(), "verification must follow login");
+                assert_eq!(cloud.invoker, api.config.cloud.invoker);
+                assert_eq!(
+                    api.cloud_login_with(
+                        explicit_adc_override,
+                        |_| panic!("a concurrent login must not launch"),
+                        |_| panic!("a concurrent login must not verify"),
+                    ),
+                    Err(RpcError::Conflict),
+                );
+                Ok(())
+            },
+        );
+
+        assert_eq!(result, Ok(json!({"status": "signed_in"})));
+        assert_eq!(api.config.cloud_dispatch_hold.code(), None);
+    }
+}
+
+#[test]
+fn cloud_login_refuses_overridden_adc_and_invalid_requests_without_launching() {
+    let (_dir, mut api) = daemon();
+    api.config.cloud = configured_cloud();
+    let launch = |_| -> Result<(), GcloudLoginError> { panic!("a refused login must not launch") };
+    let verify =
+        |_: &CloudConfig| -> Result<(), CloudError> { panic!("a refused login must not verify") };
+    assert_eq!(
+        api.dispatch("cloud.login", json!({"command": "other"})),
+        Err(RpcError::InvalidParams),
+    );
+    assert_eq!(
+        api.cloud_login_with(true, launch, verify),
+        Err(RpcError::InvalidParamsDetail(
+            "cloud_login_explicit_adc".to_owned()
+        )),
+    );
+
+    api.config.cloud.origin = None;
+    assert_eq!(
+        api.cloud_login_with(false, launch, verify),
+        Err(RpcError::InvalidParamsDetail(
+            "cloud_not_configured".to_owned()
+        )),
+    );
+}
+
+#[test]
+fn cloud_login_failure_preserves_the_hold_without_verifying() {
+    let (_dir, mut api) = daemon();
+    api.config.cloud = configured_cloud();
+    api.config
+        .cloud_dispatch_hold
+        .record("cloud_sign_in_required");
+
+    let result = api.cloud_login_with(
+        false,
+        |_| Err(GcloudLoginError::TimedOut),
+        |_| panic!("a failed login must not verify"),
+    );
+
+    assert_eq!(
+        result,
+        Err(RpcError::InvalidParamsDetail(
+            "cloud_login_timed_out".to_owned()
+        )),
+    );
+    assert_eq!(
+        api.config.cloud_dispatch_hold.code(),
+        Some("cloud_sign_in_required"),
+    );
 }

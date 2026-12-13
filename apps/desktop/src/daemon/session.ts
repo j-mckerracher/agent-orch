@@ -171,6 +171,7 @@ const METHOD_CAPABILITY: Record<string, Capability> = {
   "cloud.fetch": "cloud",
   "cloud.result_import": "cloud",
   "cloud.check_sign_in": "cloud",
+  "cloud.login": "cloud",
   "skills.list": "skills",
   "skills.stage": "skills",
   "skills.install": "skills",

@@ -288,7 +288,13 @@ pub(crate) const CLOUD_DISPATCH_RETRY_BACKOFF: Duration = Duration::from_secs(60
 
 /// Daemon-wide cloud dispatch hold shared across `ExecutorConfig` clones.
 #[derive(Debug, Default)]
-pub(crate) struct CloudDispatchHold(Mutex<Option<CloudDispatchHoldEntry>>);
+pub(crate) struct CloudDispatchHold(Mutex<CloudDispatchHoldState>);
+
+#[derive(Debug, Default)]
+struct CloudDispatchHoldState {
+    sign_in_revision: u64,
+    entry: Option<CloudDispatchHoldEntry>,
+}
 
 #[derive(Clone, Copy, Debug)]
 struct CloudDispatchHoldEntry {
@@ -298,38 +304,74 @@ struct CloudDispatchHoldEntry {
 
 impl CloudDispatchHold {
     pub(crate) fn record(&self, code: &'static str) {
-        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(CloudDispatchHoldEntry {
-            code,
-            recorded_at: Instant::now(),
-        });
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).entry =
+            Some(CloudDispatchHoldEntry {
+                code,
+                recorded_at: Instant::now(),
+            });
     }
 
     #[cfg(test)]
     pub(crate) fn record_at(&self, code: &'static str, recorded_at: Instant) {
-        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(CloudDispatchHoldEntry {
-            code,
-            recorded_at,
-        });
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).entry =
+            Some(CloudDispatchHoldEntry { code, recorded_at });
     }
 
     pub(crate) fn clear(&self) {
-        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = None;
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).entry = None;
     }
 
-    pub(crate) fn clear_if_code(&self, expected: &str) -> bool {
-        let mut guard = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        if guard.is_some_and(|entry| entry.code == expected) {
-            *guard = None;
+    pub(crate) fn clear_after_success(&self) {
+        let mut state = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        Self::advance_sign_in_revision(&mut state);
+        state.entry = None;
+    }
+
+    pub(crate) fn verified_sign_in(&self) -> bool {
+        let mut state = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        Self::advance_sign_in_revision(&mut state);
+        if state
+            .entry
+            .is_some_and(|entry| entry.code == "cloud_sign_in_required")
+        {
+            state.entry = None;
             true
         } else {
             false
         }
     }
 
+    pub(crate) fn sign_in_revision(&self) -> u64 {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .sign_in_revision
+    }
+
+    pub(crate) fn record_sign_in_required_if_revision(&self, revision: u64) -> bool {
+        let mut state = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if state.sign_in_revision != revision {
+            return false;
+        }
+        state.entry = Some(CloudDispatchHoldEntry {
+            code: "cloud_sign_in_required",
+            recorded_at: Instant::now(),
+        });
+        true
+    }
+
+    fn advance_sign_in_revision(state: &mut CloudDispatchHoldState) {
+        state.sign_in_revision = state
+            .sign_in_revision
+            .checked_add(1)
+            .expect("cloud sign-in revision exhausted");
+    }
+
     pub(crate) fn code(&self) -> Option<&'static str> {
         self.0
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
+            .entry
             .map(|entry| entry.code)
     }
 
@@ -337,6 +379,7 @@ impl CloudDispatchHold {
         self.0
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
+            .entry
             .is_some_and(|entry| entry.recorded_at.elapsed() < CLOUD_DISPATCH_RETRY_BACKOFF)
     }
 }
