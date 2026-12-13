@@ -30,19 +30,6 @@ function renderWithServices(ui: ReactNode, options: { router?: RouterStore } = {
 }
 
 describe("one ordered primary navigation definition (DPES-1352)", () => {
-  it("keeps existing shortcuts and puts Cloud agents next to Local agents", () => {
-    expect(PRIMARY_NAV_ITEMS.map((item) => ({ label: item.label, digit: item.digit }))).toEqual([
-      { label: "Workspace", digit: 1 },
-      { label: "Repositories", digit: 2 },
-      { label: "Local agents", digit: 3 },
-      { label: "Cloud agents", digit: 8 },
-      { label: "Skills", digit: 4 },
-      { label: "Review", digit: 5 },
-      { label: "MCP", digit: 6 },
-      { label: "Settings", digit: 7 },
-    ]);
-  });
-
   it("maps each primary navigation item to the expected route", () => {
     expect(PRIMARY_NAV_ITEMS.map((item) => item.to)).toEqual([
       { name: "global", view: "workspace" },
@@ -78,11 +65,11 @@ describe("keyboard shortcuts across routes and platforms", () => {
     { digit: "1", label: "Workspace", expected: { name: "global", view: "workspace" } },
     { digit: "2", label: "Repositories", expected: { name: "projects" } },
     { digit: "3", label: "Local agents", expected: { name: "global", view: "agents" } },
-    { digit: "8", label: "Cloud agents", expected: { name: "global", view: "cloud-agents" } },
-    { digit: "4", label: "Skills", expected: { name: "global", view: "skills" } },
-    { digit: "5", label: "Review", expected: { name: "global", view: "review" } },
-    { digit: "6", label: "MCP", expected: { name: "global", view: "mcp" } },
-    { digit: "7", label: "Settings", expected: { name: "global", view: "settings" } },
+    { digit: "4", label: "Cloud agents", expected: { name: "global", view: "cloud-agents" } },
+    { digit: "5", label: "Skills", expected: { name: "global", view: "skills" } },
+    { digit: "6", label: "Review", expected: { name: "global", view: "review" } },
+    { digit: "7", label: "MCP", expected: { name: "global", view: "mcp" } },
+    { digit: "8", label: "Settings", expected: { name: "global", view: "settings" } },
   ];
 
   it.each(routes)("macOS: Cmd+$digit navigates to $label and prevents default", ({ digit, expected }) => {
@@ -345,7 +332,7 @@ describe("focused textarea and text input behavior", () => {
     input.focus();
     expect(input).toHaveFocus();
 
-    fireEvent.keyDown(window, { key: "4", metaKey: true, bubbles: true, cancelable: true });
+    fireEvent.keyDown(window, { key: "5", metaKey: true, bubbles: true, cancelable: true });
     expect(router.getSnapshot()).toEqual({ name: "global", view: "skills" });
   });
 });
@@ -382,16 +369,16 @@ describe("accessible hints and collapsed mode", () => {
     expect(links[0]).toHaveAttribute("aria-keyshortcuts", "Meta+1");
     expect(links[1]).toHaveAttribute("aria-keyshortcuts", "Meta+2");
     expect(links[2]).toHaveAttribute("aria-keyshortcuts", "Meta+3");
-    expect(links[3]).toHaveAttribute("aria-keyshortcuts", "Meta+8");
-    expect(links[4]).toHaveAttribute("aria-keyshortcuts", "Meta+4");
-    expect(links[5]).toHaveAttribute("aria-keyshortcuts", "Meta+5");
-    expect(links[6]).toHaveAttribute("aria-keyshortcuts", "Meta+6");
-    expect(links[7]).toHaveAttribute("aria-keyshortcuts", "Meta+7");
+    expect(links[3]).toHaveAttribute("aria-keyshortcuts", "Meta+4");
+    expect(links[4]).toHaveAttribute("aria-keyshortcuts", "Meta+5");
+    expect(links[5]).toHaveAttribute("aria-keyshortcuts", "Meta+6");
+    expect(links[6]).toHaveAttribute("aria-keyshortcuts", "Meta+7");
+    expect(links[7]).toHaveAttribute("aria-keyshortcuts", "Meta+8");
 
     // Check visual kbd elements
     const kbds = document.querySelectorAll(".shell-nav-shortcut");
     expect(kbds).toHaveLength(8);
-    expect(Array.from(kbds).map((k) => k.textContent)).toEqual(["⌘1", "⌘2", "⌘3", "⌘8", "⌘4", "⌘5", "⌘6", "⌘7"]);
+    expect(Array.from(kbds).map((k) => k.textContent)).toEqual(["⌘1", "⌘2", "⌘3", "⌘4", "⌘5", "⌘6", "⌘7", "⌘8"]);
     for (const kbd of kbds) {
       expect(kbd).toHaveAttribute("aria-hidden", "true");
       expect(kbd).toBeVisible();
@@ -414,19 +401,19 @@ describe("accessible hints and collapsed mode", () => {
     const links = within(nav).getAllByRole("link").filter((link) => link.hasAttribute("aria-keyshortcuts"));
 
     expect(links[0]).toHaveAttribute("aria-keyshortcuts", "Control+1");
-    expect(links[3]).toHaveAttribute("aria-keyshortcuts", "Control+8");
-    expect(links[7]).toHaveAttribute("aria-keyshortcuts", "Control+7");
+    expect(links[3]).toHaveAttribute("aria-keyshortcuts", "Control+4");
+    expect(links[7]).toHaveAttribute("aria-keyshortcuts", "Control+8");
 
     const kbds = document.querySelectorAll(".shell-nav-shortcut");
     expect(Array.from(kbds).map((k) => k.textContent)).toEqual([
       "Ctrl+1",
       "Ctrl+2",
       "Ctrl+3",
-      "Ctrl+8",
       "Ctrl+4",
       "Ctrl+5",
       "Ctrl+6",
       "Ctrl+7",
+      "Ctrl+8",
     ]);
   });
 
@@ -466,7 +453,7 @@ describe("window listener cleanup on unmount", () => {
     );
 
     // Before unmount: shortcuts navigate
-    fireEvent.keyDown(window, { key: "7", metaKey: true, bubbles: true, cancelable: true });
+    fireEvent.keyDown(window, { key: "8", metaKey: true, bubbles: true, cancelable: true });
     expect(router.getSnapshot()).toEqual({ name: "global", view: "settings" });
 
     // Unmount
@@ -489,12 +476,10 @@ describe("integration through full App component", () => {
     // Starts on workspace
     expect(services.router.getSnapshot()).toEqual({ name: "global", view: "workspace" });
 
-    // Press Cmd+4 to navigate to Skills
     fireEvent.keyDown(window, { key: "4", metaKey: true, bubbles: true, cancelable: true });
-    expect(services.router.getSnapshot()).toEqual({ name: "global", view: "skills" });
+    expect(services.router.getSnapshot()).toEqual({ name: "global", view: "cloud-agents" });
 
-    // Press Cmd+6 to navigate to MCP
-    fireEvent.keyDown(window, { key: "6", metaKey: true, bubbles: true, cancelable: true });
+    fireEvent.keyDown(window, { key: "7", metaKey: true, bubbles: true, cancelable: true });
     expect(services.router.getSnapshot()).toEqual({ name: "global", view: "mcp" });
 
     // Press Cmd+2 to navigate to Repositories

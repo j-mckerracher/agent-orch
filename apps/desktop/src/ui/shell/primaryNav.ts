@@ -62,7 +62,7 @@ export const PRIMARY_NAV_ITEMS: readonly PrimaryNavItem[] = [
   {
     id: "cloud-agents",
     label: "Cloud agents",
-    digit: 8,
+    digit: 4,
     icon: "☁",
     to: { name: "global", view: "cloud-agents" },
     isCurrent: (route) => route.name === "global" && route.view === "cloud-agents",
@@ -70,7 +70,7 @@ export const PRIMARY_NAV_ITEMS: readonly PrimaryNavItem[] = [
   {
     id: "skills",
     label: "Skills",
-    digit: 4,
+    digit: 5,
     icon: "✦",
     to: { name: "global", view: "skills" },
     isCurrent: (route) => route.name === "global" && route.view === "skills",
@@ -78,7 +78,7 @@ export const PRIMARY_NAV_ITEMS: readonly PrimaryNavItem[] = [
   {
     id: "review",
     label: "Review",
-    digit: 5,
+    digit: 6,
     icon: "✓",
     to: { name: "global", view: "review" },
     isCurrent: (route) => route.name === "global" && route.view === "review",
@@ -87,7 +87,7 @@ export const PRIMARY_NAV_ITEMS: readonly PrimaryNavItem[] = [
   {
     id: "mcp",
     label: "MCP",
-    digit: 6,
+    digit: 7,
     icon: "⬡",
     to: { name: "global", view: "mcp" },
     isCurrent: (route) => route.name === "global" && route.view === "mcp",
@@ -95,7 +95,7 @@ export const PRIMARY_NAV_ITEMS: readonly PrimaryNavItem[] = [
   {
     id: "settings",
     label: "Settings",
-    digit: 7,
+    digit: 8,
     icon: "⚙",
     to: { name: "global", view: "settings" },
     isCurrent: (route) => route.name === "global" && route.view === "settings",
