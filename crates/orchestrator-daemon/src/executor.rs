@@ -46,6 +46,7 @@ use crate::tool_audit::ToolAudit;
 use orchestrator_agents::cli_compat::{
     CliHelp, CompatibilityCache, CompatibilityError, Executable,
 };
+use orchestrator_agents::copilot_adapter::FUSION_TIER_FLAG;
 use orchestrator_agents::omp::{
     build_omp_catalog, locate_omp, parse_login_providers, probe_omp_models, ResolvedOmp,
 };
@@ -642,6 +643,22 @@ impl ExecutorConfig {
             .await
     }
 
+    pub(crate) async fn help_for_launch(
+        &self,
+        agent: &str,
+        program: &Path,
+        executable: &Executable,
+        fusion: bool,
+    ) -> Option<Arc<CliHelp>> {
+        if fusion {
+            self.compatibility
+                .fusion_help(program, executable, self.probe_timeout)
+                .await
+        } else {
+            self.help_for(agent, program, executable).await
+        }
+    }
+
     pub(crate) async fn check_launch(
         &self,
         agent: &str,
@@ -649,7 +666,8 @@ impl ExecutorConfig {
         executable: &Executable,
         args: &[String],
     ) -> Result<(), CompatibilityError> {
-        self.help_for(agent, program, executable)
+        let fusion = agent == COPILOT_AGENT && args.iter().any(|arg| arg == FUSION_TIER_FLAG);
+        self.help_for_launch(agent, program, executable, fusion)
             .await
             .ok_or(CompatibilityError::Unconfirmed)?
             .check(agent, args)

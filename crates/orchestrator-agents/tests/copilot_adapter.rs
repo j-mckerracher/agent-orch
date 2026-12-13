@@ -737,6 +737,21 @@ fn only_the_sign_in_check_and_a_chosen_selection_name_a_model() {
     );
 }
 
+#[test]
+fn fusion_tiers_are_sent_instead_of_reasoning_effort() {
+    for (choice, tier) in [
+        (None, "standard"),
+        (Some("standard"), "standard"),
+        (Some("high"), "high"),
+        (Some("max"), "max"),
+    ] {
+        assert_eq!(
+            CopilotAdapter::selection_args(Some("fusion"), choice),
+            ["--model", "fusion", "--fusion-tier", tier]
+        );
+    }
+}
+
 /// A fake `copilot --acp` that answers the four calls the model read makes. `auto` is listed
 /// twice, and only `gpt-a` has reasoning levels.
 #[cfg(unix)]
@@ -790,6 +805,50 @@ async fn the_catalog_lists_the_models_and_levels_the_cli_reports() {
     );
     // Levels are per model, so the adapter-wide list says so and offers none.
     assert_eq!(catalog.efforts.state, CatalogState::Unsupported);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn the_catalog_offers_fusion_separately_from_auto_on_supported_clis() {
+    let dir = tempfile::tempdir().unwrap();
+    let program = script(
+        dir.path(),
+        "acp-fusion",
+        &format!(
+            "if [ \"$*\" = '--no-auto-update --model fusion --fusion-tier standard --version' ]; then\n\
+             if [ ! -f \"$0.first-probe\" ]; then touch \"$0.first-probe\"; exit 0; fi\n\
+             echo 'GitHub Copilot CLI 1.0.125.'; exit 0\nfi\n{FAKE_ACP}"
+        ),
+    );
+    let adapter = CopilotAdapter::new().with_program(&program);
+    let sign_in = SignInRecord::default();
+    let limit = Duration::from_secs(10);
+    assert_eq!(
+        adapter.catalog(limit, &sign_in).await.models.state,
+        CatalogState::Unknown
+    );
+    let catalog = adapter.catalog(limit, &sign_in).await;
+    let fusion = catalog
+        .models
+        .items
+        .iter()
+        .find(|model| model.id == "fusion");
+    assert_eq!(
+        fusion.map(|model| (
+            model.display_name.as_str(),
+            model.efforts.as_slice(),
+            model.default_effort.as_deref(),
+        )),
+        Some((
+            "Copilot Fusion",
+            ["standard", "high", "max"].map(str::to_owned).as_slice(),
+            Some("standard")
+        ))
+    );
+    assert_eq!(
+        catalog.models.items.first().map(|model| model.id.as_str()),
+        Some("auto")
+    );
 }
 
 #[cfg(unix)]

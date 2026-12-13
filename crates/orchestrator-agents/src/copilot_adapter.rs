@@ -50,6 +50,12 @@ use orchestrator_runtime::process_tree::RunMarker;
 
 /// The wire id of this adapter family, as the daemon and the catalog name it.
 pub const COPILOT_AGENT: &str = "github-copilot";
+/// The explicit routing model, distinct from the ACP catalog's `auto`.
+pub const FUSION_MODEL: &str = "fusion";
+pub(crate) const DEFAULT_FUSION_TIER: &str = "standard";
+/// The CLI argument used for a Fusion routing tier.
+pub const FUSION_TIER_FLAG: &str = "--fusion-tier";
+pub(crate) const FUSION_TIERS: [&str; 3] = [DEFAULT_FUSION_TIER, "high", "max"];
 /// The one CLI version this adapter has been verified against.
 pub const PINNED_VERSION: &str = "1.0.109";
 /// The cheapest documented model, used only by the explicit sign-in check.
@@ -80,14 +86,57 @@ pub(crate) async fn probe_version(
     program: &Path,
     limit: Duration,
 ) -> std::result::Result<String, String> {
+    read_version(program, limit, &["--version"])
+        .await
+        .map_err(|error| match error {
+            VersionReadError::Rejected(code) => {
+                format!("copilot --version exited with code {code}")
+            }
+            VersionReadError::Unconfirmed(detail) => detail,
+        })
+}
+
+/// Copilot validates the tier flag before printing its version. This checks the installed
+/// parser without a prompt, since some releases support the option but omit it from help.
+pub(crate) async fn supports_fusion(program: &Path, limit: Duration) -> Option<bool> {
+    match read_version(
+        program,
+        limit,
+        &[
+            "--no-auto-update",
+            "--model",
+            FUSION_MODEL,
+            FUSION_TIER_FLAG,
+            DEFAULT_FUSION_TIER,
+            "--version",
+        ],
+    )
+    .await
+    {
+        Ok(_) => Some(true),
+        Err(VersionReadError::Rejected(_)) => Some(false),
+        Err(VersionReadError::Unconfirmed(_)) => None,
+    }
+}
+
+enum VersionReadError {
+    Rejected(i32),
+    Unconfirmed(String),
+}
+
+async fn read_version(
+    program: &Path,
+    limit: Duration,
+    args: &[&str],
+) -> std::result::Result<String, VersionReadError> {
     let mut supervisor = ChildSupervisor::launch(&LaunchRequest {
         git_guard: orchestrator_runtime::GitGuard::None,
         program: program.to_path_buf(),
-        args: vec!["--version".to_owned()],
+        args: args.iter().map(|arg| (*arg).to_owned()).collect(),
         working_dir: std::env::temp_dir(),
         env_names: Vec::new(),
     })
-    .map_err(|error| error.to_string())?;
+    .map_err(|error| VersionReadError::Unconfirmed(error.to_string()))?;
     let mut first_line: Option<String> = None;
     let finished = tokio::time::timeout(limit, async {
         loop {
@@ -106,14 +155,18 @@ pub(crate) async fn probe_version(
         Ok(Some(0)) => first_line
             .as_deref()
             .and_then(parse_copilot_version)
-            .ok_or_else(|| "copilot --version printed no version".to_owned()),
-        Ok(code) => Err(format!(
-            "copilot --version exited with code {}",
-            code.map_or_else(|| "none".to_owned(), |code| code.to_string())
+            .ok_or_else(|| {
+                VersionReadError::Unconfirmed("copilot --version printed no version".to_owned())
+            }),
+        Ok(Some(code)) => Err(VersionReadError::Rejected(code)),
+        Ok(None) => Err(VersionReadError::Unconfirmed(
+            "copilot --version exited with code none".to_owned(),
         )),
         Err(_) => {
             supervisor.cancel().await;
-            Err("copilot --version timed out".to_owned())
+            Err(VersionReadError::Unconfirmed(
+                "copilot --version timed out".to_owned(),
+            ))
         }
     }
 }
@@ -314,15 +367,19 @@ impl CopilotAdapter {
         args
     }
 
-    /// The flags that carry a model or reasoning level the user chose. The caller adds them to a
-    /// conversation or task vector. A run with no choice adds nothing, so the CLI uses the model
-    /// from the user's Copilot settings.
+    /// The flags for a catalog-validated model and effort. Fusion uses a routing tier instead
+    /// of reasoning effort. A run with no choice keeps the user's Copilot settings.
     pub fn selection_args(model: Option<&str>, effort: Option<&str>) -> Vec<String> {
         let mut args = Vec::new();
         if let Some(model) = model {
             args.extend(["--model".to_owned(), model.to_owned()]);
         }
-        if let Some(effort) = effort {
+        if model == Some(FUSION_MODEL) {
+            args.extend([
+                FUSION_TIER_FLAG.to_owned(),
+                effort.unwrap_or(DEFAULT_FUSION_TIER).to_owned(),
+            ]);
+        } else if let Some(effort) = effort {
             args.extend(["--reasoning-effort".to_owned(), effort.to_owned()]);
         }
         args
@@ -900,6 +957,21 @@ mod tests {
         );
         assert_eq!(parse_copilot_version("no digits here"), None);
         assert_eq!(parse_copilot_version("GitHub Copilot CLI 1.0.1x9."), None);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_timed_out_fusion_probe_is_unconfirmed() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let program = dir.path().join("copilot");
+        std::fs::write(&program, "#!/bin/sh\nexec sleep 30\n").unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(
+            supports_fusion(&program, Duration::from_millis(20)).await,
+            None
+        );
     }
 
     #[test]

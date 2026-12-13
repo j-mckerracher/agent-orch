@@ -2,11 +2,14 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
 use orchestrator_runtime::{ChildSupervisor, LaunchRequest, SupervisionEvent};
 use tokio::sync::watch;
+
+use crate::copilot_adapter::{supports_fusion, COPILOT_AGENT, FUSION_TIER_FLAG};
 
 const OUTPUT_LIMIT: usize = 256 * 1024;
 const MAX_CACHE_ENTRIES: usize = 64;
@@ -76,20 +79,31 @@ impl std::fmt::Display for CompatibilityError {
 impl std::error::Error for CompatibilityError {}
 
 #[derive(Debug)]
-pub struct CliHelp(HashSet<String>);
+pub struct CliHelp {
+    flags: HashSet<String>,
+    fusion: AtomicBool,
+}
 
 impl CliHelp {
+    fn new(flags: HashSet<String>) -> Self {
+        Self {
+            flags,
+            fusion: AtomicBool::new(false),
+        }
+    }
+
     pub fn from_text(text: &str) -> Option<Self> {
         let flags: HashSet<_> = text
             .lines()
             .flat_map(option_names)
             .map(str::to_owned)
             .collect();
-        (!flags.is_empty()).then_some(Self(flags))
+        (!flags.is_empty()).then(|| Self::new(flags))
     }
 
     pub fn offers(&self, flag: &str) -> bool {
-        self.0.contains(flag)
+        self.flags.contains(flag)
+            || (flag == FUSION_TIER_FLAG && self.fusion.load(Ordering::Relaxed))
     }
 
     /// Validate the options in the actual argv, not the prompt or option values.
@@ -152,6 +166,7 @@ fn takes_value(agent: &str, flag: &str) -> bool {
                 | "--mode"
                 | "--max-autopilot-continues"
                 | "--reasoning-effort"
+                | FUSION_TIER_FLAG
                 | "--max-ai-credits"
                 | "--agent"
                 | "--plugin-dir"
@@ -184,13 +199,25 @@ fn option_names(line: &str) -> impl Iterator<Item = &str> {
     })
 }
 
-type Key = (String, Executable);
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+enum Probe {
+    Help(String),
+    Fusion,
+}
+
+#[derive(Clone)]
+enum ProbeResult {
+    Help(Arc<CliHelp>),
+    Fusion(bool),
+}
+
+type Key = (Probe, Executable);
 /// `None` until the read finishes, then its answer.
-type Reading = watch::Receiver<Option<Option<Arc<CliHelp>>>>;
+type Reading = watch::Receiver<Option<Option<ProbeResult>>>;
 
 #[derive(Default)]
 struct Entry {
-    good: Option<(Instant, Arc<CliHelp>)>,
+    good: Option<(Instant, ProbeResult)>,
     reading: Option<Reading>,
 }
 
@@ -209,10 +236,26 @@ impl CompatibilityCache {
         executable: &Executable,
         wait: Duration,
     ) -> Option<Arc<CliHelp>> {
+        match self
+            .probe(Probe::Help(agent.to_owned()), program, executable, wait)
+            .await?
+        {
+            ProbeResult::Help(help) => Some(help),
+            ProbeResult::Fusion(_) => None,
+        }
+    }
+
+    async fn probe(
+        &self,
+        probe: Probe,
+        program: &Path,
+        executable: &Executable,
+        wait: Duration,
+    ) -> Option<ProbeResult> {
         if !executable.matches(program) {
             return None;
         }
-        let key = (agent.to_owned(), executable.clone());
+        let key = (probe, executable.clone());
         let mut reading = {
             let mut entries = self.0.lock().ok()?;
             entries.retain(|_, entry| {
@@ -250,6 +293,22 @@ impl CompatibilityCache {
         answer.filter(|_| executable.matches(program))
     }
 
+    /// Confirm the hidden tier flag only for launches that select Fusion. Ordinary
+    /// Copilot launches share the baseline help without waiting for this probe.
+    pub async fn fusion_help(
+        &self,
+        program: &Path,
+        executable: &Executable,
+        wait: Duration,
+    ) -> Option<Arc<CliHelp>> {
+        let help = self.help(COPILOT_AGENT, program, executable, wait).await?;
+        if !help.offers(FUSION_TIER_FLAG) {
+            let supported = fusion_supported(program, executable, wait).await?;
+            help.fusion.store(supported, Ordering::Relaxed);
+        }
+        executable.matches(program).then_some(help)
+    }
+
     /// Starts the read for `key` on its own thread; `None` if it cannot start.
     fn start(&self, key: Key, program: PathBuf) -> Option<Reading> {
         let (sender, receiver) = watch::channel(None);
@@ -262,7 +321,16 @@ impl CompatibilityCache {
                         .enable_all()
                         .build()
                         .ok()?
-                        .block_on(read_help(&key.0, &program, PROBE_LIMIT))
+                        .block_on(async {
+                            match &key.0 {
+                                Probe::Help(agent) => read_help(agent, &program, PROBE_LIMIT)
+                                    .await
+                                    .map(ProbeResult::Help),
+                                Probe::Fusion => supports_fusion(&program, PROBE_LIMIT)
+                                    .await
+                                    .map(ProbeResult::Fusion),
+                            }
+                        })
                 })
                 .ok()
                 .flatten();
@@ -278,6 +346,22 @@ impl CompatibilityCache {
             })
             .ok()?;
         Some(receiver)
+    }
+}
+
+/// Catalog and launch share the parser result for the same installed executable.
+pub(crate) async fn fusion_supported(
+    program: &Path,
+    executable: &Executable,
+    wait: Duration,
+) -> Option<bool> {
+    static CACHE: LazyLock<CompatibilityCache> = LazyLock::new(CompatibilityCache::default);
+    match CACHE
+        .probe(Probe::Fusion, program, executable, wait)
+        .await?
+    {
+        ProbeResult::Fusion(supported) => Some(supported),
+        ProbeResult::Help(_) => None,
     }
 }
 
@@ -308,7 +392,7 @@ async fn read_help(agent: &str, program: &Path, limit: Duration) -> Option<Arc<C
                     remaining = remaining.checked_sub(line.len() + 1)?;
                 }
                 SupervisionEvent::Exited { code: Some(0), .. } if !flags.is_empty() => {
-                    return Some(Arc::new(CliHelp(flags)));
+                    return Some(Arc::new(CliHelp::new(flags)));
                 }
                 SupervisionEvent::Exited { .. } => return None,
             }
@@ -342,6 +426,58 @@ mod tests {
             ),
             Ok(())
         );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn copilot_tier_flag_can_be_proven_without_help_advertising_it() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let args = argv(&["--model", "fusion", "--fusion-tier", "high"]);
+        let unsupported = || CompatibilityError::MissingFlag("--fusion-tier".to_owned());
+        let cache = CompatibilityCache::default();
+        let wait = Duration::from_secs(5);
+        for (probe_exit, expected) in [(0, Ok(())), (1, Err(unsupported()))] {
+            let program = dir.path().join(format!("copilot-{probe_exit}"));
+            std::fs::write(
+                &program,
+                format!(
+                    "#!/bin/sh\ncase \"$*\" in\n\
+                     --help) echo '  --model <model>' ;;\n\
+                     '--no-auto-update --model fusion --fusion-tier standard --version') \
+                     while [ ! -f \"$0.ready\" ]; do sleep 0.05; done; \
+                     echo 'Copilot CLI 1.0.125'; exit {probe_exit} ;;\n\
+                     *) exit 1 ;;\nesac\n"
+                ),
+            )
+            .unwrap();
+            std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let executable = Executable::read(&program).unwrap();
+            let baseline = cache
+                .help(COPILOT_AGENT, &program, &executable, wait)
+                .await
+                .unwrap();
+            assert_eq!(
+                baseline.check(COPILOT_AGENT, &argv(&["--model", "auto"])),
+                Ok(())
+            );
+            assert_eq!(baseline.check(COPILOT_AGENT, &args), Err(unsupported()));
+            assert_eq!(
+                fusion_supported(&program, &executable, Duration::from_millis(20)).await,
+                None
+            );
+            std::fs::write(dir.path().join(format!("copilot-{probe_exit}.ready")), "").unwrap();
+            assert_eq!(
+                fusion_supported(&program, &executable, wait).await,
+                Some(probe_exit == 0)
+            );
+            let fusion = cache
+                .fusion_help(&program, &executable, wait)
+                .await
+                .unwrap();
+            assert_eq!(fusion.check(COPILOT_AGENT, &args), expected);
+        }
     }
 
     /// A CLI slower than the caller's wait (a shim under load) is still read:

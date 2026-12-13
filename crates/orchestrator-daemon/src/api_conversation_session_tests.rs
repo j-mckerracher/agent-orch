@@ -1518,6 +1518,26 @@ fn images_ride_only_the_routes_their_agent_can_carry() {
     .is_some());
 }
 
+#[test]
+fn copilot_fusion_uses_the_one_shot_route_even_for_session_eligible_turns() {
+    let route = |model| {
+        session_route_allowed(
+            &[GITHUB_COPILOT],
+            GITHUB_COPILOT,
+            Some(model),
+            PermissionLevel::Auto,
+            RouteFacts {
+                offers_tools: false,
+                wake: false,
+                reads_report: false,
+                wake_routed: false,
+                files: false,
+            },
+        )
+    };
+    assert_eq!((route("fusion"), route("auto")), (false, true));
+}
+
 /// A turn with files runs one-shot, in the turn directory its files are written to, so no session route takes
 /// it. The send pre-check and the route read the same facts, so this holds for both.
 #[test]

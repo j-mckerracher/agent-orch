@@ -20,6 +20,8 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader, Lines, 
 use tokio::process::{ChildStdin, ChildStdout, Command};
 
 use crate::catalog::{display_name, safe_effort, safe_model_id, ModelOption, ProcessGroup};
+use crate::cli_compat::{fusion_supported, Executable};
+use crate::copilot_adapter::{DEFAULT_FUSION_TIER, FUSION_MODEL, FUSION_TIERS};
 
 const CACHE_TTL: Duration = Duration::from_secs(30 * 60);
 /// All the server writes before the read is abandoned. A full read is about 300 KB.
@@ -33,14 +35,42 @@ pub(crate) async fn models(program: &Path, limit: Duration) -> Option<Vec<ModelO
     static CACHE: OnceLock<Cache> = OnceLock::new();
     let cache = CACHE.get_or_init(Cache::default);
     let lock = || cache.lock().unwrap_or_else(|error| error.into_inner());
-    if let Some((read_at, items)) = lock().get(program) {
-        if read_at.elapsed() < CACHE_TTL {
-            return Some(items.clone());
+    let cached = lock()
+        .get(program)
+        .filter(|(read_at, _)| read_at.elapsed() < CACHE_TTL)
+        .map(|(_, items)| items.clone());
+    let mut items = match cached {
+        Some(items) => items,
+        None => {
+            let items = read(program, limit).await?;
+            lock().insert(program.to_path_buf(), (Instant::now(), items.clone()));
+            items
         }
-    }
-    let items = read(program, limit).await?;
-    lock().insert(program.to_path_buf(), (Instant::now(), items.clone()));
+    };
+    add_fusion(&mut items, program, limit).await?;
     Some(items)
+}
+
+/// ACP advertises Auto but does not expose Fusion tiers. Offer Fusion separately only when
+/// the account advertises routing and the CLI supports the one-shot tier flag.
+async fn add_fusion(items: &mut Vec<ModelOption>, program: &Path, limit: Duration) -> Option<()> {
+    let has_routing = items
+        .iter()
+        .any(|model| matches!(model.id.as_str(), "auto" | FUSION_MODEL));
+    items.retain(|model| model.id != FUSION_MODEL);
+    if !has_routing {
+        return Some(());
+    }
+    let executable = Executable::read(program).ok()?;
+    if fusion_supported(program, &executable, limit).await? {
+        items.push(ModelOption {
+            id: FUSION_MODEL.to_owned(),
+            display_name: "Copilot Fusion".to_owned(),
+            efforts: FUSION_TIERS.map(str::to_owned).into(),
+            default_effort: Some(DEFAULT_FUSION_TIER.to_owned()),
+        });
+    }
+    Some(())
 }
 
 /// One JSON-RPC line per message. Notifications and requests from the server are skipped: this

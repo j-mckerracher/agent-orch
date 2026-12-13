@@ -56,7 +56,7 @@ use super::conversation_runtime::{
 use super::wake::scope_of;
 use crate::executor::{log_safe, unix_now_ms};
 use crate::turn_command::TurnCommand;
-use orchestrator_agents::copilot_adapter::RUN_DIR_PREFIX;
+use orchestrator_agents::copilot_adapter::{FUSION_MODEL, RUN_DIR_PREFIX};
 
 /// Starts the name of every session directory. The startup sweep removes directories with it.
 const SESSION_DIR_PREFIX: &str = "session-";
@@ -570,7 +570,10 @@ pub(super) fn catch_up<'a>(
 /// with a model to pin.
 pub(super) fn session_agent_ready(enabled: &[&str], agent: &str, model: Option<&str>) -> bool {
     let needs_model = agent == GITHUB_COPILOT || agent == CODEX;
-    enabled.contains(&agent) && (model.is_some() || !needs_model)
+    // Copilot's ACP server can accept Fusion flags but does not run the requested tier.
+    enabled.contains(&agent)
+        && (model.is_some() || !needs_model)
+        && !(agent == GITHUB_COPILOT && model == Some(FUSION_MODEL))
 }
 
 /// The facts of a turn its route reads, all known before it launches. The send pre-check and the

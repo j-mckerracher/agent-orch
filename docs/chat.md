@@ -74,6 +74,8 @@ The picker offers Copilot when the daemon can launch the `copilot` CLI, and show
 
 The picker lists the models your Copilot account can use, and the effort levels each model supports. The daemon reads them from the Copilot CLI's `--acp` server, which does not make a billable call. The daemon keeps the list for 30 minutes. A model you choose is sent to Copilot with your message. If the daemon cannot read the list, the model picker stays empty and shows why, with a **Retry now** button, and Copilot uses the model configured in Copilot.
 
+Choose **GitHub Copilot** under **Harness**, then **Copilot Fusion** under **Model** if the picker offers it. This requires a CLI that supports Fusion tiers in prompt mode, such as Copilot CLI 1.0.125. Choose `standard`, `high`, or `max` under **Effort**. If you leave Effort unset, MCAO requests Standard. Your Copilot plan and organization policy govern tier availability, and High or Max can use more credits. Fusion runs one Copilot process per message, so it does not accept image attachments. Choose another Copilot model for images.
+
 ## Sign in under OMP
 
 Under the OMP harness, each Provider has its own "Provider sign-in" panel listing its sign-in state. Sign in opens the provider's https sign-in page in your browser; the panel shows OMP's instructions while it waits, and Refresh checks whether the browser step finished. A failed attempt shows OMP's own reason. GitHub Copilot refuses sign-in over OMP's RPC mode; its panel says so, and you sign in once in OMP's own terminal UI instead. OMP stores credentials in its own store; MCAO stores none.

@@ -42,7 +42,7 @@ use std::time::{Duration, Instant};
 use super::conversation_files;
 use super::conversation_images;
 use orchestrator_agents::cli_compat::{CliHelp, CompatibilityError, Executable};
-use orchestrator_agents::copilot_adapter::parse_copilot_version;
+use orchestrator_agents::copilot_adapter::{parse_copilot_version, FUSION_MODEL};
 use orchestrator_agents::modes::{self, ModeRequest, ResolvedMode};
 use orchestrator_agents::omp::{build_argv as build_omp_argv, AUTO_V1_CONFIG_YAML};
 use orchestrator_agents::ImageInput;
@@ -1012,10 +1012,13 @@ impl ConversationRuntime for AgentRuntime {
                         .enable_all()
                         .build()
                         .ok()?;
-                    runtime.block_on(self.exec.help_for(
+                    let fusion = selected.agent == GITHUB_COPILOT
+                        && selected.model.as_deref() == Some(FUSION_MODEL);
+                    runtime.block_on(self.exec.help_for_launch(
                         selected.agent,
                         &selected.program,
                         executable,
+                        fusion,
                     ))
                 });
                 Selection::Ready(selected)
