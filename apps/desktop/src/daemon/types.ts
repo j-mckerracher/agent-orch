@@ -2167,6 +2167,62 @@ export interface CloudSubmitReceiptWire {
   status: string;
 }
 
+export type CloudWorkKind = "report" | "files";
+export type CloudWorkPolicy = "synthetic" | "approved";
+
+export interface CloudWorkDraft {
+  kind: CloudWorkKind;
+  input_policy: CloudWorkPolicy;
+  task: string;
+  inputs: string[];
+  outputs: string[];
+}
+
+interface CloudWorkOutput {
+  name: string;
+  media_type: string;
+}
+
+interface CloudWorkFile extends CloudWorkOutput {
+  size_bytes: number;
+  sha256: string;
+}
+
+export interface CloudWorkPreview {
+  approval: { request_uuid: string; approval_sha256: string };
+  inputs: (CloudWorkFile & { path: string })[];
+  source_sha256: string;
+}
+
+export interface CloudWorkReference {
+  run_id: string;
+  source_sha256: string;
+  kind: CloudWorkKind;
+  outputs: CloudWorkOutput[];
+}
+
+export interface CloudWorkResult {
+  report: string;
+  package_sha256: string;
+  outputs: CloudWorkFile[];
+}
+
+type CloudWorkRunParams = { reference: CloudWorkReference };
+
+export interface CloudWorkCalls {
+  "cloud.work_preview": { params: CloudWorkDraft; result: CloudWorkPreview };
+  "cloud.work_submit": {
+    params: { draft: CloudWorkDraft; approval: CloudWorkPreview["approval"] };
+    result: { reference: CloudWorkReference; status: string };
+  };
+  "cloud.work_status": { params: CloudWorkRunParams; result: { run_id: string; state: string; attempt: number } };
+  "cloud.work_result": { params: CloudWorkRunParams; result: CloudWorkResult };
+  "cloud.work_save": {
+    params: CloudWorkRunParams & { package_sha256: string; name: string; directory: string };
+    result: { saved: string };
+  };
+}
+
 /** `cloud.status` and `cloud.cancel` result: the service's run view, passed through. */
 export interface CloudRunViewWire {
   run_id: string;

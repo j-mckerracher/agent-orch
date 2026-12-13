@@ -22,6 +22,9 @@ export function cloudFailureText(action: string, error: DaemonError): string {
   if (error.kind === "invalid-params" && error.message === NOT_CONFIGURED) {
     return `${action} failed: ${MISSING_CONFIG}`;
   }
+  if (error.kind === "invalid-params" && error.message === "cloud_work_target_not_configured") {
+    return `${action} failed: set AGENT_ORCH_CLOUD_TARGET in the daemon configuration and restart it.`;
+  }
   if (error.kind === "invalid-params" && error.message === CLOUD_SIGN_IN_REQUIRED_CODE) {
     const { reason, nextStep } = presentError(error);
     return `${action} failed. ${reason} ${nextStep}`;

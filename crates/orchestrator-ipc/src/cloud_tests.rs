@@ -46,6 +46,9 @@ impl RpcHandler for CloudDaemon {
             .lock()
             .unwrap()
             .push((method.to_owned(), params.clone()));
+        if let Some(error) = params.get("fake_error") {
+            return Err(serde_json::from_value(error.clone()).unwrap());
+        }
         if !self.configured {
             return Err(RpcError::InvalidParamsDetail(NOT_CONFIGURED.to_owned()));
         }
@@ -55,6 +58,44 @@ impl RpcHandler for CloudDaemon {
     fn events_after(&self, _after_sequence: i64, _limit: usize) -> Result<Vec<IpcEvent>, RpcError> {
         Ok(Vec::new())
     }
+}
+
+#[test]
+fn repo_less_work_methods_require_the_owner_before_touching_files_or_runs() {
+    let dir = TempDir::new().unwrap();
+    let daemon = CloudDaemon::new(true);
+    let approver = Arc::new(ApproverSecret::generate().unwrap());
+    let server = serve(dir.path(), &daemon, &approver);
+    let mut agent = connect(dir.path(), &[Capability::Cloud], None);
+    let mut owner = connect(dir.path(), &[Capability::Cloud], Some(&approver));
+    for operation in [
+        crate::CloudWorkOperation::Preview,
+        crate::CloudWorkOperation::Submit,
+        crate::CloudWorkOperation::Status,
+        crate::CloudWorkOperation::Result,
+        crate::CloudWorkOperation::Save,
+    ] {
+        assert!(matches!(
+            agent.cloud_work(operation, json!({})),
+            Err(IpcError::Forbidden)
+        ));
+        owner.cloud_work(operation, json!({})).unwrap();
+    }
+    assert_eq!(
+        daemon
+            .calls()
+            .iter()
+            .map(|(method, _)| method.as_str())
+            .collect::<Vec<_>>(),
+        [
+            "cloud.work_preview",
+            "cloud.work_submit",
+            "cloud.work_status",
+            "cloud.work_result",
+            "cloud.work_save"
+        ]
+    );
+    stop(dir.path(), server);
 }
 
 #[test]
@@ -238,6 +279,51 @@ fn a_daemon_with_no_cloud_origin_refuses_every_method_as_invalid_params() {
     }
     assert_eq!(daemon.calls().len(), 12);
     drop(user);
+    stop(dir.path(), server);
+}
+
+#[test]
+fn only_owner_cloud_work_surfaces_known_refusal_details() {
+    use crate::CloudWorkOperation::{Preview, Save, Submit};
+
+    let dir = TempDir::new().unwrap();
+    let daemon = CloudDaemon::new(true);
+    let approver = Arc::new(ApproverSecret::generate().unwrap());
+    let server = serve(dir.path(), &daemon, &approver);
+    let mut owner = connect(dir.path(), &[Capability::Cloud], Some(&approver));
+    for (operation, detail) in [
+        (Preview, "work filenames must be portable ASCII basenames"),
+        (Save, "that filename is not in the verified result"),
+        (Save, "that file already exists; nothing was overwritten"),
+        (Submit, "cloud_sign_in_required"),
+        (Submit, "cloud_work_idempotency_expired"),
+        (Submit, "work changed after preview; review the inputs again"),
+    ] {
+        let params = json!({"fake_error": RpcError::InvalidParamsDetail(detail.to_owned())});
+        assert_eq!(
+            owner.cloud_work(operation, params.clone()).unwrap_err().to_string(),
+            detail
+        );
+        assert!(matches!(owner.cloud_submit(params), Err(IpcError::InvalidParams)));
+    }
+
+    for private in [
+        "",
+        "private_human_note",
+        "cloud_sign_in_required: /private/credentials",
+        "that filename is not in the verified result\n/private/input",
+    ] {
+        let params = json!({"fake_error": RpcError::InvalidParamsDetail(private.to_owned())});
+        assert!(matches!(owner.cloud_work(Submit, params), Err(IpcError::InvalidParams)));
+    }
+
+    let params = json!({"fake_error": RpcError::Internal});
+    assert!(matches!(
+        owner.cloud_work(Submit, params.clone()),
+        Err(IpcError::CloudWorkSubmissionUnconfirmed)
+    ));
+    assert!(matches!(owner.cloud_work(Preview, params), Err(IpcError::Operation)));
+    drop(owner);
     stop(dir.path(), server);
 }
 

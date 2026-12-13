@@ -537,7 +537,7 @@ fn is_oid(value: &str) -> bool {
 }
 
 /// `run_` followed by 32 lowercase hex digits, the protocol's RUN_ID_PATTERN.
-fn is_run_id(value: &str) -> bool {
+pub(crate) fn is_run_id(value: &str) -> bool {
     value
         .strip_prefix("run_")
         .is_some_and(|hex| hex.len() == 32 && hex.bytes().all(is_lower_hex))

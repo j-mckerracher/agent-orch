@@ -202,6 +202,8 @@ mod siem_spool;
 pub use siem_spool::AssumedKeyRows;
 pub use siem_spool::QuarantinedEvent;
 pub use siem_spool::SiemDisarm;
+mod sqlite_cloud_work;
+pub use sqlite_cloud_work::{CloudWorkApproval, ReviewedCloudInput};
 mod sqlite_events;
 pub use sqlite_events::{
     DeliveryLineage, IdempotencyStart, RecentTaskEvent, StreamEvent, TaskDurableEvent,

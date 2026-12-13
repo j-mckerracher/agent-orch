@@ -5,6 +5,7 @@ import { Button, Disclosure } from "../../theme";
 import { formatAge } from "../../shell/ResourceStrip";
 import { CloudRunDetail } from "./CloudRunDetail";
 import { CloudSubmitForm } from "./CloudSubmitForm";
+import { CloudWorkPanel } from "./CloudWorkPanel";
 import { cloudFailureText } from "./cloudFailure";
 import { cloudInventory, cloudRows, cloudStateText, taskLabels, type CloudGroup, type VisibleCloudRow } from "./model";
 import { useCloudStatus, type ReadCloudStatus } from "./useCloudStatus";
@@ -157,6 +158,9 @@ export function CloudAgentsView() {
           }} />
         </Disclosure>
         <OpenRunById readStatus={readStatus} onOpen={selectOpened} />
+        <Disclosure summary="Run without a repository">
+          <CloudWorkPanel available={canReadCloud && gate.connection.approver} />
+        </Disclosure>
       </div>
     </section>
   );

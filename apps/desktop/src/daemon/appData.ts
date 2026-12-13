@@ -23,6 +23,7 @@ import type {
   CloudRunViewWire,
   CloudSubmitParams,
   CloudSubmitReceiptWire,
+  CloudWorkCalls,
   DaemonEvent,
   OutputLine,
   ProjectRow,
@@ -613,6 +614,10 @@ export class AppData extends Store<AppDataSnapshot> {
    */
   submitCloudRun(params: CloudSubmitParams): Promise<MutationResult<CloudSubmitReceiptWire>> {
     return this.runCloud(() => this.connection.onSeparateConnection((api) => api.cloudSubmit(params)));
+  }
+
+  cloudWork<K extends keyof CloudWorkCalls>(method: K, params: CloudWorkCalls[K]["params"]): Promise<MutationResult<CloudWorkCalls[K]["result"]>> {
+    return this.runCloud(() => this.connection.onSeparateConnection((api) => api.cloudWork(method, params)));
   }
 
   /** One cloud run's status. */

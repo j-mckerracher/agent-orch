@@ -274,6 +274,34 @@
   gap: 4px;
 }
 
+.cloud-work {
+  display: grid;
+  gap: 12px;
+  overflow-wrap: anywhere;
+}
+
+.cloud-work fieldset {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+
+.cloud-work textarea,
+.cloud-work select {
+  min-width: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--control-border);
+  border-radius: var(--radius-md);
+  background: var(--paper);
+  color: var(--ink);
+  font: inherit;
+}
+
+.cloud-work-report {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 .cloud-form-note {
   flex-basis: 100%;
   margin: 0;

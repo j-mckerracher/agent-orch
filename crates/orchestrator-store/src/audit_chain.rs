@@ -192,6 +192,7 @@ impl SqliteStore {
         self.call(|pool| async move {
             let mut transaction = pool.begin().await?;
             let report = verify_chain(&mut transaction).await?;
+            crate::sqlite_cloud_work::verify_work_chain(&mut transaction).await?;
             transaction.commit().await?;
             Ok(report)
         })

@@ -7,7 +7,7 @@ use crate::protocol::{
     self, Capability, Handshake, IncomingMessage, RpcId, RpcRequest, RpcResponse, Welcome,
 };
 use crate::transport::{check_endpoint, connect as connect_local, IpcStream, TransportError};
-use crate::{Health, IpcError, IpcEvent};
+use crate::{CloudWorkOperation, FrameError, Health, IpcError, IpcEvent};
 use serde_json::{json, Value};
 use std::collections::VecDeque;
 use std::fs::{self, File};
@@ -216,6 +216,22 @@ impl Client {
     /// `DEFAULT_IO_TIMEOUT`. A lost answer is safe to retry with the same `request_uuid`.
     pub fn cloud_submit(&mut self, params: Value) -> Result<Value, IpcError> {
         self.call_feature(Capability::Cloud, "cloud.submit", params)
+    }
+
+    /// Repo-less work operations require an approver connection and the Cloud capability.
+    pub fn cloud_work(
+        &mut self,
+        operation: CloudWorkOperation,
+        params: Value,
+    ) -> Result<Value, IpcError> {
+        if !self.negotiated.contains(&Capability::Cloud) {
+            return Err(IpcError::UnsupportedCapability);
+        }
+        self.call_with_work_detail(
+            operation.method(),
+            params,
+            self.approver_granted.then_some(operation),
+        )
     }
 
     /// `cloud.status`: the run's state as the cloud service reports it.
@@ -913,6 +929,23 @@ impl Client {
     }
 
     pub(crate) fn call(&mut self, method: &str, params: Value) -> Result<Value, IpcError> {
+        self.call_with_work_detail(method, params, None)
+    }
+
+    fn call_with_work_detail(
+        &mut self,
+        method: &str,
+        params: Value,
+        cloud_work: Option<CloudWorkOperation>,
+    ) -> Result<Value, IpcError> {
+        let submitted = matches!(cloud_work, Some(CloudWorkOperation::Submit));
+        let response_error = |error| {
+            if submitted {
+                IpcError::CloudWorkSubmissionUnconfirmed
+            } else {
+                error
+            }
+        };
         let id = self.next_id;
         self.next_id = self.next_id.checked_add(1).ok_or(IpcError::Operation)?;
         let rpc_id = RpcId::Number(id.into());
@@ -925,23 +958,35 @@ impl Client {
                 params,
             },
             self.max_body,
-        )?;
+        )
+        .map_err(|error| match error {
+            FrameError::Io(_) => response_error(error.into()),
+            _ => error.into(),
+        })?;
         loop {
-            match protocol::read_with_limit::<IncomingMessage>(
-                &mut self.stream,
-                protocol::MAX_BODY,
-            )? {
+            match protocol::read_with_limit::<IncomingMessage>(&mut self.stream, protocol::MAX_BODY)
+                .map_err(|error| response_error(error.into()))?
+            {
                 IncomingMessage::Notification(notification) => {
-                    self.queue_notification(notification)?;
+                    self.queue_notification(notification).map_err(response_error)?;
                 }
                 IncomingMessage::Response(response) => {
                     if response.jsonrpc != "2.0" || response.id != rpc_id {
-                        return Err(IpcError::Operation);
+                        return Err(response_error(IpcError::Operation));
                     }
                     if let Some(error) = response.error {
+                        // The daemon also reports a lost cloud answer as an internal error.
+                        if submitted && error.code == -32603 {
+                            return Err(response_error(IpcError::Operation));
+                        }
+                        if cloud_work.is_some() && error.code == -32602 {
+                            if let Some(detail) = cloud_work_refusal(&error.message) {
+                                return Err(IpcError::CloudWorkRefusal(detail));
+                            }
+                        }
                         return Err(map_remote(error.code));
                     }
-                    return response.result.ok_or(IpcError::Operation);
+                    return response.result.ok_or_else(|| response_error(IpcError::Operation));
                 }
             }
         }
@@ -1080,6 +1125,66 @@ fn read_token_contents(file: &mut File) -> Result<String, IpcError> {
         return Err(IpcError::Authentication);
     }
     Ok(token)
+}
+
+fn cloud_work_refusal(message: &str) -> Option<&'static str> {
+    // The daemon uses local, path-free sentences here. Do not display arbitrary peer text.
+    [
+        "cloud_not_configured",
+        "cloud_sign_in_required",
+        "cloud_work_idempotency_expired",
+        "cloud_work_target_not_configured",
+        "the daemon's AGENT_ORCH_CLOUD_TARGET is invalid",
+        "the daemon's AGENT_ORCH_CLOUD_TOOLCHAIN_PROFILE is invalid",
+        "the daemon's AGENT_ORCH_CLOUD_ATTRIBUTION is invalid",
+        "the control URL must be an approved HTTPS origin",
+        "the invoker must be a service account email",
+        "the storage bucket name is not valid",
+        "the cloud service refused this work request",
+        "cloud work target is invalid",
+        "cloud work toolchain profile is invalid",
+        "cloud work request UUID is not canonical",
+        "request_uuid must be an RFC 4122 version 7 UUID",
+        "the task text exceeds 64 KiB",
+        "the task text contains a NUL byte",
+        "the task text is not valid UTF-8",
+        "the task text is empty",
+        "the task text starts with - or @, which an agent reads as an option or file",
+        "work accepts at most 16 input and 16 output files",
+        "an input file has no safe filename",
+        "input filenames must be unique, ignoring case",
+        "input files exceed 8 MiB total",
+        "work archive exceeds 9 MiB",
+        "work changed after preview; review the inputs again",
+        "invalid cloud work reference",
+        "the cloud returned a different work run",
+        "the cloud work has no successful result yet",
+        "the cloud work result failed verification",
+        "report work takes no outputs; file work requires 1 to 16 outputs",
+        "output type does not match its filename",
+        "output filenames must be unique, ignoring case",
+        "work filenames must be portable ASCII basenames",
+        "work files must end in .md, .markdown, .txt, .csv, or .json",
+        "input paths must be absolute and at most 4096 bytes",
+        "an input must be a readable regular file, not a link",
+        "an input file exceeds 1 MiB",
+        "work files must be UTF-8 text",
+        "work files must not contain NUL bytes",
+        "a JSON work file is invalid",
+        "choose an absolute save directory",
+        "the work result changed; inspect it again",
+        "that filename is not in the verified result",
+        "that file already exists; nothing was overwritten",
+        "could not save to that directory; no existing file was replaced",
+    ]
+    .into_iter()
+    .find(|detail| *detail == message)
+    .or_else(|| {
+        message
+            .strip_prefix("the task text contains a ")
+            .and_then(|rest| rest.strip_suffix(" pattern; remove it (the matched text is not shown)"))
+            .map(|_| "the work contains a possible secret; remove it before trying again")
+    })
 }
 
 pub(crate) fn map_remote(code: i32) -> IpcError {

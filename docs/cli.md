@@ -1,6 +1,6 @@
 # Command-line client
 
-The CLI runs one Codex task in an isolated Git worktree and inspects stored tasks. It is not in the installers, so build it from source ([requirements](build-from-source.md#requirements)).
+The CLI runs Codex tasks in isolated Git worktrees, inspects stored tasks, and submits repo-less cloud work through an owner-authenticated daemon. It is not in the installers, so build it from source ([requirements](build-from-source.md#requirements)).
 
 ## Build it
 
@@ -37,6 +37,47 @@ Repository checks apply. A repository's `direct-pr` or `no-mistakes` defaults ru
 ### Result
 
 When Codex finishes, the CLI records the candidate commit and prints `candidate: <commit>`. It exits 0 on success, 130 after a confirmed cancellation, and nonzero on failure. A verification failure prints `status: VerificationFailed (<reason>)`, exits nonzero, and keeps the worktree.
+
+## Run cloud work without a repository
+
+Use **Cloud Agents → Run without a repository** in Desktop, or use `cloud-work` on the CLI with an owner-managed daemon started with `--approver-stdin`. Keep the owner secret in memory. Do not export it, save it to a file, pass it on the command line, or run these commands with shell tracing enabled. The ordinary daemon token is not enough; the Desktop-generated owner secret is not exported to the CLI. The daemon needs its configured cloud origin, bucket and target. The service must allow repo-less work for that owner.
+
+Create a private `draft.json`, for example:
+
+```json
+{
+  "kind": "files",
+  "input_policy": "synthetic",
+  "task": "Summarize this sample and produce a findings table.",
+  "inputs": ["/absolute/path/to/sample.txt"],
+  "outputs": ["findings.csv"]
+}
+```
+
+Use `"kind": "report"` with `"outputs": []` for a report alone. Inputs are explicit absolute paths; no directories are uploaded. Use portable filenames ending in `.md`, `.markdown`, `.txt`, `.csv`, or `.json`. Only send synthetic material or material approved for this cloud service. Do not include PHI or regulated data in inputs or task text. Choosing `"approved"` is your attestation, not a data classification check.
+
+```sh
+set +x
+umask 077
+OWNER_SECRET="$(openssl rand -hex 32)"
+printf '%s\n' "$OWNER_SECRET" | orchestrator-daemon --data-dir "$DATA_DIR" --approver-stdin &
+cloud_work() {
+  printf '%s\n' "$OWNER_SECRET" | orchestrator-cli --data-dir "$DATA_DIR" cloud-work "$@"
+}
+cloud_work preview --draft draft.json > preview.json
+# Review the paths and SHA-256 digests in preview.json before attesting.
+cloud_work submit --draft draft.json --preview preview.json --attest > receipt.json
+cloud_work status --receipt receipt.json
+cloud_work result --receipt receipt.json
+cloud_work save --receipt receipt.json --package-sha256 "$PACKAGE_SHA256" \
+  --name findings.csv --directory /absolute/path/to/results
+unset OWNER_SECRET
+unset -f cloud_work
+```
+
+Run these with the same `--data-dir` as your daemon. The `result` command prints the report as JSON text and the package digest used by `save`. The save directory must already exist; the command never replaces or opens a file. Package checks establish integrity and report structure, not that the report's claims are true.
+
+Keep the receipt to check status or inspect the result later. In Desktop, copy the run reference to reopen that run after starting another. If submission is unconfirmed, keep the same draft and preview for a retry; don't preview again just to retry. A CLI submit that knows the run ID but cannot confirm its start prints a receipt and exits with code 2. No part of this flow creates a Git checkout or pushes to a forge.
 
 ## Inspect and review
 

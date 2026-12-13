@@ -78,6 +78,27 @@ mod unix_transport;
 mod windows_transport;
 
 pub use protocol::{Capability, FrameError};
+
+#[derive(Clone, Copy)]
+pub enum CloudWorkOperation {
+    Preview,
+    Submit,
+    Status,
+    Result,
+    Save,
+}
+
+impl CloudWorkOperation {
+    pub fn method(self) -> &'static str {
+        match self {
+            Self::Preview => "cloud.work_preview",
+            Self::Submit => "cloud.work_submit",
+            Self::Status => "cloud.work_status",
+            Self::Result => "cloud.work_result",
+            Self::Save => "cloud.work_save",
+        }
+    }
+}
 #[cfg(any(unix, windows))]
 mod client;
 #[cfg(any(unix, windows))]
@@ -429,6 +450,12 @@ pub enum IpcError {
     SocketPathTooLong { len: usize, limit: usize },
     #[error("invalid RPC parameters")]
     InvalidParams,
+    /// A known, path-free refusal from an owner cloud work RPC.
+    #[error("{0}")]
+    CloudWorkRefusal(&'static str),
+    /// The submit RPC may have reached the cloud without returning a usable receipt.
+    #[error("the cloud work submission outcome is unknown")]
+    CloudWorkSubmissionUnconfirmed,
     #[error("RPC resource not found")]
     NotFound,
     #[error("RPC parent task was not found")]

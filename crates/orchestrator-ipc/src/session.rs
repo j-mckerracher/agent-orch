@@ -704,6 +704,11 @@ pub(crate) fn method_capability(method: &str) -> Option<Capability> {
         "pulls.list" | "pulls.refresh" | "pulls.feedback" => Some(Capability::Landing),
         // DPES-881: cloud run and sign-in methods are user-only (approver.rs USER_ONLY_METHODS).
         "cloud.submit"
+        | "cloud.work_preview"
+        | "cloud.work_submit"
+        | "cloud.work_status"
+        | "cloud.work_result"
+        | "cloud.work_save"
         | "cloud.status"
         | "cloud.logs"
         | "cloud.cancel"

@@ -10,6 +10,9 @@ use crate::placement_view::Placement;
 use crate::settings;
 use crate::workflow;
 
+#[path = "cli_cloud_work.rs"]
+mod cloud_work;
+
 #[derive(Debug, Parser)]
 #[command(
     name = "agent-orch",
@@ -122,6 +125,11 @@ enum Commands {
         /// Task identifier.
         task_id: String,
     },
+    /// Submit and inspect owner-only cloud reports and files without a repository.
+    CloudWork {
+        #[command(subcommand)]
+        command: cloud_work::Command,
+    },
     /// Show or change the cloud overflow settings.
     Settings {
         #[command(subcommand)]
@@ -231,6 +239,7 @@ pub async fn execute(cli: Cli) -> Result<i32, String> {
             workflow::siem_disarm(&data_dir)?;
             Ok(0)
         }
+        Commands::CloudWork { command } => cloud_work::execute(&data_dir, command),
         Commands::Settings { command } => {
             match command {
                 SettingsCommand::Get => settings::show_settings(&data_dir)?,
@@ -288,6 +297,38 @@ mod tests {
             "task-1",
             "--objective",
             "edit file",
+        ])
+        .is_ok());
+    }
+
+    #[test]
+    fn cloud_work_cli_names_an_explicit_draft_and_reviewed_preview() {
+        let base = [
+            "agent-orch",
+            "cloud-work",
+            "submit",
+            "--draft",
+            "draft.json",
+        ];
+        assert!(Cli::try_parse_from(base).is_err());
+        assert!(Cli::try_parse_from(base.into_iter().chain([
+            "--preview",
+            "preview.json",
+            "--attest",
+        ]))
+        .is_ok());
+        assert!(Cli::try_parse_from([
+            "agent-orch",
+            "cloud-work",
+            "save",
+            "--receipt",
+            "receipt.json",
+            "--package-sha256",
+            "digest",
+            "--name",
+            "result.csv",
+            "--directory",
+            "/tmp/results",
         ])
         .is_ok());
     }

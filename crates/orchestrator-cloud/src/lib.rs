@@ -17,6 +17,7 @@ pub mod source;
 pub mod submit;
 pub mod toolchain;
 pub mod transport;
+pub mod work;
 
 #[cfg(test)]
 mod auth_tests;
@@ -26,6 +27,8 @@ mod client_tests;
 mod fake;
 #[cfg(test)]
 mod github_tests;
+#[cfg(test)]
+mod work_tests;
 
 pub use api::Client;
 pub use error::{Error, Result};

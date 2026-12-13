@@ -675,7 +675,7 @@ fn ensure_transfer_configured(cloud: &CloudConfig) -> Result<(), RpcError> {
 
 /// The client for a call that moves an archive. Without a storage bucket the service would create the run and then
 /// refuse its upload, so this refuses, under the same code, before anything is sent.
-fn connect_for_transfer(cloud: &CloudConfig) -> Result<Client, RpcError> {
+pub(super) fn connect_for_transfer(cloud: &CloudConfig) -> Result<Client, RpcError> {
     ensure_transfer_configured(cloud)?;
     connect(cloud)
 }
@@ -923,7 +923,10 @@ impl DaemonApi {
     }
 
     /// Whether new dispatch is held for `settings`: the manual pause, or the automatic low-battery pause (DPES-1273).
-    fn dispatch_held(&self, settings: &orchestrator_store::OrchestratorSettings) -> bool {
+    pub(super) fn dispatch_held(
+        &self,
+        settings: &orchestrator_store::OrchestratorSettings,
+    ) -> bool {
         self.executor
             .as_ref()
             .map_or(settings.work_paused, |executor| {

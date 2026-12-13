@@ -1284,6 +1284,7 @@ dependencies = [
  "orchestrator-diagnostics",
  "orchestrator-engine",
  "orchestrator-git",
+ "orchestrator-ipc",
  "orchestrator-private-fs",
  "orchestrator-runtime",
  "orchestrator-store",
@@ -1299,6 +1300,7 @@ dependencies = [
 name = "orchestrator-cloud"
 version = "0.1.130"
 dependencies = [
+ "libc",
  "orchestrator-core",
  "orchestrator-git",
  "regex",

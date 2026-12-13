@@ -117,6 +117,7 @@ import type {
   CloudSourceExportWire,
   CloudSubmitParams,
   CloudSubmitReceiptWire,
+  CloudWorkCalls,
   MemoryKindWire,
   MemoryListWire,
   MemoryRemoveWire,
@@ -204,6 +205,7 @@ const CLOUD_SOURCE_UPLOAD_TIMEOUT_MS = 60 * 60_000;
 const CLOUD_RESULT_DOWNLOAD_TIMEOUT_MS = 60 * 60_000;
 /** A GitHub control call refreshes credentials, mints an ID token, and calls the controller (60 s recv bound each). */
 const CLOUD_GITHUB_TIMEOUT_MS = 180_000;
+const CLOUD_WORK_STATUS_TIMEOUT_MS = 180_000;
 
 /** Allows 600 s for browser sign-in, two 130 s HTTP auth requests, and slack. */
 const CLOUD_LOGIN_TIMEOUT_MS = 900_000;
@@ -1152,6 +1154,16 @@ export class DaemonApi {
     realId(params.task_id);
     if (params.assignment_id) realId(params.assignment_id);
     return this.session.request("cloud.submit", params, CLOUD_SOURCE_UPLOAD_TIMEOUT_MS);
+  }
+
+  /** Owner-only standalone work. A result can take a signed storage transfer to verify. */
+  async cloudWork<K extends keyof CloudWorkCalls>(method: K, params: CloudWorkCalls[K]["params"]): Promise<CloudWorkCalls[K]["result"]> {
+    if ("reference" in params) realId(params.reference.run_id);
+    const timeout = method === "cloud.work_submit" ? CLOUD_SOURCE_UPLOAD_TIMEOUT_MS
+      : method === "cloud.work_result" || method === "cloud.work_save" ? CLOUD_RESULT_DOWNLOAD_TIMEOUT_MS
+        : method === "cloud.work_status" ? CLOUD_WORK_STATUS_TIMEOUT_MS
+          : undefined;
+    return this.session.request(method, params, timeout);
   }
 
   /** One cloud run's status. A read; needs `cloud`. */

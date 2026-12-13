@@ -9,6 +9,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
+use std::sync::LazyLock;
 
 use orchestrator_git::slot_git_command;
 use regex::Regex;
@@ -197,7 +198,16 @@ pub(crate) fn validate_task_bytes(data: &[u8]) -> Result<()> {
             "the task text starts with - or @, which an agent reads as an option or file",
         ));
     }
-    for (name, pattern) in secret_regexes()? {
+    validate_no_secrets(text)
+}
+
+pub(crate) fn validate_no_secrets(text: &str) -> Result<()> {
+    let patterns = TASK_SECRET_REGEXES.as_ref().map_err(|name| {
+        refused(format!(
+            "the {name} secret pattern does not compile; the export refuses rather than skip it"
+        ))
+    })?;
+    for (name, pattern) in patterns {
         if pattern.is_match(text) {
             return Err(refused(format!(
                 "the task text contains a {name} pattern; remove it (the matched text is not shown)"
@@ -217,20 +227,18 @@ fn read_task(path: &Path) -> Result<Vec<u8>> {
     Ok(data)
 }
 
-/// The secret shapes compiled for the task text. A pattern that does not compile refuses the export;
-/// it is never skipped.
-fn secret_regexes() -> Result<Vec<(&'static str, Regex)>> {
+type SecretRegexes = std::result::Result<Vec<(&'static str, Regex)>, &'static str>;
+
+static TASK_SECRET_REGEXES: LazyLock<SecretRegexes> = LazyLock::new(|| {
     SECRET_PATTERNS
         .iter()
         .map(|&(name, pattern)| {
-            Regex::new(pattern).map(|regex| (name, regex)).map_err(|_| {
-                refused(format!(
-                    "the {name} secret pattern does not compile; the export refuses rather than skip it"
-                ))
-            })
+            Regex::new(pattern)
+                .map(|regex| (name, regex))
+                .map_err(|_| name)
         })
         .collect()
-}
+});
 
 /// Only a full lowercase SHA-1 names a commit. Branch names, tags, and short ids are refused, so the
 /// caller resolves its ref first.
@@ -602,7 +610,7 @@ fn parse_size(field: &[u8]) -> Result<u64> {
 
 /// A plain USTAR archive of the given root members, in order. Fixed metadata keeps equal inputs byte-identical, and the
 /// padding matches Python's `tarfile`.
-fn tar_archive(members: &[(&str, &[u8])]) -> Vec<u8> {
+pub(crate) fn tar_archive(members: &[(&str, &[u8])]) -> Vec<u8> {
     let mut archive = Vec::new();
     for &(name, data) in members {
         archive.extend_from_slice(&tar_header(name, data.len()));

@@ -1,7 +1,7 @@
 import { useEffect } from "react";
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { FakeDaemon, mkApproval, mkSession, mkTask } from "../../../test/fakeDaemon";
 import { createServices } from "../../createServices";
 import { ServicesProvider } from "../../services";
@@ -61,6 +61,157 @@ async function fillSubmitForm(user: UserEvent): Promise<void> {
 }
 
 describe("Cloud Agents", () => {
+  afterEach(() => {
+    localStorage.removeItem("motif.cloud-work.last-reference");
+    localStorage.removeItem("motif.cloud-work.pending-approval");
+  });
+
+  it("displays measured input paths and requires attestation before repo-less submission and saving", async () => {
+    const fake = statusFake();
+    const approval = { request_uuid: "0190f000-0000-7000-8000-000000000000", approval_sha256: "a".repeat(64) };
+    const digest = "b".repeat(64);
+    const file = { name: "example.txt", media_type: "text/plain", size_bytes: 12, sha256: digest };
+    const reference = { run_id: RUN, kind: "files", source_sha256: digest, outputs: [{ name: "findings.txt", media_type: "text/plain" }] };
+    fake.stub("cloud.work_preview", { approval, source_sha256: "c".repeat(64), inputs: [{ path: "/tmp/example.txt", ...file }] });
+    fake.stub("cloud.work_submit", { reference, status: "queued" });
+    fake.stub("cloud.work_status", { run_id: RUN, state: "succeeded", attempt: 1 });
+    fake.stub("cloud.work_result", { report: "# Findings\n## Sources\n## Open questions", outputs: [{ ...file, name: "findings.txt" }], package_sha256: digest });
+    fake.stub("cloud.work_save", { saved: "findings.txt" });
+    const user = await openAgents(fake);
+    await user.click(screen.getByText("Run without a repository"));
+    await user.selectOptions(screen.getByLabelText("Result type"), "files");
+    await user.selectOptions(screen.getByLabelText("Data policy"), "synthetic");
+    await user.type(screen.getByLabelText("Task instructions"), "Summarize the example");
+    await user.type(screen.getByLabelText("Input file paths"), "/tmp/example.txt");
+    await user.type(screen.getByLabelText("Output filenames"), "findings.txt");
+    fake.delayNext("cloud.work_preview", 120);
+    const measure = screen.getByRole("button", { name: "Measure inputs" });
+    await user.click(measure);
+    expect(measure).toHaveFocus();
+    const preview = within(await screen.findByRole("region", { name: "Review measured work" }));
+    expect(preview.getByText("/tmp/example.txt")).toBeVisible();
+    expect(preview.getByText(digest)).toBeVisible();
+    const submit = preview.getByRole("button", { name: "Send to cloud" });
+    expect(submit).toBeDisabled();
+    expect(fake.callsTo("cloud.work_submit")).toHaveLength(0);
+    const attest = screen.getByLabelText(/attest/i);
+    await waitFor(() => expect(attest).toBeEnabled());
+    await user.click(attest);
+    await user.click(submit);
+    const refresh = await screen.findByRole("button", { name: "Refresh work status" });
+    await waitFor(() => expect(refresh).toBeEnabled());
+    await user.click(refresh);
+    const inspect = await screen.findByRole("button", { name: "Inspect report" });
+    await waitFor(() => expect(inspect).toBeEnabled());
+    await user.click(inspect);
+    expect(await screen.findByText(/# Findings/)).toBeVisible();
+    const saveDirectory = screen.getByLabelText("Save directory");
+    await waitFor(() => expect(saveDirectory).toBeEnabled());
+    await user.type(saveDirectory, "/tmp/results");
+    const save = screen.getByRole("button", { name: "Save findings.txt" });
+    await waitFor(() => expect(save).toBeEnabled());
+    await user.click(save);
+    expect(JSON.parse(localStorage.getItem("motif.cloud-work.last-reference") ?? "null")).toEqual(reference);
+    expect(localStorage.getItem("motif.cloud-work.pending-approval")).toBeNull();
+    await waitFor(() => expect(fake.callsTo("cloud.work_save")[0]?.params).toEqual({
+      reference, package_sha256: digest, name: "findings.txt", directory: "/tmp/results",
+    }));
+    expect(fake.callsTo("cloud.submit")).toHaveLength(0);
+  });
+  async function measureReport(fake: FakeDaemon) {
+    const approval = { request_uuid: "0190f000-0000-7000-8000-000000000000", approval_sha256: "a".repeat(64) };
+    const source_sha256 = "b".repeat(64);
+    fake.stub("cloud.work_preview", { approval, source_sha256, inputs: [] });
+    const user = await openAgents(fake);
+    await user.click(screen.getByText("Run without a repository"));
+    await user.selectOptions(screen.getByLabelText("Data policy"), "synthetic");
+    await user.type(screen.getByLabelText("Task instructions"), "Summarize synthetic data");
+    await user.click(screen.getByRole("button", { name: "Measure inputs" }));
+    const attest = await screen.findByLabelText(/attest/i);
+    await waitFor(() => expect(attest).toBeEnabled());
+    await user.click(attest);
+    return {
+      user,
+      attest,
+      submit: screen.getByRole("button", { name: "Send to cloud" }),
+      reference: { run_id: RUN, kind: "report", source_sha256, outputs: [] },
+    };
+  }
+
+  it("requires fresh attestation and clears retry state only for a confirmed run", async () => {
+    const fake = statusFake();
+    const { user, attest, submit, reference } = await measureReport(fake);
+    fake.stub("cloud.work_submit", { reference, status: "submission_unconfirmed" });
+    fake.stub("cloud.work_status", { run_id: RUN, state: "running", attempt: 1 });
+    await user.click(submit);
+    await screen.findByRole("alert");
+    await user.click(attest);
+    expect(submit).toBeDisabled();
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+    expect(fake.callsTo("cloud.work_submit")).toHaveLength(1);
+    expect(localStorage.getItem("motif.cloud-work.pending-approval")).not.toBeNull();
+    await user.click(screen.getByRole("button", { name: "Refresh work status" }));
+    await waitFor(() => expect(localStorage.getItem("motif.cloud-work.pending-approval")).toBeNull());
+  });
+
+  it("keeps the earlier request after a later retry is definitively refused", async () => {
+    const fake = statusFake();
+    const { user, submit } = await measureReport(fake);
+    fake.failNext("cloud.work_submit", { code: -32603, message: "internal error" });
+    await user.click(submit);
+    await screen.findByRole("alert");
+    const previous = localStorage.getItem("motif.cloud-work.pending-approval");
+    expect(previous).not.toBeNull();
+    fake.failNext("cloud.work_submit", { code: -32011, message: "Cloud dispatch is paused" });
+    await user.click(submit);
+    expect(await screen.findByRole("alert")).toHaveTextContent("Cloud dispatch is paused");
+    expect(localStorage.getItem("motif.cloud-work.pending-approval")).toBe(previous);
+  });
+
+  it("keeps recovery information when the saved run status is unknown", async () => {
+    const fake = statusFake();
+    const { user, submit, reference } = await measureReport(fake);
+    fake.stub("cloud.work_submit", { reference, status: "unknown" });
+    await user.click(submit);
+    expect(await screen.findByRole("alert")).toHaveTextContent("Submission was not confirmed");
+    const stored = JSON.parse(localStorage.getItem("motif.cloud-work.pending-approval") ?? "null");
+    expect(stored).toMatchObject({ run_id: RUN });
+  });
+
+  it("reports a start refusal even if the run reference could not be saved", async () => {
+    const fake = statusFake();
+    const { user, submit, reference } = await measureReport(fake);
+    fake.stub("cloud.work_submit", { reference, status: "start_not_accepted" });
+    const original = Storage.prototype.setItem;
+    const set = vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, key, value) {
+      if (key === "motif.cloud-work.last-reference") throw new Error("storage unavailable");
+      original.call(this, key, value);
+    });
+    try {
+      await user.click(submit);
+      const alert = await screen.findByRole("alert");
+      expect(alert).toHaveTextContent("The cloud refused to start this run");
+      expect(alert).toHaveTextContent("Copy its run reference");
+    } finally {
+      set.mockRestore();
+    }
+  });
+
+  it("does not submit when the retry identity cannot be made durable", async () => {
+    const fake = statusFake();
+    const { user, submit } = await measureReport(fake);
+    const set = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+      throw new Error("storage unavailable");
+    });
+    try {
+      await user.click(submit);
+      expect(await screen.findByRole("alert")).toHaveTextContent("Nothing was sent");
+      expect(fake.callsTo("cloud.work_submit")).toHaveLength(0);
+    } finally {
+      set.mockRestore();
+    }
+  });
+
   it("keeps stale cloud state unknown while showing the real last-seen time and attempt", async () => {
     const fake = statusFake();
     const lastSeen = "2026-01-01T00:01:00Z";

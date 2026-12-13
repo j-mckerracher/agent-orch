@@ -45,6 +45,7 @@ const STARTED_STATES: [&str; 10] = [
 /// Attempts at the start. A lost or transient answer is retried with the identical body, which the
 /// service answers from the recorded receipt while the source generation is still held.
 const START_ATTEMPTS: u32 = 3;
+const WORK_SUBMISSION_UNCONFIRMED: &str = "submission_unconfirmed";
 
 /// The service's code for a request id past its seven-day window. A submit that gets it takes a new id.
 pub const IDEMPOTENCY_EXPIRED: &str = "idempotency_expired";
@@ -143,7 +144,7 @@ fn submit_archive(
         }
         None => None,
     };
-    let state = start(
+    let receipt: StartReceipt = start(
         client,
         plan,
         &run.run_id,
@@ -155,7 +156,126 @@ fn submit_archive(
         }),
         dependency_upload,
     )?;
-    Ok(receipt_json(&run.run_id, &plan.request_id, &state))
+    Ok(receipt_json(&run.run_id, &plan.request_id, &receipt.state))
+}
+
+/// Creates or replays an owner work run without constructing repository or managed-assignment fields.
+pub(crate) fn submit_work_archive(
+    client: &Client,
+    work: &Value,
+    archive: &[u8],
+    archive_sha256: &str,
+    request_id: &str,
+    target: &str,
+    profile: &str,
+) -> Result<(String, &'static str)> {
+    rule(is_target(target), "cloud work target is invalid")?;
+    rule(
+        is_toolchain_profile(profile),
+        "cloud work toolchain profile is invalid",
+    )?;
+    let identity = canonical_request_id(Some(request_id))?;
+    rule(
+        identity == request_id,
+        "cloud work request UUID is not canonical",
+    )?;
+    let consent = orchestrator_core::contract::CloudOverflowConsent::standing();
+    let mut body = json!({
+        "protocol_version": "v1",
+        "request_uuid": identity,
+        "harness": consent.agent,
+        "model": consent.model,
+        "thinking": consent.thinking,
+        "toolchain_profile": profile,
+        "target": {"id": target},
+        "work": work,
+        "budget": {"max_runtime_seconds": crate::limits::CLOUD_RUNTIME_SECONDS},
+        "capacity": CAPACITY,
+        "assignment": {"task_id": format!("work-{identity}"), "workflow_correlation": identity},
+        "source_upload": {
+            "size_bytes": archive.len(),
+            "sha256": archive_sha256,
+            "media_type": MEDIA_TYPE,
+        },
+    });
+    let digest = canonical_digest(&body);
+    body["canonical_digest"] = json!(digest);
+    let plan = Plan {
+        request_id: identity,
+        digest,
+        body,
+    };
+    let (status, body) = create_reply(client, &plan)?;
+    // Retain a valid run ID even if the rest of the create receipt cannot be used.
+    let run_id = body["run"]["run_id"]
+        .as_str()
+        .filter(|id| crate::import::is_run_id(id))
+        .ok_or(Error::NoAnswer)?
+        .to_owned();
+    let outcome = (|| -> Result<&'static str> {
+        let mut run = parse_run(status, body)?;
+        let mut may_refresh = true;
+        let mut may_put = true;
+        let object_generation = loop {
+            if run.run_id != run_id || run.dependency_upload.is_some() {
+                return Err(mismatch());
+            }
+            if run.state != "awaiting_upload" {
+                return Ok(work_submission_state(&run.state));
+            }
+            if let Some(generation) = run.work_upload_generation {
+                rule(run.status == 200 && generation > 0, "invalid work upload generation")?;
+                break generation;
+            }
+            let Some(upload) = run.upload.as_ref().filter(|_| may_put) else {
+                return Ok(WORK_SUBMISSION_UNCONFIRMED);
+            };
+            let reply = put(client, upload, archive)?;
+            if may_refresh && matches!(reply.status, 401 | 403 | 412) {
+                // A create-only conflict needs a verified generation, not another PUT.
+                may_put = reply.status != 412;
+                may_refresh = false;
+                run = create(client, &plan)?;
+                continue;
+            }
+            break generation(&reply, "work archive")?;
+        };
+        let started: Result<WorkStartReceipt> = start(
+            client,
+            &plan,
+            &run_id,
+            "source_upload",
+            json!({
+                "object_generation": object_generation,
+                "sha256": archive_sha256,
+                "size_bytes": archive.len(),
+            }),
+            None,
+        );
+        Ok(match started {
+            Ok(receipt) if receipt.run_id == run_id => {
+                work_submission_state(&receipt.state)
+            }
+            // Auth and timeout responses cannot settle an admitted run; a direct start refusal can.
+            Err(Error::Http {
+                status: status @ 400..=499,
+                retryable: false,
+                ..
+            }) if !matches!(status, 401 | 403 | 408 | 412) =>
+            {
+                "start_not_accepted"
+            }
+            _ => WORK_SUBMISSION_UNCONFIRMED,
+        })
+    })();
+    Ok((run_id, outcome.unwrap_or(WORK_SUBMISSION_UNCONFIRMED)))
+}
+
+fn work_submission_state(state: &str) -> &'static str {
+    match crate::work::safe_state(state) {
+        "awaiting_upload" | "unknown" => WORK_SUBMISSION_UNCONFIRMED,
+        known => known,
+    }
 }
 
 /// The service's status snapshot for a run.
@@ -478,8 +598,13 @@ pub fn new_request_id() -> String {
     Uuid::now_v7().to_string()
 }
 
-/// A create (201) or its replay (200). A replay of a run still awaiting upload carries its capability.
+/// A create (201) or its replay (200), with an upload capability or a verified work upload generation if available.
 fn create(client: &Client, plan: &Plan) -> Result<Run> {
+    let (status, body) = create_reply(client, plan)?;
+    parse_run(status, body)
+}
+
+fn create_reply(client: &Client, plan: &Plan) -> Result<(u16, Value)> {
     let reply = client.create_run(&plan.body)?;
     let answer_status = reply.status;
     let body = reply.into_body().map_err(|error| match error {
@@ -492,14 +617,19 @@ fn create(client: &Client, plan: &Plan) -> Result<Run> {
         },
         other => other,
     })?;
+    Ok((answer_status, body))
+}
+
+fn parse_run(status: u16, body: Value) -> Result<Run> {
     let view: CreateView = parse(body)?;
     Ok(Run {
-        status: answer_status,
+        status,
         run_id: view.run.run_id,
         state: view.run.state,
         failure: view.run.failure,
         upload: view.upload,
         dependency_upload: view.dependency_upload,
+        work_upload_generation: view.work_upload_generation,
     })
 }
 
@@ -605,14 +735,14 @@ fn generation(reply: &Reply, what: &str) -> Result<u64> {
         })
 }
 
-fn start(
+fn start<T: DeserializeOwned>(
     client: &Client,
     plan: &Plan,
     run_id: &str,
     source_key: &str,
     source: Value,
     dependency_upload: Option<Value>,
-) -> Result<String> {
+) -> Result<T> {
     let mut body = json!({
         "protocol_version": "v1",
         "canonical_digest": plan.digest,
@@ -650,8 +780,7 @@ fn start(
         }) if earlier_unknown => Err(Error::NoAnswer),
         answer => answer,
     };
-    let started: StartReceipt = parse(answer?.into_body()?)?;
-    Ok(started.state)
+    parse(answer?.into_body()?)
 }
 
 /// A run past upload is the submit's answer. Any other state means its start was not accepted.
@@ -780,7 +909,7 @@ pub fn is_repository(value: &str) -> bool {
     })
 }
 
-fn is_hex(value: &str, len: usize) -> bool {
+pub(crate) fn is_hex(value: &str, len: usize) -> bool {
     value.len() == len
         && value
             .bytes()
@@ -788,7 +917,7 @@ fn is_hex(value: &str, len: usize) -> bool {
 }
 
 /// The protocol's canonical JSON digest: sorted keys, no whitespace, UTF-8, SHA-256 hex.
-fn canonical_digest(value: &Value) -> String {
+pub(crate) fn canonical_digest(value: &Value) -> String {
     sha256_hex(canonical_json(value).as_bytes())
 }
 
@@ -846,6 +975,7 @@ struct Run {
     failure: Option<Failure>,
     upload: Option<Upload>,
     dependency_upload: Option<Upload>,
+    work_upload_generation: Option<u64>,
 }
 
 #[derive(Deserialize)]
@@ -853,6 +983,7 @@ struct CreateView {
     run: RunView,
     upload: Option<Upload>,
     dependency_upload: Option<Upload>,
+    work_upload_generation: Option<u64>,
 }
 
 #[derive(Deserialize)]
@@ -877,6 +1008,12 @@ struct Upload {
 
 #[derive(Deserialize)]
 struct StartReceipt {
+    state: String,
+}
+
+#[derive(Deserialize)]
+struct WorkStartReceipt {
+    run_id: String,
     state: String,
 }
 

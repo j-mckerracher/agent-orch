@@ -792,6 +792,11 @@ impl RpcHandler for DaemonApi {
             "intake.normalize" => self.intake_normalize(params),
             "cloud.source_export" => self.cloud_source_export(params),
             "cloud.submit" => self.cloud_submit(params),
+            "cloud.work_preview" => self.cloud_work_preview(params),
+            "cloud.work_submit" => self.cloud_work_submit(params),
+            "cloud.work_status" => self.cloud_work_status(params),
+            "cloud.work_result" => self.cloud_work_result(params),
+            "cloud.work_save" => self.cloud_work_save(params),
             "cloud.status" => self.cloud_status(params),
             "cloud.logs" => self.cloud_logs(params),
             "cloud.cancel" => self.cloud_cancel(params),
@@ -4408,6 +4413,8 @@ mod cloud_github_tests;
 mod cloud_profile_tests;
 #[path = "api_cloud_source.rs"]
 pub(crate) mod cloud_source;
+#[path = "api_cloud_work.rs"]
+mod cloud_work;
 #[path = "api_conversation_agent.rs"]
 pub(crate) mod conversation_agent;
 #[path = "conversation_files.rs"]

@@ -15,6 +15,7 @@ orchestrator-agents = { path = "../orchestrator-agents" }
 orchestrator-core = { path = "../orchestrator-core" }
 orchestrator-engine = { path = "../orchestrator-engine" }
 orchestrator-git = { path = "../orchestrator-git" }
+orchestrator-ipc = { path = "../orchestrator-ipc" }
 orchestrator-runtime = { path = "../orchestrator-runtime" }
 orchestrator-store = { path = "../orchestrator-store" }
 orchestrator-private-fs = { path = "../orchestrator-private-fs" }

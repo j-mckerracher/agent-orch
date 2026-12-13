@@ -431,7 +431,7 @@ pub fn archive_member_names(archive: &[u8]) -> Result<Vec<String>> {
 }
 
 /// A header's checksum: the sum of its bytes, with the checksum field counted as spaces.
-fn verify_checksum(header: &[u8]) -> Result<()> {
+pub(crate) fn verify_checksum(header: &[u8]) -> Result<()> {
     let stored = octal(&header[148..156])?;
     let summed: u64 = header
         .iter()
@@ -454,7 +454,7 @@ fn verify_checksum(header: &[u8]) -> Result<()> {
 }
 
 /// A tar number: optional leading spaces, octal digits, then only NULs or spaces. Anything else is malformed.
-fn octal(field: &[u8]) -> Result<u64> {
+pub(crate) fn octal(field: &[u8]) -> Result<u64> {
     let start = field.iter().take_while(|&&byte| byte == b' ').count();
     let digits = field[start..]
         .iter()

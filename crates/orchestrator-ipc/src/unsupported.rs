@@ -107,6 +107,9 @@ impl Client {
     pub fn cloud_submit(&mut self, _: Value) -> Result<Value, IpcError> {
         Err(IpcError::Unsupported)
     }
+    pub fn cloud_work(&mut self, _: crate::CloudWorkOperation, _: Value) -> Result<Value, IpcError> {
+        Err(IpcError::Unsupported)
+    }
     pub fn cloud_status(&mut self, _: &str) -> Result<Value, IpcError> {
         Err(IpcError::Unsupported)
     }

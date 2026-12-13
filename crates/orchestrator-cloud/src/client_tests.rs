@@ -691,6 +691,8 @@ fn a_retried_submit_sends_the_same_request_id_on_the_create_call() {
     );
     let sent: Value = serde_json::from_slice(create_bodies[1]).expect("the create body is JSON");
     assert_eq!(sent["request_uuid"], REQUEST_ID);
+    assert_eq!(sent["source"]["base_sha"], BASE_SHA);
+    assert!(sent.get("work").is_none());
 }
 
 #[test]
