@@ -21,6 +21,8 @@ These test cases check documented behaviors of the Global Orchestrator through t
 
 Start with [00-setup.md](00-setup.md). Every test file starts from that setup. To run the tests, paste the prompt in [RUNNER.md](RUNNER.md) into a computer-use agent; a human tester follows the same rules.
 
+For a quick check of the basic actions on the newest build of a GitHub ref, paste the prompt in [SMOKE.md](SMOKE.md) instead. It builds and opens the app with `scripts/smoke/github-instance.sh` and needs none of the setup above.
+
 The tests always run on the real app, built from the tip of `main`, with real agents: Claude Code, model "Sonnet (alias)" at effort "medium". There is no fake agent. Real agents cost money: each file states its cost class, and a run stops at its spend limit.
 
 ## How the docs define these terms

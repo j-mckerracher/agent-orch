@@ -77,6 +77,16 @@ The script compares directories by what they are on disk, not by how they are sp
 
 The instance starts with an empty store. A copy of your real store is not offered on purpose: the app would start with your real settings (monitoring and autonomous actions on) and could act on the tasks in it.
 
+### Smoke test a commit on GitHub
+
+To test what is on GitHub instead of your checkout, run:
+
+```sh
+scripts/smoke/github-instance.sh [ref] [options]
+```
+
+It downloads the commit with `gh`, so you need `gh` signed in with read access to the repository. The ref is a branch, tag, or commit, and defaults to the default branch. When you leave it out, the options can come first, as in `scripts/smoke/github-instance.sh --dry-run`. The options are the ones in the table above. The script prints the commit it builds, then runs that commit's own `local-instance.mjs`, so the build and the launcher always match. The downloaded source is deleted when the script ends. It builds into `CARGO_TARGET_DIR`, or `$HOME/cargo-target/motif-mcao` when that is not set. Set `MCAO_REPO` to build from a fork. To have a computer-use agent run the basic smoke tests on the build, paste the prompt in [Smoke test runner prompt](manual-tests/SMOKE.md).
+
 ## Package the installers
 
 ```sh
