@@ -202,6 +202,14 @@ pub const USER_ONLY_METHODS: &[&str] = &[
     "mcp_servers.set_enabled",
     "mcp_servers.remove",
     "mcp_servers.discover",
+    "workflows.jira.projects",
+    "workflows.jira.project_metadata",
+    "workflows.jira.code_context",
+    "workflows.jira.publish",
+    "workflows.capture_lessons.run",
+    "workflows.lessons_audit.start",
+    "workflows.lessons_audit.pending",
+    "workflows.lessons_audit.apply",
 ];
 
 /// The one gate. `Ok` when the method is open to every session or the session

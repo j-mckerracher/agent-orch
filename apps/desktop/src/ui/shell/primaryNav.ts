@@ -24,7 +24,7 @@ export function getAriaKeyShortcuts(digit: number, platform: Platform): string {
 }
 
 export interface PrimaryNavItem {
-  id: "workspace" | "repositories" | "agents" | "cloud-agents" | "skills" | "review" | "mcp" | "settings";
+  id: "workspace" | "repositories" | "agents" | "cloud-agents" | "skills" | "review" | "mcp" | "settings" | "workflows";
   label: string;
   digit: number;
   icon: string;
@@ -100,7 +100,16 @@ export const PRIMARY_NAV_ITEMS: readonly PrimaryNavItem[] = [
     to: { name: "global", view: "settings" },
     isCurrent: (route) => route.name === "global" && route.view === "settings",
   },
+  {
+    id: "workflows",
+    label: "Workflows",
+    digit: 9,
+    icon: "❖",
+    to: { name: "global", view: "workflows" },
+    isCurrent: (route) => route.name === "global" && route.view === "workflows",
+  },
 ] as const;
+
 
 export function isModalOpen(doc?: Document): boolean {
   if (!doc) return false;

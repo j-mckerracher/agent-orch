@@ -40,6 +40,7 @@ describe("one ordered primary navigation definition (DPES-1352)", () => {
       { name: "global", view: "review" },
       { name: "global", view: "mcp" },
       { name: "global", view: "settings" },
+      { name: "global", view: "workflows" },
     ]);
   });
 });
@@ -70,6 +71,7 @@ describe("keyboard shortcuts across routes and platforms", () => {
     { digit: "6", label: "Review", expected: { name: "global", view: "review" } },
     { digit: "7", label: "MCP", expected: { name: "global", view: "mcp" } },
     { digit: "8", label: "Settings", expected: { name: "global", view: "settings" } },
+    { digit: "9", label: "Workflows", expected: { name: "global", view: "workflows" } },
   ];
 
   it.each(routes)("macOS: Cmd+$digit navigates to $label and prevents default", ({ digit, expected }) => {
@@ -162,7 +164,7 @@ describe("modifier rejection", () => {
     const router = new RouterStore();
     const navigateSpy = vi.spyOn(router, "navigate");
 
-    for (const key of ["0", "9", "a", "Escape", "Enter"]) {
+    for (const key of ["0", "a", "Escape", "Enter"]) {
       const event = new KeyboardEvent("keydown", { key, metaKey: true, cancelable: true });
       expect(handlePrimaryNavEvent(event, router, "mac")).toBe(false);
       expect(event.defaultPrevented).toBe(false);
@@ -353,7 +355,7 @@ describe("accessible hints and collapsed mode", () => {
     const nav = screen.getByRole("navigation", { name: "Primary views" });
     const links = within(nav).getAllByRole("link").filter((link) => link.hasAttribute("aria-keyshortcuts"));
 
-    expect(links).toHaveLength(8);
+    expect(links).toHaveLength(9);
 
     // Check accessible names exclude the shortcut text
     expect(links[0]).toHaveAccessibleName("Workspace");
@@ -364,6 +366,7 @@ describe("accessible hints and collapsed mode", () => {
     expect(links[5]).toHaveAccessibleName("Review");
     expect(links[6]).toHaveAccessibleName("MCP");
     expect(links[7]).toHaveAccessibleName("Settings");
+    expect(links[8]).toHaveAccessibleName("Workflows");
 
     // Check aria-keyshortcuts on each link
     expect(links[0]).toHaveAttribute("aria-keyshortcuts", "Meta+1");
@@ -374,11 +377,12 @@ describe("accessible hints and collapsed mode", () => {
     expect(links[5]).toHaveAttribute("aria-keyshortcuts", "Meta+6");
     expect(links[6]).toHaveAttribute("aria-keyshortcuts", "Meta+7");
     expect(links[7]).toHaveAttribute("aria-keyshortcuts", "Meta+8");
+    expect(links[8]).toHaveAttribute("aria-keyshortcuts", "Meta+9");
 
     // Check visual kbd elements
     const kbds = document.querySelectorAll(".shell-nav-shortcut");
-    expect(kbds).toHaveLength(8);
-    expect(Array.from(kbds).map((k) => k.textContent)).toEqual(["⌘1", "⌘2", "⌘3", "⌘4", "⌘5", "⌘6", "⌘7", "⌘8"]);
+    expect(kbds).toHaveLength(9);
+    expect(Array.from(kbds).map((k) => k.textContent)).toEqual(["⌘1", "⌘2", "⌘3", "⌘4", "⌘5", "⌘6", "⌘7", "⌘8", "⌘9"]);
     for (const kbd of kbds) {
       expect(kbd).toHaveAttribute("aria-hidden", "true");
       expect(kbd).toBeVisible();
@@ -403,6 +407,7 @@ describe("accessible hints and collapsed mode", () => {
     expect(links[0]).toHaveAttribute("aria-keyshortcuts", "Control+1");
     expect(links[3]).toHaveAttribute("aria-keyshortcuts", "Control+4");
     expect(links[7]).toHaveAttribute("aria-keyshortcuts", "Control+8");
+    expect(links[8]).toHaveAttribute("aria-keyshortcuts", "Control+9");
 
     const kbds = document.querySelectorAll(".shell-nav-shortcut");
     expect(Array.from(kbds).map((k) => k.textContent)).toEqual([
@@ -414,6 +419,7 @@ describe("accessible hints and collapsed mode", () => {
       "Ctrl+6",
       "Ctrl+7",
       "Ctrl+8",
+      "Ctrl+9",
     ]);
   });
 
@@ -431,9 +437,10 @@ describe("accessible hints and collapsed mode", () => {
     );
 
     const kbds = document.querySelectorAll(".shell-nav-shortcut");
-    expect(kbds).toHaveLength(8);
+    expect(kbds).toHaveLength(9);
     for (const kbd of kbds) {
       expect(kbd).not.toBeVisible();
+
       expect(kbd).toHaveAttribute("hidden");
     }
   });

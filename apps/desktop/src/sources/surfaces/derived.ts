@@ -34,6 +34,7 @@ import { createLiveProjectDefaults, PROJECT_DEFAULTS_METHODS } from "./projectDe
 import { createLiveSettings, SETTINGS_METHODS } from "./settingsLive";
 import { createLiveStorage, STORAGE_METHODS } from "./storage";
 import { createLiveSkills, SKILLS_METHODS } from "./skills";
+import { createLiveWorkflows, WORKFLOWS_METHODS } from "./workflows";
 import { createLiveLocalToolsSource } from "./localToolsLive";
 import { createLiveUsageSource } from "./usageLive";
 import { createLiveWorkstreams } from "./workstreamsLive";
@@ -171,6 +172,7 @@ export function createDerivedSurfaces(connection: ConnectionManager, now: () => 
   const knowledge = createLiveKnowledge(connection, prov("D9", KNOWLEDGE_METHODS), keys, now);
   const storage = createLiveStorage(connection, prov("D17", STORAGE_METHODS), now);
   const skills = createLiveSkills(connection, prov("D17", SKILLS_METHODS), now);
+  const workflows = createLiveWorkflows(connection, prov("D17", WORKFLOWS_METHODS), keys, now);
 
   return {
     workstreams,
@@ -195,5 +197,7 @@ export function createDerivedSurfaces(connection: ConnectionManager, now: () => 
     knowledge,
     storage,
     skills,
+    workflows,
   };
+
 }

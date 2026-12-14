@@ -29,6 +29,7 @@ import { createFixtureMemory } from "./memory";
 import { createFixtureKnowledge } from "./knowledge";
 import { createFixtureStorage, DEFAULT_RETENTION } from "./storage";
 import { createFixtureSkills } from "./skills";
+import { createFixtureWorkflows } from "./workflows";
 import { createFixturePulls } from "./pulls";
 import { createFixtureHolds } from "./holds";
 import { createFixtureQuestions } from "./questions";
@@ -822,5 +823,6 @@ export function createFixtureSurfaces(options: SurfaceFixtureOptions = {}): Surf
     knowledge: createFixtureKnowledge(ctx.scenario, ctx.now),
     storage: createFixtureStorage(ctx.scenario, ctx.now),
     skills: createFixtureSkills(ctx.scenario, ctx.now),
+    workflows: createFixtureWorkflows(ctx.scenario, ctx.now),
   };
 }

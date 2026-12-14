@@ -21,7 +21,9 @@ const GLOBAL_VIEW_TITLES: Record<GlobalView, string> = {
   review: "Review & Decisions",
   mcp: "MCP",
   settings: "Settings",
+  workflows: "Workflows",
 };
+
 
 /** Renders the content of a global view; it is placed inside the shell's `<main>`. */
 export type GlobalViewRenderer = () => ReactNode;

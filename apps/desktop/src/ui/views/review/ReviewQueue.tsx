@@ -22,6 +22,7 @@ import { reloadWorkstreams, useWorkstreamsVersion } from "../workstreams/model";
 import { nameDirectoryOf } from "../workstreams/tree";
 import { WsTabs } from "../workstreams/WsTabs";
 import { HOLD_REASON_ID } from "./HoldControl";
+import { LessonAuditBatchCard } from "./LessonAuditBatchCard";
 import { PullRequestFeedback } from "./PullRequestFeedback";
 import { QueueRow, type RowEnv } from "./QueueRows";
 import { TABS, TYPE_LABEL, buildQueue, filterQueue, projectsOf, type ItemType, type QueueItem, type QueueTab } from "./queue";
@@ -199,9 +200,17 @@ export function ReviewQueue({ client, session, projectId }: { client: ReviewClie
     canOpen: (target) => !live || chats.some((chat) => chat.key === targetKey(target)),
   };
 
+  const [hasPendingLessonAudit, setHasPendingLessonAudit] = useState(false);
+  const effectiveWaiting = !hasPendingLessonAudit
+    ? waiting
+    : waiting === null
+      ? "1"
+      : /^\d+$/.test(waiting)
+        ? String(Number(waiting) + 1)
+        : waiting;
   const tabs = TABS.filter((tab) => tab.id !== "held" || holds.supported);
   const heldCount = holds.loading || holds.unavailable !== null ? null : items.filter((item) => item.tab === "held").length;
-  const countOf = (tab: QueueTab) => (tab === "needs" ? waiting : tab === "held" ? heldCount : null);
+  const countOf = (tab: QueueTab) => (tab === "needs" ? effectiveWaiting : tab === "held" ? heldCount : null);
   // Registered projects too: pull request feedback can belong to a project with no queue item (an archived task, or a
   // pull request past the pulls.list page), and the filter must still reach it.
   const registeredIds = (registered.data ?? []).filter((row) => row.archived !== true).map((row) => row.id);
@@ -246,7 +255,7 @@ export function ReviewQueue({ client, session, projectId }: { client: ReviewClie
     <section className="rq" aria-label="Review" data-testid="review-queue">
       <header className="rq-head">
         <h1>Review</h1>
-        {waiting !== null && <span className="rq-waiting">{waiting} waiting</span>}
+        {effectiveWaiting !== null && <span className="rq-waiting">{effectiveWaiting} waiting</span>}
         <span className="rq-spacer" />
         <Button variant="quiet" pending={refreshList.pending} onClick={refreshPending}>
           Refresh
@@ -299,16 +308,22 @@ export function ReviewQueue({ client, session, projectId }: { client: ReviewClie
             return {
               id,
               label: count === null ? label : `${label} ${count}`,
-              content:
-                shown.length === 0 ? (
-                  loaded && <EmptyState title={EMPTY[id].title} description={EMPTY[id].description} />
-                ) : (
-                  <ul className="rq-rows" aria-label={`${label} items`}>
-                    {shown.map((item: QueueItem) => (
-                      <QueueRow key={item.key} item={item} env={env} />
-                    ))}
-                  </ul>
-                ),
+              content: (
+                <>
+                  {id === "needs" && <LessonAuditBatchCard onPendingChange={setHasPendingLessonAudit} />}
+                  {shown.length === 0 ? (
+                    loaded && !(id === "needs" && hasPendingLessonAudit) && (
+                      <EmptyState title={EMPTY[id].title} description={EMPTY[id].description} />
+                    )
+                  ) : (
+                    <ul className="rq-rows" aria-label={`${label} items`}>
+                      {shown.map((item: QueueItem) => (
+                        <QueueRow key={item.key} item={item} env={env} />
+                      ))}
+                    </ul>
+                  )}
+                </>
+              ),
             };
           })}
         />

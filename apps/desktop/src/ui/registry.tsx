@@ -14,6 +14,7 @@ import { mcpGlobalViews } from "./views/mcp/register";
 import { reviewGlobalViews } from "./views/review/register";
 import { settingsGlobalViews } from "./views/settings/register";
 import { skillsGlobalViews } from "./views/skills/register";
+import { workflowsGlobalViews } from "./views/workflows/register";
 import { workspaceRegistration } from "./views/workspace/register";
 import { workstreamsGlobalViews } from "./views/workstreams/register";
 
@@ -26,7 +27,9 @@ export const appGlobalViews: Partial<Record<GlobalView, GlobalViewRenderer>> = {
   ...reviewGlobalViews,
   ...mcpGlobalViews,
   ...settingsGlobalViews,
+  ...workflowsGlobalViews,
 };
+
 
 export const appShellSlots: Partial<ShellSlots> = {
   activity: <ActivityPanel />,

@@ -1,0 +1,250 @@
+/* Workflows view. Reads theme tokens only; page frame and buttons reuse ws- classes and theme primitives. */
+
+.wf-cards {
+  display: grid;
+  gap: 16px;
+  min-width: 0;
+}
+
+.wf-card {
+  display: grid;
+  gap: 12px;
+  padding: 16px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--panel);
+  min-width: 0;
+}
+
+.wf-card-head {
+  display: grid;
+  gap: 4px;
+}
+
+.wf-card-head h2 {
+  margin: 0;
+  font-size: 16px;
+}
+
+.wf-card-head p,
+.wf-meta,
+.wf-hint {
+  margin: 0;
+  color: var(--subtle);
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+.wf-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 10px 12px;
+}
+
+.wf-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 10px 12px;
+}
+
+.wf-field {
+  display: grid;
+  gap: 4px;
+  font-size: 13px;
+  min-width: 0;
+}
+
+.wf-field input,
+.wf-field select,
+.wf-field textarea {
+  font: inherit;
+  color: var(--ink);
+  background: transparent;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  padding: 6px 8px;
+  min-width: 0;
+}
+
+.wf-field textarea {
+  resize: vertical;
+  min-height: 76px;
+}
+
+.wf-item-card {
+  display: grid;
+  gap: 10px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+}
+
+.wf-item-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.wf-item-head h3,
+.wf-preview h3 {
+  margin: 0;
+  font-size: 14px;
+}
+
+.wf-preview {
+  display: grid;
+  gap: 10px;
+  padding: 12px;
+  border: 1px dashed var(--line);
+  border-radius: var(--radius-sm);
+}
+
+.wf-preview-list,
+.wf-list {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: 13px;
+}
+
+.wf-preview-item {
+  display: grid;
+  gap: 4px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+}
+
+.wf-blocked {
+  display: grid;
+  gap: 4px;
+  padding: 8px 10px;
+  border-left: 3px solid var(--warn, #b45309);
+  background: color-mix(in srgb, var(--warn, #b45309) 8%, transparent);
+  font-size: 13px;
+}
+
+.wf-blocked ol {
+  margin: 4px 0 0;
+  padding-left: 20px;
+}
+
+.wf-choice {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+}
+
+.wf-counts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 13px;
+}
+
+/* Lesson audit batch card in Review */
+.la-card {
+  display: grid;
+  gap: 12px;
+  margin-bottom: 16px;
+  padding: 14px 16px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--panel);
+}
+
+.la-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+}
+
+.la-head h2 {
+  margin: 0;
+  font-size: 15px;
+}
+
+.la-items {
+  display: grid;
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.la-item {
+  display: grid;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+}
+
+.la-item-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  font-size: 12px;
+  color: var(--subtle);
+}
+
+.la-item-text {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+.la-evidence {
+  margin: 0;
+  font-size: 12px;
+  color: var(--subtle);
+  line-height: 1.4;
+}
+
+.la-radios {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  border: 0;
+  margin: 0;
+  padding: 0;
+}
+
+.la-radios legend {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+}
+
+.la-radio {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+}
+
+.la-proposed {
+  margin: 0;
+  padding: 6px 8px;
+  border-left: 2px solid var(--line);
+  font-size: 12px;
+  color: var(--subtle);
+}
+
+.la-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}

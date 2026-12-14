@@ -762,6 +762,7 @@ impl RpcHandler for DaemonApi {
             Capability::Cloud,
             Capability::Skills,
             Capability::McpServers,
+            Capability::Workflows,
         ]
     }
 
@@ -949,6 +950,14 @@ impl RpcHandler for DaemonApi {
             "skills.install" => self.skills_install(params),
             "skills.uninstall" => self.skills_uninstall(params),
             "skills.discard" => self.skills_discard(params),
+            "workflows.jira.projects" => self.workflows_jira_projects(params),
+            "workflows.jira.project_metadata" => self.workflows_jira_project_metadata(params),
+            "workflows.jira.code_context" => self.workflows_jira_code_context(params),
+            "workflows.jira.publish" => self.workflows_jira_publish(params),
+            "workflows.capture_lessons.run" => self.workflows_capture_lessons_run(params),
+            "workflows.lessons_audit.start" => self.workflows_lessons_audit_start(params),
+            "workflows.lessons_audit.pending" => self.workflows_lessons_audit_pending(params),
+            "workflows.lessons_audit.apply" => self.workflows_lessons_audit_apply(params),
             _ => Err(RpcError::InvalidParams),
         });
         // Only the method and the error class are reported, never parameters.
@@ -4557,6 +4566,8 @@ mod storage_tests;
 mod work_classes;
 #[path = "api_workstream_plan.rs"]
 mod workstream_plan;
+#[path = "api_workflows.rs"]
+mod workflows;
 #[path = "api_workstreams.rs"]
 mod workstreams;
 
@@ -4651,6 +4662,9 @@ mod sub_workstream_tests;
 #[cfg(test)]
 #[path = "api_workstream_plan_tests.rs"]
 mod workstream_plan_tests;
+#[cfg(test)]
+#[path = "api_workflows_tests.rs"]
+mod workflows_tests;
 #[cfg(test)]
 #[path = "api_workstreams_tests.rs"]
 mod workstreams_tests;

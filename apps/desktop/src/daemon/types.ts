@@ -38,7 +38,8 @@ export type Capability =
   | "cli_permissions"
   | "skills"
   | "mcp_servers"
-  | "cloud";
+  | "cloud"
+  | "workflows";
 
 export const ALL_CAPABILITIES: readonly Capability[] = [
   "health",
@@ -72,6 +73,7 @@ export const ALL_CAPABILITIES: readonly Capability[] = [
   "mcp_servers",
   "cloud",
   "skills",
+  "workflows",
 ];
 
 /** The capabilities the UI requests: every capability the daemon offers (M5-02, M5-02b, M5-02c). */
@@ -103,6 +105,7 @@ export const OPTIONAL_CAPABILITIES: readonly Capability[] = [
   "mcp_servers",
   "cloud",
   "skills",
+  "workflows",
 ];
 
 export interface Welcome {
@@ -2783,6 +2786,173 @@ export interface SkillInstallWire {
 /** `skills.uninstall` result: the one folder that was removed. */
 export interface SkillUninstallWire {
   removed: SkillRootRefWire;
+}
+
+/** `workflows.jira.projects` item. */
+export interface WorkflowsJiraProjectWire {
+  id: string;
+  key: string;
+  name: string;
+  project_type: string | null;
+}
+
+/** `workflows.jira.projects` result (capability `workflows`, user-only). */
+export interface WorkflowsJiraProjectsWire {
+  site: string;
+  projects: WorkflowsJiraProjectWire[];
+}
+
+export interface WorkflowsJiraIssueTypeWire {
+  id: string;
+  name: string;
+  subtask: boolean;
+  hierarchy_level: number | null;
+}
+
+export interface WorkflowsJiraFieldWire {
+  id: string;
+  key: string;
+  name: string;
+  required: boolean;
+}
+
+/** `workflows.jira.project_metadata` result. */
+export interface WorkflowsJiraProjectMetadataWire {
+  site: string;
+  project_key: string;
+  issue_types: WorkflowsJiraIssueTypeWire[];
+  required_fields: WorkflowsJiraFieldWire[];
+}
+
+export interface WorkflowsJiraCodeFileWire {
+  path: string;
+  content: string;
+  url: string;
+  truncated: boolean;
+}
+
+/** `workflows.jira.code_context` result. */
+export interface WorkflowsJiraCodeContextWire {
+  repo: string;
+  default_branch: string;
+  commit_sha: string;
+  files: WorkflowsJiraCodeFileWire[];
+}
+
+export type WorkflowsJiraReadiness = "implementation_ready" | "blocked_pending_clarification";
+
+export interface WorkflowsJiraPublishItemWire {
+  issue_type: string;
+  summary: string;
+  description: string;
+  parent_key?: string | null;
+  priority?: string | null;
+  labels?: string[];
+  readiness: WorkflowsJiraReadiness;
+  open_questions: string[];
+}
+
+/** `workflows.jira.publish` params. */
+export interface WorkflowsJiraPublishParams {
+  idempotency_key: string;
+  project_key: string;
+  site?: string;
+  items: WorkflowsJiraPublishItemWire[];
+}
+
+export interface WorkflowsJiraPublishItemResultWire {
+  index: number;
+  summary: string;
+  status: "created" | "uncertain" | "failed" | "not_attempted";
+  key: string | null;
+  url: string | null;
+  error: string | null;
+}
+
+/** `workflows.jira.publish` result. */
+export interface WorkflowsJiraPublishResultWire {
+  site: string;
+  project_key: string;
+  results: WorkflowsJiraPublishItemResultWire[];
+}
+
+export interface WorkflowsSweptScopeWire {
+  scope: string;
+  label: string;
+  since_ms: number;
+}
+
+export interface WorkflowsSkippedScopeWire {
+  scope: string;
+  label: string;
+  reason: string;
+}
+
+/** `workflows.capture_lessons.run` result. */
+export interface WorkflowsCaptureLessonsResultWire {
+  turn_id: string | null;
+  swept_scopes: WorkflowsSweptScopeWire[];
+  skipped_scopes: WorkflowsSkippedScopeWire[];
+}
+
+export type LessonAuditFinding = "still_valid" | "outdated_or_replaced" | "unverified";
+export type LessonAuditDecisionKind = "keep" | "verify" | "replace" | "archive";
+
+export interface LessonAuditItemWire {
+  scope: string;
+  scope_label: string;
+  key: string;
+  text: string;
+  confirmed_at_ms: number;
+  stale: boolean;
+  finding: LessonAuditFinding;
+  has_evidence: boolean;
+  evidence: string;
+  recommended_decision: LessonAuditDecisionKind;
+  proposed_text: string | null;
+}
+
+/** `workflows.lessons_audit.start` result and `workflows.lessons_audit.pending` payload. */
+export interface LessonAuditBatchWire {
+  id: string;
+  state: "pending" | "applied" | "dismissed";
+  created_at_ms: number;
+  applied_at_ms: number | null;
+  items: LessonAuditItemWire[];
+}
+
+export interface WorkflowsLessonsAuditPendingWire {
+  batch: LessonAuditBatchWire | null;
+}
+
+export interface LessonAuditDecisionWire {
+  scope: string;
+  key: string;
+  decision: LessonAuditDecisionKind;
+  replacement_text?: string | null;
+  expected_confirmed_at_ms: number;
+  expected_text: string;
+}
+
+/** `workflows.lessons_audit.apply` params. */
+export interface LessonAuditApplyParams {
+  idempotency_key: string;
+  batch_id: string;
+  decisions: LessonAuditDecisionWire[];
+}
+
+export interface LessonAuditApplyItemResultWire {
+  scope: string;
+  key: string;
+  decision: LessonAuditDecisionKind;
+  status: "kept" | "verified" | "replaced" | "archived" | "skipped_changed" | "over_budget" | "error";
+  reason: string | null;
+}
+
+/** `workflows.lessons_audit.apply` result. */
+export interface LessonAuditApplyResultWire {
+  batch_id: string;
+  results: LessonAuditApplyItemResultWire[];
 }
 
 export type ForceStopUnconfirmedReason =

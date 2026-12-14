@@ -48,8 +48,9 @@ export function SidebarNav({
 
         return (
           <Fragment key={item.id}>
-            {item.id === "agents" && <SidebarWorkstreams route={route} />}
+            {item.id === "workflows" && <SidebarWorkstreams route={route} />}
             <NavLink
+
               to={item.to}
               current={item.isCurrent(route)}
               className="shell-nav-link"

@@ -17,8 +17,10 @@ mod api;
 mod base_resolver;
 mod battery;
 mod executor;
+mod github_context;
 mod health_audit;
 mod idempotency;
+mod jira_cli;
 // Nothing starts a turn server until the turn wiring lands, so it is dead code until then.
 #[allow(dead_code)]
 mod mcp_relay;

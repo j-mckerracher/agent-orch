@@ -25,7 +25,7 @@ use tempfile::TempDir;
 const FIXED: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 const DIGEST: &str = "0000000000000000000000000000000000000000000000000000000000000000";
 /// Every capability a user-only method needs, so a refusal can only come from the approver gate.
-const NEGOTIATED: [Capability; 16] = [
+const NEGOTIATED: [Capability; 17] = [
     Capability::Health,
     Capability::Tasks,
     Capability::Agents,
@@ -42,6 +42,7 @@ const NEGOTIATED: [Capability; 16] = [
     Capability::CliPermissions,
     Capability::McpServers,
     Capability::Skills,
+    Capability::Workflows,
 ];
 
 /// Answers with the method name and records every call that reaches it, so a
@@ -685,6 +686,14 @@ fn the_user_only_list_is_exactly_the_reviewed_set() {
             "mcp_servers.set_enabled",
             "mcp_servers.remove",
             "mcp_servers.discover",
+            "workflows.jira.projects",
+            "workflows.jira.project_metadata",
+            "workflows.jira.code_context",
+            "workflows.jira.publish",
+            "workflows.capture_lessons.run",
+            "workflows.lessons_audit.start",
+            "workflows.lessons_audit.pending",
+            "workflows.lessons_audit.apply",
         ]
     );
     assert_eq!(method_capability("tasks.discard"), Some(Capability::Tasks));
@@ -720,6 +729,22 @@ fn the_user_only_list_is_exactly_the_reviewed_set() {
         assert_eq!(
             method_capability(method),
             Some(Capability::McpServers),
+            "{method}"
+        );
+    }
+    for method in [
+        "workflows.jira.projects",
+        "workflows.jira.project_metadata",
+        "workflows.jira.code_context",
+        "workflows.jira.publish",
+        "workflows.capture_lessons.run",
+        "workflows.lessons_audit.start",
+        "workflows.lessons_audit.pending",
+        "workflows.lessons_audit.apply",
+    ] {
+        assert_eq!(
+            method_capability(method),
+            Some(Capability::Workflows),
             "{method}"
         );
     }

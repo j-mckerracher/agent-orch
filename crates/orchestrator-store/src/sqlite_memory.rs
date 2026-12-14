@@ -106,6 +106,15 @@ impl MemoryWriteOutcome {
 }
 
 /// What a restore did.
+/// Outcome of an optimistic compare-and-mutate memory write or archive.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MemoryCasOutcome {
+    Written(MemoryWriteOutcome),
+    Removed,
+    NotFound,
+    Changed,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MemoryRestoreOutcome {
     Restored,
@@ -357,6 +366,107 @@ impl SqliteStore {
             remove_entry(&mut transaction, kind, &scope, entry, by, now_ms).await?;
             transaction.commit().await?;
             Ok(true)
+        })
+    }
+
+    /// Atomically verifies `(confirmed_at_ms, text)` and updates one entry inside one transaction.
+    #[allow(clippy::too_many_arguments)]
+    pub fn set_memory_entry_if_unchanged(
+        &self,
+        kind: MemoryKind,
+        scope: &MemoryScope,
+        key: &str,
+        expected_confirmed_at_ms: u64,
+        expected_text: &str,
+        new_text: &str,
+        by: MemoryWriter,
+        now_ms: u64,
+    ) -> Result<MemoryCasOutcome, StoreError> {
+        if let Err(refusal) = check_entry(key, new_text) {
+            return Err(invalid(refusal.code()));
+        }
+        let limit = budget(kind, scope);
+        let scope = scope.as_string();
+        let (key, expected_text, new_text) = (
+            key.to_owned(),
+            expected_text.to_owned(),
+            new_text.to_owned(),
+        );
+        self.call(move |pool| async move {
+            let mut transaction = pool.begin_with("BEGIN IMMEDIATE").await?;
+            let document = read_document(&mut transaction, kind, &scope).await?;
+            let current: usize = document.iter().map(MemoryEntry::bytes).sum();
+            let Some(old) = document.iter().find(|entry| entry.key == key) else {
+                return Ok(MemoryCasOutcome::NotFound);
+            };
+            if old.confirmed_at_ms != expected_confirmed_at_ms || old.text != expected_text {
+                return Ok(MemoryCasOutcome::Changed);
+            }
+            if let Err(over) = check_budget(current, old.bytes(), entry_bytes(&key, &new_text), limit)
+            {
+                return Ok(MemoryCasOutcome::Written(MemoryWriteOutcome::OverBudget(
+                    over,
+                )));
+            }
+            let outcome = if old.text == new_text {
+                sqlx::query(
+                    "UPDATE memory_entries SET confirmed_at_ms = ? \
+                     WHERE kind = ? AND scope = ? AND key = ?",
+                )
+                .bind(db_ms(now_ms))
+                .bind(kind.as_str())
+                .bind(&scope)
+                .bind(&key)
+                .execute(&mut *transaction)
+                .await?;
+                MemoryWriteOutcome::Confirmed
+            } else {
+                archive_entry(&mut transaction, kind, &scope, old, "replaced", by, now_ms).await?;
+                sqlx::query(
+                    "UPDATE memory_entries SET text = ?, written_by = ?, confirmed_at_ms = ? \
+                     WHERE kind = ? AND scope = ? AND key = ?",
+                )
+                .bind(&new_text)
+                .bind(by.as_str())
+                .bind(db_ms(now_ms))
+                .bind(kind.as_str())
+                .bind(&scope)
+                .bind(&key)
+                .execute(&mut *transaction)
+                .await?;
+                MemoryWriteOutcome::Updated
+            };
+            transaction.commit().await?;
+            Ok(MemoryCasOutcome::Written(outcome))
+        })
+    }
+
+    /// Atomically verifies `(confirmed_at_ms, text)` and archives one entry inside one transaction.
+    #[allow(clippy::too_many_arguments)]
+    pub fn remove_memory_entry_if_unchanged(
+        &self,
+        kind: MemoryKind,
+        scope: &MemoryScope,
+        key: &str,
+        expected_confirmed_at_ms: u64,
+        expected_text: &str,
+        by: MemoryWriter,
+        now_ms: u64,
+    ) -> Result<MemoryCasOutcome, StoreError> {
+        let scope = scope.as_string();
+        let (key, expected_text) = (key.to_owned(), expected_text.to_owned());
+        self.call(move |pool| async move {
+            let mut transaction = pool.begin_with("BEGIN IMMEDIATE").await?;
+            let document = read_document(&mut transaction, kind, &scope).await?;
+            let Some(entry) = document.iter().find(|entry| entry.key == key) else {
+                return Ok(MemoryCasOutcome::NotFound);
+            };
+            if entry.confirmed_at_ms != expected_confirmed_at_ms || entry.text != expected_text {
+                return Ok(MemoryCasOutcome::Changed);
+            }
+            remove_entry(&mut transaction, kind, &scope, entry, by, now_ms).await?;
+            transaction.commit().await?;
+            Ok(MemoryCasOutcome::Removed)
         })
     }
 

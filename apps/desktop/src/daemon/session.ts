@@ -183,7 +183,16 @@ const METHOD_CAPABILITY: Record<string, Capability> = {
   "skills.install": "skills",
   "skills.uninstall": "skills",
   "skills.discard": "skills",
+  "workflows.jira.projects": "workflows",
+  "workflows.jira.project_metadata": "workflows",
+  "workflows.jira.code_context": "workflows",
+  "workflows.jira.publish": "workflows",
+  "workflows.capture_lessons.run": "workflows",
+  "workflows.lessons_audit.start": "workflows",
+  "workflows.lessons_audit.pending": "workflows",
+  "workflows.lessons_audit.apply": "workflows",
 };
+
 
 interface Pending {
   resolve(value: unknown): void;

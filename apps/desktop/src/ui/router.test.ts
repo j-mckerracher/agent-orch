@@ -24,7 +24,9 @@ describe("global routes", () => {
       "#/review",
       "#/mcp",
       "#/settings",
+      "#/workflows",
     ]);
+
   });
 
   it.each(GLOBAL_VIEWS)("round-trips %s", (view) => {

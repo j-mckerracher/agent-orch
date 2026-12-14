@@ -770,6 +770,14 @@ pub(crate) fn method_capability(method: &str) -> Option<Capability> {
         "skills.list" | "skills.stage" | "skills.install" | "skills.uninstall" | "skills.discard" => {
             Some(Capability::Skills)
         }
+        "workflows.jira.projects"
+        | "workflows.jira.project_metadata"
+        | "workflows.jira.code_context"
+        | "workflows.jira.publish"
+        | "workflows.capture_lessons.run"
+        | "workflows.lessons_audit.start"
+        | "workflows.lessons_audit.pending"
+        | "workflows.lessons_audit.apply" => Some(Capability::Workflows),
         _ => None,
     }
 }

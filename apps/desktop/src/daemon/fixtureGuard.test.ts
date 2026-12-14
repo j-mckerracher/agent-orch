@@ -188,6 +188,12 @@ const ROWS: Row[] = [
   row("skillsInstall", "skills.install", (a) => a.skillsInstall(FX, false, "k"), (a) => a.skillsInstall(REAL, false, "k")),
   row("skillsUninstall", "skills.uninstall", (a) => a.skillsUninstall(FX, "pdf-tools", "k"), (a) => a.skillsUninstall(REAL, "pdf-tools", "k")),
   row("skillsDiscard", "skills.discard", (a) => a.skillsDiscard(FX), (a) => a.skillsDiscard(REAL)),
+  row(
+    "workflowsLessonsAuditApply",
+    "workflows.lessons_audit.apply",
+    (a) => a.workflowsLessonsAuditApply({ idempotency_key: "k", batch_id: FX, decisions: [] }),
+    (a) => a.workflowsLessonsAuditApply({ idempotency_key: "k", batch_id: REAL, decisions: [] }),
+  ),
 ];
 
 /** Methods that take no id (or only free text / a path), so there is nothing to guard. */
@@ -242,6 +248,13 @@ const NO_ID_METHODS = new Set<string>([
   "storagePreview",
   "storageCleanup",
   "skillsList",
+  "workflowsJiraProjects",
+  "workflowsJiraProjectMetadata",
+  "workflowsJiraCodeContext",
+  "workflowsJiraPublish",
+  "workflowsCaptureLessonsRun",
+  "workflowsLessonsAuditStart",
+  "workflowsLessonsAuditPending",
 ]);
 
 async function api(fake: FakeDaemon) {

@@ -115,10 +115,13 @@ pub enum Capability {
     /// `mcp_servers.set_enabled` and `mcp_servers.remove`: external MCP servers that agent
     /// launches run. Not advertised by an older daemon.
     McpServers,
+    /// User-only `workflows.*` methods: Jira publishing, Capture Lessons, and Lessons Audit.
+    /// Not advertised by an older daemon.
+    Workflows,
 }
 
 impl Capability {
-    pub const ALL: [Self; 31] = [
+    pub const ALL: [Self; 32] = [
         Self::Health,
         Self::Projects,
         Self::Tasks,
@@ -150,6 +153,7 @@ impl Capability {
         Self::Cloud,
         Self::Skills,
         Self::McpServers,
+        Self::Workflows,
     ];
 
     pub const fn as_str(self) -> &'static str {
@@ -185,6 +189,7 @@ impl Capability {
             Self::Cloud => "cloud",
             Self::Skills => "skills",
             Self::McpServers => "mcp_servers",
+            Self::Workflows => "workflows",
         }
     }
 

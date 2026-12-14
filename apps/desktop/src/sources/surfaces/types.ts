@@ -37,7 +37,31 @@
  * - The derived mutations are D10 `send` and `cancel` (`conversations.send`, `conversations.cancel`), D9 `workstreams.*`
  *   writes and D17 `settings.set`. Ids prefixed `fixture:` are refused (`invalid-params`) before any request.
  */
-import type { ApprovalState, CheckSignInResponse, CliDurationCode, CopilotSignInRecord, DeliveryPolicy, EffectivePolicyChoice, EffectivePolicyResult, KnowledgeOwner, LoadMeterName, LoginResponse, QuestionStance, SkillSummary, TaskKind, TaskState } from "../../daemon/types";
+import type {
+  ApprovalState,
+  CheckSignInResponse,
+  CliDurationCode,
+  CopilotSignInRecord,
+  DeliveryPolicy,
+  EffectivePolicyChoice,
+  EffectivePolicyResult,
+  KnowledgeOwner,
+  LessonAuditApplyParams,
+  LessonAuditApplyResultWire,
+  LessonAuditBatchWire,
+  LoadMeterName,
+  LoginResponse,
+  QuestionStance,
+  SkillSummary,
+  TaskKind,
+  TaskState,
+  WorkflowsCaptureLessonsResultWire,
+  WorkflowsJiraCodeContextWire,
+  WorkflowsJiraProjectMetadataWire,
+  WorkflowsJiraProjectsWire,
+  WorkflowsJiraPublishParams,
+  WorkflowsJiraPublishResultWire,
+} from "../../daemon/types";
 import type { UsageTokenWarningsWire } from "../../daemon/usageWire";
 import type { Placement } from "../../daemon/placement";
 import type { ForceStopOutcome } from "../../daemon/types";
@@ -2256,6 +2280,18 @@ export interface SkillsSource {
   discard(stageId: string): Promise<void>;
 }
 
+export interface WorkflowsSource {
+  readonly provenance: Provenance;
+  jiraProjects(): Promise<SurfaceResult<WorkflowsJiraProjectsWire>>;
+  jiraProjectMetadata(projectKey: string, issueType?: string): Promise<SurfaceResult<WorkflowsJiraProjectMetadataWire>>;
+  jiraCodeContext(repo: string, paths?: string[]): Promise<SurfaceResult<WorkflowsJiraCodeContextWire>>;
+  jiraPublish(params: Omit<WorkflowsJiraPublishParams, "idempotency_key">): Promise<WorkflowsJiraPublishResultWire>;
+  captureLessonsRun(): Promise<WorkflowsCaptureLessonsResultWire>;
+  lessonsAuditStart(): Promise<LessonAuditBatchWire>;
+  lessonsAuditPending(): Promise<SurfaceResult<LessonAuditBatchWire | null>>;
+  lessonsAuditApply(params: Omit<LessonAuditApplyParams, "idempotency_key">): Promise<LessonAuditApplyResultWire>;
+}
+
 export interface SurfaceSources {
   workstreams: WorkstreamSource;
   conversation: ConversationSource;
@@ -2279,4 +2315,6 @@ export interface SurfaceSources {
   knowledge: KnowledgeSource;
   storage: StorageSource;
   skills: SkillsSource;
+  workflows: WorkflowsSource;
 }
+

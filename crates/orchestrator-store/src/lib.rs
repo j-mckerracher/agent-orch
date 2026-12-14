@@ -103,6 +103,8 @@ pub use sqlite_turn_outcomes::{ActionDisposition, TurnActionOutcome};
 mod sqlite_verification;
 mod sqlite_wake;
 mod sqlite_worker_status;
+mod sqlite_workflows;
+pub use sqlite_workflows::{LessonAuditBatchRecord, LessonCheckpoint};
 mod sqlite_workstream_transfer;
 mod sqlite_workstreams;
 pub use sqlite_actions::{
@@ -147,8 +149,8 @@ pub use sqlite_knowledge::{
 pub use sqlite_lineage::{LineageError, LineageRelation, TaskLineage};
 pub use sqlite_mcp_servers::McpServerStoreError;
 pub use sqlite_memory::{
-    ArchivedMemoryEntry, ConversationMemory, MemoryEntry, MemoryRestoreOutcome, MemoryWriteOutcome,
-    MemoryWriter, MEMORY_ARCHIVE_LISTED,
+    ArchivedMemoryEntry, ConversationMemory, MemoryCasOutcome, MemoryEntry, MemoryRestoreOutcome,
+    MemoryWriteOutcome, MemoryWriter, MEMORY_ARCHIVE_LISTED,
 };
 pub use sqlite_process_audit::{
     DaemonHealth, HealthCause, ProcessAuditRow, WatcherHealth, PROCESS_KINDS,

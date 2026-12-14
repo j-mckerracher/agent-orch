@@ -63,6 +63,7 @@ const GLOBAL_ROUTES: Array<[string, Route, string, string]> = [
   ["review", { name: "global", view: "review" }, "Review & Decisions", "Review"],
   ["mcp", { name: "global", view: "mcp" }, "MCP", "MCP"],
   ["settings", { name: "global", view: "settings" }, "Settings", "Settings"],
+  ["workflows", { name: "global", view: "workflows" }, "Workflows", "Workflows"],
 ];
 
 const LEGACY_ROUTES: Array<[string, Route]> = [
@@ -251,13 +252,14 @@ describe("navigation", () => {
     expect(destinations.map((node) => node.textContent)).toEqual([
       expect.stringContaining("Workspace"),
       expect.stringContaining("Repositories"),
-      expect.stringContaining("Workstreams"),
       expect.stringContaining("Local agents"),
       expect.stringContaining("Cloud agents"),
       expect.stringContaining("Skills"),
       expect.stringContaining("Review"),
       expect.stringContaining("MCP"),
       expect.stringContaining("Settings"),
+      expect.stringContaining("Workstreams"),
+      expect.stringContaining("Workflows"),
     ]);
     destinations[0]!.focus();
     // Tab also stops on the Workstreams rows and their menu buttons between two destinations.
@@ -294,6 +296,7 @@ describe("navigation", () => {
     expect(within(nav).getByRole("link", { name: /^Review/ })).toHaveAttribute("href", "#/review");
     expect(within(nav).getByRole("link", { name: /^MCP/ })).toHaveAttribute("href", "#/mcp");
     expect(within(nav).getByRole("link", { name: /^Settings/ })).toHaveAttribute("href", "#/settings");
+    expect(within(nav).getByRole("link", { name: /^Workflows/ })).toHaveAttribute("href", "#/workflows");
     expect(within(nav).getByRole("link", { name: "Open Workstreams page" })).toHaveAttribute("href", "#/workstreams");
   });
 
@@ -304,13 +307,14 @@ describe("navigation", () => {
     expect(destinations.map((node) => node.textContent?.trim())).toEqual([
       expect.stringContaining("Workspace"),
       expect.stringContaining("Repositories"),
-      expect.stringContaining("Workstreams"),
       expect.stringContaining("Local agents"),
       expect.stringContaining("Cloud agents"),
       expect.stringContaining("Skills"),
       expect.stringContaining("Review"),
       expect.stringContaining("MCP"),
       expect.stringContaining("Settings"),
+      expect.stringContaining("Workstreams"),
+      expect.stringContaining("Workflows"),
     ]);
     expect(screen.queryByRole("tree")).not.toBeInTheDocument();
     expect(screen.queryByTestId("workstream-tree")).not.toBeInTheDocument();
@@ -467,7 +471,7 @@ describe("responsive behavior", () => {
     const nav = screen.getByRole("navigation", { name: "Primary views" });
     expect(nav).toBeVisible();
     expect(screen.queryByRole("button", { name: "Menu" })).not.toBeInTheDocument();
-    expect(nav.querySelectorAll(".shell-nav-link")).toHaveLength(9);
+    expect(nav.querySelectorAll(".shell-nav-link")).toHaveLength(10);
 
     const agents = within(nav).getByRole("link", { name: /^Local agents/ });
     agents.focus();

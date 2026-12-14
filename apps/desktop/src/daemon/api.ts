@@ -146,6 +146,16 @@ import type {
   SkillStageWire,
   SkillUninstallWire,
   SkillsListWire,
+  WorkflowsJiraProjectsWire,
+  WorkflowsJiraProjectMetadataWire,
+  WorkflowsJiraCodeContextWire,
+  WorkflowsJiraPublishParams,
+  WorkflowsJiraPublishResultWire,
+  WorkflowsCaptureLessonsResultWire,
+  LessonAuditBatchWire,
+  WorkflowsLessonsAuditPendingWire,
+  LessonAuditApplyParams,
+  LessonAuditApplyResultWire,
 } from "./types";
 import type { HostMetricsWire } from "./hostMetrics";
 import type { LocalToolsSetEnabledRequest, LocalToolsWindowRequest, UsageSummaryRequest } from "./usageWire";
@@ -1405,7 +1415,71 @@ export class DaemonApi {
       ...(selection.effort === undefined ? {} : { effort: selection.effort }),
     });
   }
+
+  /** Lists Jira projects visible to the user's configured Jira CLI/session. User-only. */
+  workflowsJiraProjects(): Promise<WorkflowsJiraProjectsWire> {
+    return this.session.request("workflows.jira.projects", {}, 30_000);
+  }
+
+  /** Reads issue types and required fields for one Jira project. User-only. */
+  workflowsJiraProjectMetadata(projectKey: string, issueType?: string): Promise<WorkflowsJiraProjectMetadataWire> {
+    return this.session.request(
+      "workflows.jira.project_metadata",
+      {
+        project_key: projectKey,
+        ...(issueType === undefined ? {} : { issue_type: issueType }),
+      },
+      50_000,
+    );
+  }
+
+  /** Reads pinned default-branch files from GitHub for Jira drafting context. User-only. */
+  workflowsJiraCodeContext(repo: string, paths?: string[]): Promise<WorkflowsJiraCodeContextWire> {
+    return this.session.request(
+      "workflows.jira.code_context",
+      {
+        repo,
+        ...(paths === undefined ? {} : { paths }),
+      },
+      150_000,
+    );
+  }
+
+  /** Publishes an approved batch of Jira work items. User-only. */
+  workflowsJiraPublish(params: WorkflowsJiraPublishParams): Promise<WorkflowsJiraPublishResultWire> {
+    const deadlineMs = Math.max(90_000, params.items.length * 70_000 + 15_000);
+    return this.session.request("workflows.jira.publish", params, deadlineMs);
+  }
+
+  /** Starts an incremental fleet-wide lesson capture sweep. User-only. */
+  workflowsCaptureLessonsRun(idempotencyKey: string): Promise<WorkflowsCaptureLessonsResultWire> {
+    return this.session.request("workflows.capture_lessons.run", { idempotency_key: idempotencyKey }, 60_000);
+  }
+
+  /** Starts a fleet-wide audit of saved lessons and creates a pending batch for Review. User-only. */
+  workflowsLessonsAuditStart(idempotencyKey: string): Promise<LessonAuditBatchWire> {
+    return this.session.request("workflows.lessons_audit.start", { idempotency_key: idempotencyKey }, 60_000);
+  }
+
+  /** Returns the currently pending lesson audit batch, if any. User-only. */
+  workflowsLessonsAuditPending(): Promise<WorkflowsLessonsAuditPendingWire> {
+    return this.session.request("workflows.lessons_audit.pending", {});
+  }
+
+  /** Applies one user-approved batch of lesson audit decisions. User-only. */
+  async workflowsLessonsAuditApply(params: LessonAuditApplyParams): Promise<LessonAuditApplyResultWire> {
+    return this.session.request(
+      "workflows.lessons_audit.apply",
+      {
+        idempotency_key: params.idempotency_key,
+        batch_id: realId(params.batch_id),
+        decisions: params.decisions.map((decision) => ({ ...decision, scope: realScope(decision.scope) })),
+      },
+      60_000,
+    );
+  }
 }
+
 
 function realTarget(target: ConversationWireTarget): ConversationWireTarget {
   return target.kind === "global" ? target : { kind: "workstream", workstream_id: realId(target.workstream_id) };
