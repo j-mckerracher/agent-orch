@@ -160,23 +160,23 @@ describe("live mode", () => {
     await expandSection(user, panel, "Local agents");
     expect(within(panel).getByTestId("activity-slots-value")).toHaveTextContent("1 of 2 slots in use · 1 available");
 
-    // Pause new dispatch updates both the top bar and Local agents status.
-    expect(await within(panel).findByRole("status", { name: "Work status: running" })).toHaveTextContent("Work running");
+    // Pause new dispatch updates the top bar and the blocking reason in Local agents.
+    expect(await within(dispatch).findByRole("status", { name: "Work status: running" })).toHaveTextContent("Dispatch active");
     expect(detailsFor(panel, "Local agents")).not.toHaveClass("activity-group-attention-waiting");
     const pauseBtn = within(dispatch).getByRole("button", { name: "Pause new dispatch" });
     expect(pauseBtn).toBeEnabled();
     await user.click(pauseBtn);
-    await waitFor(() => expect(within(panel).getByRole("status", { name: "Work status: paused" })).toHaveTextContent("Work paused"));
+    expect(await within(dispatch).findByRole("status", { name: "Work status: paused" })).toHaveTextContent("Work paused");
+    expect(await within(panel).findByTestId("activity-blocked")).toHaveTextContent("2 queued tasks cannot start.");
     expect(detailsFor(panel, "Local agents")).toHaveClass("activity-group-attention-waiting");
-    expect(within(panel).getByTestId("activity-blocked")).toHaveTextContent("2 queued tasks cannot start.");
     expect(within(panel).getByTestId("activity-blocked-paused")).toHaveTextContent("Work is paused. Resume dispatch from the top bar to let agents start.");
     expect(fake.callsTo("settings.set")[0]?.params).toMatchObject({ work_paused: true });
     const resumeBtn = within(dispatch).getByRole("button", { name: "Resume dispatch" });
     await waitFor(() => expect(resumeBtn).not.toHaveAttribute("aria-busy"));
     await user.click(resumeBtn);
-    await waitFor(() => expect(within(panel).getByRole("status", { name: "Work status: running" })).toHaveTextContent("Work running"));
+    expect(await within(dispatch).findByRole("status", { name: "Work status: running" })).toHaveTextContent("Dispatch active");
+    await waitFor(() => expect(within(panel).queryByTestId("activity-blocked")).toBeNull());
     expect(detailsFor(panel, "Local agents")).not.toHaveClass("activity-group-attention-waiting");
-    expect(within(panel).queryByTestId("activity-blocked")).toBeNull();
     expect(fake.callsTo("settings.set")[1]?.params).toMatchObject({ work_paused: false });
 
     // Stop menu cancels running tasks after confirmation.
@@ -525,6 +525,22 @@ describe("accessibility", () => {
     await user.click(attention);
     expect(services.router.getSnapshot()).toEqual({ name: "global", view: "review" });
   });
+
+  it.each(["click", "Enter"])("opens Local agents from Workspace activity with %s", async (input) => {
+    const { panel, user } = await mountPanel(null);
+    await expandSection(user, panel, "Local agents");
+    const link = within(detailsFor(panel, "Local agents")).getByRole("link", { name: "Open Local agents" });
+    expect(link).toHaveAttribute("href", "#/agents");
+
+    if (input === "click") {
+      await user.click(link);
+    } else {
+      link.focus();
+      await user.keyboard("{Enter}");
+    }
+
+    expect(await screen.findByRole("heading", { level: 1, name: "Local agents" })).toBeVisible();
+  });
 });
 
 describe("workspace activity column", () => {
@@ -743,10 +759,9 @@ describe("Activity panel low-battery pause", () => {
       low_battery: { supported: true, paused: true, percent: 14, on_ac_power: false },
     }));
     const { panel, dispatch } = await mountPanel(fake);
-    const status = await within(panel).findByRole("status", { name: "Work status: paused for low battery" });
+    const status = await within(dispatch).findByRole("status", { name: "Work status: paused for low battery" });
     expect(status).toHaveTextContent("Paused: battery low");
-    expect(status.closest(".activity-work-status")).toHaveAttribute("data-battery-pause", "true");
-    expect(within(panel).getByTestId("activity-blocked-battery")).toHaveTextContent("paused for low battery");
+    expect(await within(panel).findByTestId("activity-blocked-battery")).toHaveTextContent("paused for low battery");
     expect(within(dispatch).getByRole("button", { name: "Pause new dispatch" })).toBeInTheDocument();
   });
 
@@ -760,8 +775,8 @@ describe("Activity panel low-battery pause", () => {
       low_battery_threshold_percent: 20,
       low_battery: { supported: true, paused: true, percent: 14, on_ac_power: false },
     }));
-    const { panel, dispatch } = await mountPanel(fake);
-    expect(await within(panel).findByRole("status", { name: "Work status: paused" })).toHaveTextContent("Work paused");
+    const { dispatch } = await mountPanel(fake);
+    expect(await within(dispatch).findByRole("status", { name: "Work status: paused" })).toHaveTextContent("Work paused");
     expect(within(dispatch).getByRole("button", { name: "Resume dispatch" })).toBeInTheDocument();
   });
 
@@ -797,18 +812,18 @@ describe("older daemon without the low-battery fields", () => {
     });
     const { panel, dispatch, user } = await mountPanel(fake);
     await expandSection(user, panel, "Local agents");
-    expect(await within(panel).findByRole("status", { name: "Work status: running" })).toHaveTextContent("Work running");
+    expect(await within(dispatch).findByRole("status", { name: "Work status: running" })).toHaveTextContent("Dispatch active");
     expect(within(panel).queryByTestId("activity-blocked-battery")).toBeNull();
     expect(within(dispatch).queryByText("Paused: battery low")).toBeNull();
 
     await user.click(within(dispatch).getByRole("button", { name: "Pause new dispatch" }));
-    await waitFor(() => expect(within(panel).getByRole("status", { name: "Work status: paused" })).toHaveTextContent("Work paused"));
+    expect(await within(dispatch).findByRole("status", { name: "Work status: paused" })).toHaveTextContent("Work paused");
     expect(fake.callsTo("settings.set")[0]?.params).toEqual({ idempotency_key: expect.any(String), work_paused: true });
 
     const resume = within(dispatch).getByRole("button", { name: "Resume dispatch" });
     await waitFor(() => expect(resume).not.toHaveAttribute("aria-busy"));
     await user.click(resume);
-    await waitFor(() => expect(within(panel).getByRole("status", { name: "Work status: running" })).toHaveTextContent("Work running"));
+    expect(await within(dispatch).findByRole("status", { name: "Work status: running" })).toHaveTextContent("Dispatch active");
     expect(fake.callsTo("settings.set")[1]?.params).toEqual({ idempotency_key: expect.any(String), work_paused: false });
   });
 });

@@ -650,22 +650,7 @@ export function ActivityPanel() {
             ) : (
               <p data-testid="activity-slots-value">Slots: not available{slotsReason ? ` (${slotsReason})` : ""}</p>
             )}
-            <div className="activity-work-status" data-work-state={workPauseState} data-battery-pause={batteryHolds ? "true" : undefined}>
-              <Pill
-                tone={workPauseState === "paused" || batteryHolds ? "warn" : workPauseState === "running" ? "ok" : "neutral"}
-                role="status"
-                aria-live="polite"
-                aria-label={`Work status: ${batteryHolds ? "paused for low battery" : workPauseState}`}
-              >
-                {workPauseState === "paused"
-                  ? "Work paused"
-                  : batteryHolds
-                    ? "Paused: battery low"
-                    : workPauseState === "running"
-                      ? "Work running"
-                      : "Work status unknown"}
-              </Pill>
-            </div>
+            <NavLink to={{ name: "global", view: "agents" }}>Open Local agents</NavLink>
             {budget && (
               <p data-testid="activity-budget">
                 {budget.text} {budget.fixture && <Placeholder id="D12" />}
