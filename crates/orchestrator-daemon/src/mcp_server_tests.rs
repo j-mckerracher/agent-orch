@@ -185,6 +185,8 @@ fn short_hello_limits(hello: Duration) -> Limits {
 struct Client {
     reader: BufReader<TcpStream>,
     writer: TcpStream,
+    received_bytes: usize,
+    largest_reply: usize,
 }
 
 impl Client {
@@ -194,6 +196,8 @@ impl Client {
         Client {
             writer: stream.try_clone().unwrap(),
             reader: BufReader::new(stream),
+            received_bytes: 0,
+            largest_reply: 0,
         }
     }
 
@@ -211,7 +215,11 @@ impl Client {
         let mut line = String::new();
         match self.reader.read_line(&mut line) {
             Ok(0) | Err(_) => None,
-            Ok(_) => Some(serde_json::from_str(&line).unwrap()),
+            Ok(bytes) => {
+                self.received_bytes += bytes;
+                self.largest_reply = self.largest_reply.max(bytes);
+                Some(serde_json::from_str(&line).unwrap())
+            }
         }
     }
 
@@ -273,6 +281,8 @@ pub(crate) fn still_serves_turn(port: u16, secret: &str) -> bool {
     let mut client = Client {
         writer: stream.try_clone().unwrap(),
         reader: BufReader::new(stream),
+        received_bytes: 0,
+        largest_reply: 0,
     };
     let ping = json!({"jsonrpc": "2.0", "id": 7, "method": "ping"});
     // A parallel test's listener can reset the connection before we write: that is no reply.
@@ -2638,13 +2648,290 @@ impl ActionProposals for Answering {
 
 /// A server for `TURN` whose view offers the action tool, answered by `proposals`.
 fn start_proposing(store: &Arc<SqliteStore>, proposals: Arc<dyn ActionProposals>) -> McpTurnServer {
+    start_proposing_with_limits(store, proposals, Limits::DEFAULT)
+}
+
+fn start_proposing_with_limits(
+    store: &Arc<SqliteStore>,
+    proposals: Arc<dyn ActionProposals>,
+    limits: Limits,
+) -> McpTurnServer {
     let view = McpView::new(
         Arc::clone(store),
         Arc::new(crate::api::project_root::FakeRoots::new()),
         TURN.into(),
     )
     .with_proposals(proposals);
-    McpTurnServer::start(Arc::new(view), ConversationTarget::Global).unwrap()
+    McpTurnServer::start_with(Arc::new(view), ConversationTarget::Global, limits).unwrap()
+}
+
+#[test]
+fn report_reads_leave_one_action_call_across_reconnect() {
+    let (_directory, store) = seeded();
+    let answering = Arc::new(Answering::default());
+    let server = start_proposing_with_limits(
+        &store,
+        answering.clone(),
+        Limits {
+            max_total: 1024 * 1024,
+            ..Limits::DEFAULT
+        },
+    );
+    let mut client = authed(&server);
+    let report = json!({"task_id": "t1"});
+    for _ in 0..499 {
+        assert_eq!(
+            client.body("task_report", report.clone())["text"],
+            "Found the cause."
+        );
+    }
+    for _ in 0..10 {
+        let (_, reason) = code_and_message(&client.tool("task_report", report.clone()));
+        assert!(reason.contains("read limit"), "{reason}");
+    }
+    assert!(store.turn_read_report(TURN).unwrap());
+    drop(client);
+
+    let mut client = authed(&server);
+    let action = json!({"kind": "workstream.create", "title": "Docs", "repositories": ["p-3fa9c1d2"], "why": "Group the docs."});
+    let args = json!({"action": action});
+    assert_eq!(
+        client.body(PROPOSE_TOOL, args.clone())["proposal_id"],
+        "proposal-1"
+    );
+    assert_eq!(code_and_message(&client.tool(PROPOSE_TOOL, args)).0, -32000);
+    assert_eq!(*answering.actions.lock().unwrap(), vec![action]);
+}
+
+#[test]
+fn report_and_protocol_replies_leave_room_for_a_cloud_action_disposition() {
+    let (_directory, store) = seeded();
+    let report = "a finding. ".repeat(320);
+    store
+        .capture_task_report("t3", "a1", &report, false, REPORT_TIME)
+        .unwrap();
+    let answering = Arc::new(Answering::default());
+    let server = start_proposing(&store, answering.clone());
+    let mut client = authed(&server);
+    assert_eq!(
+        client.call("initialize", json!({"protocolVersion": "2025-06-18"}))["result"]
+            ["protocolVersion"],
+        "2025-06-18"
+    );
+    client.send_raw(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#);
+    assert_eq!(
+        client.call("tools/list", json!({}))["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .len(),
+        15
+    );
+    let args = json!({"task_id": "t3"});
+    assert_eq!(client.body("task_report", args.clone())["text"], report);
+    let refusal = (0..500)
+        .map(|_| client.tool("task_report", args.clone()))
+        .find(|reply| reply.get("error").is_some())
+        .expect("reports should exhaust bytes before calls");
+    assert!(code_and_message(&refusal).1.contains("read limit"));
+    for _ in 0..5 {
+        assert_eq!(
+            code_and_message(&client.call("tools/list", json!({}))).0,
+            -32000
+        );
+        assert_eq!(
+            code_and_message(&client.call("unknown", json!({}))).0,
+            -32601
+        );
+    }
+    let request = json!({"jsonrpc": "2.0", "id": 7, "method": "unknown"});
+    let mut exhausted = false;
+    for _ in 0..500 {
+        client.send_raw(&request.to_string());
+        let mut line = String::new();
+        let bytes = client.reader.read_line(&mut line).unwrap();
+        if bytes == 0 {
+            exhausted = true;
+            break;
+        }
+        client.received_bytes += bytes;
+        client.largest_reply = client.largest_reply.max(bytes);
+        let error: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(error["id"], request["id"]);
+        assert_eq!(code_and_message(&error).0, -32601);
+    }
+    assert!(
+        exhausted,
+        "non-action replies must stop at their byte limit"
+    );
+    assert!(store.turn_read_report(TURN).unwrap());
+    let mut total_bytes = client.received_bytes;
+    assert!(client.largest_reply <= 32 * 1024);
+    drop(client);
+
+    let mut client = authed(&server);
+    assert_eq!(
+        client.call("initialize", json!({"protocolVersion": "2025-06-18"}))["result"]
+            ["protocolVersion"],
+        "2025-06-18"
+    );
+    client.send_raw(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#);
+    let tools = client.call("tools/list", json!({}));
+    assert!(tools["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|tool| tool["name"] == TRIGGER_CLOUD_TOOL));
+    for method in ["initialize", "tools/list"] {
+        assert_eq!(
+            code_and_message(&client.call(method, json!({}))).0,
+            -32000,
+            "the recovery allowance for {method} is spent only once"
+        );
+    }
+    let disposition = client.body(TRIGGER_CLOUD_TOOL, json!({
+        "project": "p-3fa9c1d2", "objective": "Fix the issue.", "why": "Correct the reported behavior."
+    }));
+    assert_eq!(disposition["disposition"], "executed");
+    assert_eq!(
+        answering.actions.lock().unwrap()[0]["execution_target"],
+        "cloud"
+    );
+    assert_eq!(answering.actions.lock().unwrap().len(), 1);
+    for _ in 0..500 {
+        client.send_raw(&request.to_string());
+        let mut line = String::new();
+        let bytes = client.reader.read_line(&mut line).unwrap();
+        if bytes == 0 {
+            break;
+        }
+        client.received_bytes += bytes;
+        client.largest_reply = client.largest_reply.max(bytes);
+        assert_eq!(
+            code_and_message(&serde_json::from_str(&line).unwrap()).0,
+            -32601
+        );
+    }
+    total_bytes += client.received_bytes;
+    assert!(
+        total_bytes <= 96 * 1024,
+        "{total_bytes} reply bytes on the wire"
+    );
+    assert!(client.largest_reply <= 32 * 1024);
+    drop(client);
+
+    for _ in 0..3 {
+        let mut client = authed(&server);
+        client.send_raw(&json!({"jsonrpc": "2.0", "id": 7, "method": "initialize"}).to_string());
+        let mut line = String::new();
+        total_bytes += client.reader.read_line(&mut line).unwrap();
+        if !line.is_empty() {
+            assert_eq!(
+                code_and_message(&serde_json::from_str(&line).unwrap()).0,
+                -32000
+            );
+        }
+        assert!(
+            total_bytes <= 96 * 1024,
+            "{total_bytes} reply bytes on the wire"
+        );
+    }
+}
+
+#[test]
+fn an_action_whose_rpc_id_crowds_out_its_disposition_never_reaches_the_proposer() {
+    let (_directory, store) = seeded();
+    let answering = Arc::new(Answering::default());
+    let server = start_proposing_with_limits(
+        &store,
+        answering.clone(),
+        Limits {
+            max_response: 4096,
+            ..Limits::DEFAULT
+        },
+    );
+    let mut client = authed(&server);
+    let id = "\\".repeat(2000);
+    let action = json!({"kind": "workstream.create", "title": "Docs"});
+    client.send_raw(
+        &json!({
+            "jsonrpc": "2.0", "id": id, "method": "tools/call",
+            "params": {"name": PROPOSE_TOOL, "arguments": {"action": action}}
+        })
+        .to_string(),
+    );
+    let refusal = client.recv().expect("the error with this id fits");
+    assert_eq!(refusal["id"], id);
+    assert_eq!(code_and_message(&refusal).0, -32000);
+    assert_eq!(
+        client.body(PROPOSE_TOOL, json!({"action": action}))["disposition"],
+        "executed"
+    );
+    assert_eq!(*answering.actions.lock().unwrap(), vec![action]);
+}
+
+#[test]
+fn an_action_checks_its_rpc_frame_against_the_remaining_turn_bytes_too() {
+    let (_directory, store) = seeded();
+    let answering = Arc::new(Answering::default());
+    let server = start_proposing_with_limits(
+        &store,
+        answering.clone(),
+        Limits {
+            max_total: 4096,
+            ..Limits::DEFAULT
+        },
+    );
+    let mut client = authed(&server);
+    client.send_raw(
+        &json!({
+            "jsonrpc": "2.0", "id": "i".repeat(4000), "method": "tools/call",
+            "params": {"name": PROPOSE_TOOL, "arguments": {"action": {"kind": "workstream.create"}}}
+        })
+        .to_string(),
+    );
+    let mut line = String::new();
+    assert_eq!(
+        client.reader.read_line(&mut line).unwrap(),
+        0,
+        "an error must not spend the reserve"
+    );
+    drop(client);
+
+    let mut client = authed(&server);
+    let action = json!({"kind": "workstream.create", "title": "Docs"});
+    assert_eq!(
+        client.body(PROPOSE_TOOL, json!({"action": action}))["proposal_id"],
+        "proposal-1"
+    );
+    assert_eq!(*answering.actions.lock().unwrap(), vec![action]);
+}
+
+#[test]
+fn even_protocol_errors_stop_at_the_turn_byte_limit() {
+    let (_directory, store) = seeded();
+    let server = start_limited(
+        &store,
+        ConversationTarget::Global,
+        Limits {
+            max_total: 300,
+            ..Limits::DEFAULT
+        },
+    );
+    let mut client = authed(&server);
+    let mut sent = 0;
+    loop {
+        client.send_raw("{");
+        let mut line = String::new();
+        let bytes = client.reader.read_line(&mut line).unwrap();
+        if bytes == 0 {
+            break;
+        }
+        sent += bytes;
+        assert!(sent <= 300, "{sent} reply bytes on the wire");
+        let error: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(code_and_message(&error).0, -32700);
+    }
+    assert!(sent > 0);
 }
 
 #[test]
@@ -2807,7 +3094,9 @@ fn trigger_cloud_agent_builds_a_cloud_task_proposal_with_protocol_defaults() {
     // Synchronize so the listener has finished accounting for the previous response.
     let _ = client.call("ping", json!({}));
     assert_eq!(
-        server.read_calls().load(std::sync::atomic::Ordering::SeqCst),
+        server
+            .read_calls()
+            .load(std::sync::atomic::Ordering::SeqCst),
         0,
         "trigger_cloud_agent is a write and must not count as a live read"
     );

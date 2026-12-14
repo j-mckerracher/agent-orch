@@ -118,30 +118,32 @@ mod platform {
 mod platform {
     use std::fs::{File, OpenOptions};
     use std::io;
-    use std::mem::size_of_val;
+    use std::mem::{size_of, size_of_val};
     use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
     use std::os::windows::io::AsRawHandle;
     use std::path::Path;
 
-    use windows_sys::Win32::Foundation::HANDLE;
-    use windows_sys::Win32::Storage::FileSystem::{
-        FileDispositionInfo, FileRenameInfo, SetFileInformationByHandle, DELETE,
-        FILE_ATTRIBUTE_REPARSE_POINT, FILE_DISPOSITION_INFO, FILE_FLAG_BACKUP_SEMANTICS,
-        FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_WRITE, FILE_READ_ATTRIBUTES, FILE_SHARE_READ,
-        FILE_TRAVERSE,
+    use windows_sys::Wdk::Storage::FileSystem::{
+        FileRenameInformation, NtSetInformationFile, FILE_RENAME_INFORMATION,
     };
+    use windows_sys::Win32::Foundation::RtlNtStatusToDosError;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FileDispositionInfo, SetFileInformationByHandle, DELETE, FILE_ATTRIBUTE_REPARSE_POINT,
+        FILE_DISPOSITION_INFO, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+        FILE_GENERIC_WRITE, FILE_READ_ATTRIBUTES, FILE_SHARE_READ, FILE_TRAVERSE,
+    };
+    use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
 
     use super::{unsafe_directory, write_and_sync};
 
     pub(super) fn publish(directory: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
         let ancestors: Vec<_> = directory.ancestors().collect();
         // Keep every component pinned without write/delete sharing until publication is complete.
-        let pinned = ancestors
+        let _pinned = ancestors
             .into_iter()
             .rev()
             .map(pin)
             .collect::<io::Result<Vec<_>>>()?;
-        let destination = pinned.last().ok_or_else(unsafe_directory)?;
         let mut pending = tempfile::Builder::new().make_in(directory, |path| {
             OpenOptions::new()
                 .write(true)
@@ -153,7 +155,7 @@ mod platform {
         pending.disable_cleanup(true);
         let result = orchestrator_private_fs::restrict_to_owner(pending.path())
             .and_then(|()| write_and_sync(pending.as_file_mut(), bytes))
-            .and_then(|()| rename_new(pending.as_file(), destination, name));
+            .and_then(|()| rename_new(pending.as_file(), name));
         if result.is_err() {
             let disposition = FILE_DISPOSITION_INFO { DeleteFile: true };
             // SAFETY: the file handle is live and disposition points to the complete input buffer.
@@ -191,39 +193,85 @@ mod platform {
         Ok(directory)
     }
 
-    fn rename_new(file: &File, directory: &File, name: &str) -> io::Result<()> {
-        // FILE_RENAME_INFO has an inline variable-length UTF-16 name. Verified output names are ASCII, at most 80 bytes.
-        #[repr(C)]
-        struct RenameInfo {
-            flags: u32,
-            directory: HANDLE,
-            name_bytes: u32,
-            name: [u16; 81],
-        }
-        let mut rename = RenameInfo {
-            flags: 0,
-            directory: directory.as_raw_handle(),
-            name_bytes: (name.len() * 2) as u32,
-            name: [0; 81],
-        };
-        let slots = rename.name.get_mut(..name.len()).ok_or_else(|| {
+    fn rename_new(file: &File, name: &str) -> io::Result<()> {
+        // A native same-directory rename avoids the directory write handle the Win32 wrapper opens,
+        // which conflicts with the guards that prevent directory replacement.
+        let name: Vec<u16> = name.encode_utf16().chain(Some(0)).collect();
+        let name_bytes = (name.len() - 1) * size_of::<u16>();
+        let buffer_bytes = size_of::<FILE_RENAME_INFORMATION>() + name.len() * size_of::<u16>();
+        let buffer_bytes = u32::try_from(buffer_bytes).map_err(|_| {
             io::Error::new(io::ErrorKind::InvalidInput, "work output name is too long")
         })?;
-        for (slot, byte) in slots.iter_mut().zip(name.bytes()) {
-            *slot = u16::from(byte);
-        }
-        // SAFETY: both handles are live; the repr(C) buffer has the FILE_RENAME_INFO layout and a terminated name.
-        if unsafe {
-            SetFileInformationByHandle(
+        let mut buffer = vec![0usize; (buffer_bytes as usize).div_ceil(size_of::<usize>())];
+        let rename = buffer.as_mut_ptr().cast::<FILE_RENAME_INFORMATION>();
+        let mut completion = IO_STATUS_BLOCK::default();
+        // SAFETY: the pointer-aligned buffer holds FILE_RENAME_INFORMATION and the terminated UTF-16
+        // basename. The source handle is synchronous; all buffers stay live until the call completes.
+        unsafe {
+            (*rename).Anonymous.ReplaceIfExists = false;
+            (*rename).RootDirectory = std::ptr::null_mut();
+            (*rename).FileNameLength = name_bytes as u32;
+            std::ptr::copy_nonoverlapping(
+                name.as_ptr(),
+                (&raw mut (*rename).FileName).cast(),
+                name.len(),
+            );
+            let status = NtSetInformationFile(
                 file.as_raw_handle(),
-                FileRenameInfo,
-                (&raw const rename).cast(),
-                size_of_val(&rename) as u32,
-            )
-        } == 0
-        {
-            return Err(io::Error::last_os_error());
+                &mut completion,
+                rename.cast(),
+                buffer_bytes,
+                FileRenameInformation,
+            );
+            if status != 0 {
+                return Err(io::Error::from_raw_os_error(
+                    RtlNtStatusToDosError(status) as i32
+                ));
+            }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn an_exclusive_staging_file_can_be_made_private_before_publication() {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        use windows_sys::Win32::Storage::FileSystem::{DELETE, FILE_GENERIC_WRITE};
+
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("pending");
+        let file = fs::OpenOptions::new()
+            .write(true)
+            .access_mode(FILE_GENERIC_WRITE | DELETE)
+            .share_mode(0)
+            .create_new(true)
+            .open(&path)
+            .unwrap();
+
+        orchestrator_private_fs::restrict_to_owner(&path).unwrap();
+
+        drop(file);
+        assert!(orchestrator_private_fs::is_owner_only(&path).unwrap());
+    }
+
+    #[test]
+    fn a_maximum_length_output_name_saves_privately_in_a_unicode_directory() {
+        let root = tempfile::tempdir().unwrap();
+        let directory = root.path().join("r\u{e9}sum\u{e9}");
+        fs::create_dir(&directory).unwrap();
+        let name = format!("{}.txt", "a".repeat(76));
+        let path = directory.join(&name);
+
+        publish(&directory, &name, b"complete report").unwrap();
+
+        assert_eq!(fs::read(&path).unwrap(), b"complete report");
+        assert!(orchestrator_private_fs::is_owner_only(&path).unwrap());
+        assert_eq!(fs::read_dir(&directory).unwrap().count(), 1);
     }
 }

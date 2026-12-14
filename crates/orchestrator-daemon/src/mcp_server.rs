@@ -105,7 +105,7 @@ impl Limits {
         line_timeout: Duration::from_secs(120),
         max_line: 64 * 1024,
         max_response: 32 * 1024,
-        max_calls: 20,
+        max_calls: 500,
         max_total: 96 * 1024,
     };
 }
@@ -343,9 +343,15 @@ pub(crate) struct Disposition {
 /// The most bytes of a disposition's reason and of its result_ref the model reads (DPES-1360).
 const MAX_DISPOSITION_REASON_BYTES: usize = 300;
 const MAX_DISPOSITION_REF_BYTES: usize = 200;
-/// The room a disposition's reply line takes at most, reserved before the action runs. The bounds
-/// above fit it with JSON escaping, the ids and the JSON-RPC frame.
-const DISPOSITION_BYTES: usize = 4 * 1024;
+/// The MCP result before its JSON-RPC envelope. The four bounded fields below take at most
+/// four bytes per input byte after both JSON escapings, plus their ellipses and the fixed keys.
+const MAX_DISPOSITION_RESULT_BYTES: usize = 3 * 1024;
+/// Leaves room for the result and an ordinary RPC id. Longer ids may use unspent turn bytes.
+const ACTION_REPLY_RESERVE: usize = 4 * 1024;
+/// Encoded RPC id bytes covered by each reserved reconnect reply.
+const HANDSHAKE_ID_RESERVE: usize = 128;
+/// Keep error headroom for a batch, not for every call the turn may make.
+const MAX_READ_LIMIT_NOTICES: usize = 20;
 
 impl Disposition {
     /// An action the daemon did not store, for the reason it names.
@@ -369,8 +375,8 @@ impl Disposition {
             .as_deref()
             .map(|result_ref| field(&safe_result_ref(result_ref), MAX_DISPOSITION_REF_BYTES));
         json!({
-            "disposition": self.outcome,
-            "proposal_id": self.proposal_id,
+            "disposition": field(self.outcome, 32),
+            "proposal_id": self.proposal_id.as_deref().map(|id| field(id, 128)),
             "reason": reason,
             "result_ref": result_ref,
         })
@@ -385,6 +391,7 @@ enum Fail {
     NotFound,
     Internal,
     Limit,
+    ReadLimit,
 }
 
 impl Fail {
@@ -404,6 +411,10 @@ impl Fail {
             Fail::NotFound => (-32602, "not_found"),
             Fail::Internal => (-32603, "internal error"),
             Fail::Limit => (-32000, "limit reached"),
+            Fail::ReadLimit => (
+                -32000,
+                "read limit reached; submit an action or finish this turn",
+            ),
         }
     }
 }
@@ -415,6 +426,10 @@ fn error_line(id: &Value, fail: Fail) -> String {
 
 fn error_with(id: &Value, code: i64, message: &str) -> String {
     json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}}).to_string()
+}
+
+fn result_line(id: &Value, result: Value) -> String {
+    json!({"jsonrpc": "2.0", "id": id, "result": result}).to_string()
 }
 
 /// Loopback only, as defense in depth: the socket is bound to 127.0.0.1 already.
@@ -432,12 +447,21 @@ fn serve(
     read_calls: &AtomicUsize,
     limits: Limits,
 ) {
+    let handshake_reserve = if view.proposes() {
+        [initialize(None), json!({"tools": tools_for(true)})].map(|result| {
+            result_line(&Value::Null, result).len() - "null".len() + HANDSHAKE_ID_RESERVE + 1
+        })
+    } else {
+        [0; 2]
+    };
     let mut turn = Turn {
         view,
         target,
         limits,
         calls: 0,
         sent: 0,
+        action_reserved: view.proposes(),
+        handshake_reserve,
         read_pending: false,
         read_calls,
     };
@@ -483,14 +507,22 @@ fn session(
         Line::Text(bytes) if hello_matches(&bytes, secret) => {}
         _ => return Session::BadHello,
     }
+    let reconnecting = turn.sent != 0;
     loop {
         let deadline = Instant::now() + turn.limits.line_timeout;
         let reply = match read_line(&mut reader, turn.limits.max_line, deadline, stop) {
-            Line::Text(bytes) => turn.respond(&bytes),
+            Line::Text(bytes) => match turn.respond(&bytes, reconnecting) {
+                Reply::Send(line) => line,
+                Reply::Notification => continue,
+                Reply::NoRoom => return Session::Done,
+            },
             // The rest of the line is unread, so the stream cannot be trusted past it:
             // say so once and close.
             Line::TooLong => {
-                let _ = send(&mut writer, &error_line(&Value::Null, Fail::Limit));
+                if let Reply::Send(line) = turn.bounded_reply(error_line(&Value::Null, Fail::Limit))
+                {
+                    let _ = send(&mut writer, &line);
+                }
                 // Close the write side first, then read what is left for a short time. Dropping a
                 // socket that still holds unread bytes can send a reset, and a reset can discard
                 // the reply the peer has not read yet.
@@ -500,14 +532,12 @@ fn session(
             }
             Line::End => return Session::Done,
         };
-        if let Some(reply) = reply {
-            if send(&mut writer, &reply).is_err() {
-                return Session::Done;
-            }
-            if turn.read_pending {
-                turn.read_calls.fetch_add(1, Ordering::Relaxed);
-                turn.read_pending = false;
-            }
+        if send(&mut writer, &reply).is_err() {
+            return Session::Done;
+        }
+        if turn.read_pending {
+            turn.read_calls.fetch_add(1, Ordering::Relaxed);
+            turn.read_pending = false;
         }
     }
 }
@@ -620,13 +650,41 @@ struct Turn<'a> {
     limits: Limits,
     calls: usize,
     sent: usize,
+    action_reserved: bool,
+    /// One initialize and one tools/list reply, never replenished by a new connection.
+    handshake_reserve: [usize; 2],
     read_pending: bool,
     read_calls: &'a AtomicUsize,
 }
 
+enum Reply {
+    Send(String),
+    Notification,
+    NoRoom,
+}
+
 impl Turn<'_> {
-    /// The reply line for one request line, or `None` for a notification.
-    fn respond(&mut self, line: &[u8]) -> Option<String> {
+    fn ordinary_bytes_left(&self) -> usize {
+        let remaining = self.limits.max_total - self.sent;
+        if self.action_reserved {
+            remaining
+                .saturating_sub(ACTION_REPLY_RESERVE)
+                .saturating_sub(self.handshake_reserve.iter().sum())
+        } else {
+            remaining
+        }
+    }
+
+    fn bounded_reply(&mut self, line: String) -> Reply {
+        let bytes = line.len() + 1;
+        if bytes > self.ordinary_bytes_left() || bytes > self.limits.max_response {
+            return Reply::NoRoom;
+        }
+        self.sent += bytes;
+        Reply::Send(line)
+    }
+
+    fn respond(&mut self, line: &[u8], reconnecting: bool) -> Reply {
         self.read_pending = false;
         #[cfg(test)]
         {
@@ -635,53 +693,89 @@ impl Turn<'_> {
             }
         }
         let Ok(request) = serde_json::from_slice::<Value>(line) else {
-            return Some(error_with(&Value::Null, -32700, "parse error"));
+            return self.bounded_reply(error_with(&Value::Null, -32700, "parse error"));
         };
         // A message without an id is a notification and never gets a reply.
-        let id = request.get("id")?.clone();
+        let Some(id) = request.get("id") else {
+            return Reply::Notification;
+        };
         if !(id.is_string() || id.is_number()) {
-            return Some(error_with(&Value::Null, -32600, "invalid request"));
+            return self.bounded_reply(error_with(&Value::Null, -32600, "invalid request"));
         }
         let Some(method) = request.get("method").and_then(Value::as_str) else {
-            return Some(error_with(&id, -32600, "invalid request"));
+            return self.bounded_reply(error_with(id, -32600, "invalid request"));
         };
         let params = request.get("params");
-        let mut successful_read = false;
+        let tool_call = method == "tools/call";
+        let action = tool_call
+            && self.view.proposes()
+            && params
+                .and_then(|params| params.get("name"))
+                .and_then(Value::as_str)
+                .is_some_and(|name| ACTION_TOOLS.contains(&name));
         let outcome = match method {
             "initialize" => Ok(initialize(params)),
             "notifications/initialized" | "ping" => Ok(json!({})),
             "tools/list" => Ok(json!({ "tools": tools_for(self.view.proposes()) })),
-            "tools/call" => {
-                let result = self.call(params);
-                // Action tools are writes, so calling one is not the turn's live read.
-                let proposes = params
-                    .and_then(|params| params.get("name"))
-                    .and_then(Value::as_str)
-                    .is_some_and(|name| ACTION_TOOLS.contains(&name));
-                successful_read = result.is_ok() && !proposes;
-                result
-            }
+            "tools/call" => self.call(params, action, id),
             _ => Err(Fail::MethodNotFound),
         };
-        let line = match outcome {
-            Ok(result) => json!({"jsonrpc": "2.0", "id": id, "result": result}).to_string(),
-            Err(fail) => error_line(&id, fail),
+        let result = match outcome {
+            Ok(result) => result,
+            Err(fail) => return self.bounded_reply(error_line(id, fail)),
         };
-        let limited =
-            line.len() > self.limits.max_response || self.sent + line.len() > self.limits.max_total;
-        let line = if limited {
-            error_line(&id, Fail::Limit)
+        let line = result_line(id, result);
+        let bytes = line.len() + 1;
+        if action {
+            // Preflight covered this disposition. The rest of the turn can use the unused room.
+            self.action_reserved = false;
         } else {
-            self.read_pending = successful_read;
-            line
-        };
-        self.sent += line.len();
-        Some(line)
+            let limit = if tool_call && self.action_reserved {
+                Fail::ReadLimit
+            } else {
+                Fail::Limit
+            };
+            if bytes > self.limits.max_response {
+                return self.bounded_reply(error_line(id, Fail::Limit));
+            }
+            // Leave room to answer a batch of reads already in flight, or one final error
+            // on a read-only view. Errors themselves never draw on the action reserve.
+            let notice = error_line(&json!(0), limit).len() + 1;
+            let notices = if self.action_reserved {
+                self.limits.max_calls.min(MAX_READ_LIMIT_NOTICES)
+            } else {
+                1
+            };
+            if bytes.saturating_add(notice.saturating_mul(notices)) > self.ordinary_bytes_left() {
+                let handshake_slot = match method {
+                    "initialize" => Some(0),
+                    "tools/list" => Some(1),
+                    _ => None,
+                };
+                if let Some(slot) = handshake_slot.filter(|_| reconnecting && self.action_reserved)
+                {
+                    let reserved = self.handshake_reserve[slot];
+                    let available = (self.limits.max_total - self.sent)
+                        .saturating_sub(ACTION_REPLY_RESERVE)
+                        .saturating_sub(self.handshake_reserve.iter().sum::<usize>() - reserved);
+                    if bytes <= reserved && bytes <= available {
+                        self.handshake_reserve[slot] = 0;
+                        return self.bounded_reply(line);
+                    }
+                }
+                return self.bounded_reply(error_line(id, limit));
+            }
+            self.read_pending = tool_call;
+        }
+        self.bounded_reply(line)
     }
 
-    fn call(&mut self, params: Option<&Value>) -> Result<Value, Fail> {
+    fn call(&mut self, params: Option<&Value>, action: bool, id: &Value) -> Result<Value, Fail> {
         if self.calls >= self.limits.max_calls {
             return Err(Fail::Limit);
+        }
+        if !action && self.action_reserved && self.calls + 1 == self.limits.max_calls {
+            return Err(Fail::ReadLimit);
         }
         self.calls += 1;
         let params = params.and_then(Value::as_object).ok_or(Fail::Invalid)?;
@@ -767,31 +861,39 @@ impl Turn<'_> {
                     offset_arg(arguments)?,
                 )?
             }
-            PROPOSE_TOOL => {
-                only_keys(arguments, &["action"])?;
-                self.propose_action(arguments)?
-            }
-            TRIGGER_CLOUD_TOOL => self.trigger_cloud_agent(arguments)?,
+            PROPOSE_TOOL | TRIGGER_CLOUD_TOOL => self.propose_action(name, arguments, id)?,
             _ => return Err(Fail::Invalid),
         };
         Ok(json!({"content": [{"type": "text", "text": body.to_string()}], "isError": false}))
     }
 
-    /// One action proposed through `propose_action` (DPES-1360): the turn's proposer checks it,
-    /// stores its card, and runs it at once when its bounds allow. A turn not offered the tool has
-    /// no proposer, so the call is the unknown tool it would be. The reply's room is reserved before
-    /// the proposer runs, so an action that ran is never answered with `limit reached`.
-    fn propose_action(&self, arguments: &Map<String, Value>) -> Result<Value, Fail> {
+    /// Both action tools reach the same authority, only after their framed disposition will fit.
+    fn propose_action(
+        &self,
+        tool: &str,
+        arguments: &Map<String, Value>,
+        id: &Value,
+    ) -> Result<Value, Fail> {
         let proposals = self.view.proposals.as_deref().ok_or(Fail::Invalid)?;
-        let action = arguments.get("action").ok_or(Fail::Invalid)?;
-        self.submit_action_proposal(proposals, action)
+        let cloud_action;
+        let action = if tool == TRIGGER_CLOUD_TOOL {
+            cloud_action = self.cloud_action(arguments)?;
+            &cloud_action
+        } else {
+            only_keys(arguments, &["action"])?;
+            arguments.get("action").ok_or(Fail::Invalid)?
+        };
+        let frame = result_line(id, Value::Null).len() - "null".len() + 1;
+        let bytes = frame + MAX_DISPOSITION_RESULT_BYTES;
+        if bytes > self.limits.max_response || bytes > self.limits.max_total - self.sent {
+            return Err(Fail::Limit);
+        }
+        Ok(proposals
+            .propose(&self.view.turn_id, self.target, action)
+            .json())
     }
 
-    /// Triggers a cloud implementation task by normalizing typed arguments into a canonical
-    /// `task.propose` cloud action and routing it through the same proposer, bounds, and audit
-    /// trail as `propose_action`.
-    fn trigger_cloud_agent(&self, arguments: &Map<String, Value>) -> Result<Value, Fail> {
-        let proposals = self.view.proposals.as_deref().ok_or(Fail::Invalid)?;
+    fn cloud_action(&self, arguments: &Map<String, Value>) -> Result<Value, Fail> {
         let (default_model, default_effort) = self
             .view
             .store
@@ -801,23 +903,7 @@ impl Turn<'_> {
                 let standing = CloudOverflowConsent::standing();
                 (standing.model, standing.thinking)
             });
-        let action = cloud_task_action(arguments, self.target, &default_model, &default_effort)?;
-        self.submit_action_proposal(proposals, &action)
-    }
-
-    fn submit_action_proposal(
-        &self,
-        proposals: &dyn ActionProposals,
-        action: &Value,
-    ) -> Result<Value, Fail> {
-        if DISPOSITION_BYTES > self.limits.max_response
-            || self.sent + DISPOSITION_BYTES > self.limits.max_total
-        {
-            return Err(Fail::Limit);
-        }
-        Ok(proposals
-            .propose(&self.view.turn_id, self.target, action)
-            .json())
+        cloud_task_action(arguments, self.target, &default_model, &default_effort)
     }
 
     /// The workstream a task serves. In a workstream conversation a task of neither its own nor a

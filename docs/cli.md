@@ -77,6 +77,8 @@ unset -f cloud_work
 
 Run these with the same `--data-dir` as your daemon. The `result` command prints the report as JSON text and the package digest used by `save`. The save directory must already exist; the command never replaces or opens a file. Package checks establish integrity and report structure, not that the report's claims are true.
 
+On Windows, saving holds the directory and its parents open to prevent replacement until the complete private file is published. The final rename stays in that directory and refuses to overwrite an existing file.
+
 Keep the receipt to check status or inspect the result later. In Desktop, copy the run reference to reopen that run after starting another. If submission is unconfirmed, keep the same draft and preview for a retry; don't preview again just to retry. A CLI submit that knows the run ID but cannot confirm its start prints a receipt and exits with code 2. No part of this flow creates a Git checkout or pushes to a forge.
 
 ## Inspect and review
