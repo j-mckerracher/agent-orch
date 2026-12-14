@@ -211,6 +211,26 @@ impl Client {
         )
     }
 
+    /// `tasks.force_stop`: attempts to kill processes linked to a local run, or waits for a cloud stop confirmation.
+    pub fn tasks_force_stop(
+        &mut self,
+        task_id: &str,
+        idempotency_key: &str,
+    ) -> Result<Value, IpcError> {
+        self.stream
+            .set_timeouts(self.io_timeout.max(Duration::from_secs(480)))
+            .map_err(|_| IpcError::Operation)?;
+        let result = self.call_feature(
+            Capability::Tasks,
+            "tasks.force_stop",
+            json!({"task_id": task_id, "idempotency_key": idempotency_key}),
+        );
+        self.stream
+            .set_timeouts(self.io_timeout)
+            .map_err(|_| IpcError::Operation)?;
+        result
+    }
+
     /// `cloud.submit`: creates the run, uploads its source, and starts it. The daemon answers only
     /// after the upload, so use a client from `connect_with_timeout` with a timeout above
     /// `DEFAULT_IO_TIMEOUT`. A lost answer is safe to retry with the same `request_uuid`.

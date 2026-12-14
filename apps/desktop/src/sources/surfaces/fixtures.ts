@@ -470,6 +470,8 @@ function activitySource(ctx: Ctx): ActivitySource {
       ),
     simulatePauseDispatch: () => Promise.resolve(receipt("D11", envelope, ctx, counter, "pause of dispatch")),
     simulateStop: (taskId) => Promise.resolve(receipt("D11", envelope, ctx, counter, `stop of ${taskId}`)),
+    simulateForceStop: (taskId, proof) =>
+      Promise.resolve(receipt("D11", envelope, ctx, counter, `force stop of ${taskId} (${proof})`)),
   };
 }
 

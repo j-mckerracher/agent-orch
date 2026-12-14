@@ -11,6 +11,7 @@ use orchestrator_core::authorization::ActionKind;
 use orchestrator_core::contract::{
     AutonomyPolicy, DeliveryPolicy, ExecutionTarget, TaskContract, TaskKind, VerificationPolicy,
 };
+use orchestrator_core::force_stop::{ForceStopProof, UnconfirmedReason};
 use orchestrator_core::landing::{CheckState, PrState};
 use orchestrator_core::records::Project;
 use orchestrator_core::task::{Attempt, AttemptState, Session, SessionState, TaskEvent};
@@ -527,6 +528,43 @@ fn timeline_keeps_unknown_kinds_with_empty_detail() {
             unknown.detail
         );
     }
+}
+
+#[test]
+fn timeline_keeps_the_force_stop_intent_and_its_closed_outcome() {
+    let (_dir, _db_path, store) = new_store();
+    let contract = task_contract(TASK);
+    store
+        .create(&contract, &assignment_for(&contract))
+        .expect("create task");
+
+    store
+        .append_force_stop_requested(TASK)
+        .expect("journal intent");
+    store
+        .append_force_stop_outcome(
+            TASK,
+            &ForceStopProof::unconfirmed(
+                UnconfirmedReason::CloudStopPending,
+                "cancel_requested".to_owned(),
+            ),
+        )
+        .expect("journal outcome");
+
+    let timeline = task_timeline(&store, TASK).expect("project timeline");
+    let kinds: Vec<&str> = timeline.iter().map(|entry| entry.kind.as_str()).collect();
+    assert_eq!(
+        kinds,
+        ["task.force_stop_requested", "task.force_stop_unconfirmed"]
+    );
+    assert_eq!(
+        timeline[1].detail.get("reason"),
+        Some(&json!("cloud_stop_pending"))
+    );
+    assert_eq!(
+        timeline[1].detail.get("state"),
+        Some(&json!("cancel_requested"))
+    );
 }
 
 #[test]

@@ -288,7 +288,8 @@ fn read_run(client: &Client, reference: &WorkReference) -> Result<RemoteRun> {
     Ok(run)
 }
 
-pub(crate) fn safe_state(state: &str) -> &'static str {
+/// Restricts a service state to the known protocol states before showing or storing it.
+pub fn safe_state(state: &str) -> &'static str {
     match state {
         "awaiting_upload" => "awaiting_upload",
         "queued" => "queued",

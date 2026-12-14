@@ -6,6 +6,7 @@ import { DaemonError } from "../../daemon/errors";
 import { createFixtureSources } from "../../sources/fixtures";
 import { createFixtureSurfaces } from "../../sources/surfaces/fixtures";
 import { FakeDaemon, StubRpcError, mkApproval, mkEvent, mkTask } from "../../test/fakeDaemon";
+import { fakeQueueSnapshot } from "../../test/queueSnapshot";
 import { REPO, connected } from "../../test/render";
 import { createServices } from "../createServices";
 import { DEFAULT_ROUTE } from "../router";
@@ -55,6 +56,14 @@ function liveDaemon() {
   ];
   fake.approvals = [mkApproval("a1", "t1"), mkApproval("a2", "t2", "approved")];
   return fake;
+}
+
+function runningCloudTask(id: string) {
+  return mkTask(id, REPO, {
+    state: "Running",
+    placement: "cloud",
+    cloud_run: { run_id: `run-${id}`, started_at: null, outcome_unknown: false, orchestrator: "daemon" },
+  });
 }
 
 afterEach(() => {
@@ -461,6 +470,153 @@ describe("live mode", () => {
     await waitFor(() => expect(within(panel).getByTestId("activity-notice")).toHaveTextContent(
       "Stop request acknowledged; the daemon now records t1 as Canceled.",
     ));
+  });
+
+  it("offers Force stop only for Running local or started placed cloud tasks", async () => {
+    const fake = liveDaemon();
+    fake.tasks.push(
+      runningCloudTask("t4"),
+      mkTask("t5", REPO, { state: "Verifying" }),
+      mkTask("t6", REPO, { state: "Running", placement: "cloud" }),
+      mkTask("t7", REPO, { state: "Running", placement: "unknown" }),
+      mkTask("t8", REPO, { state: "Running" }),
+    );
+    fake.stub("queue.snapshot", () => {
+      const snapshot = fakeQueueSnapshot(fake.tasks, fake.queue);
+      return {
+        ...snapshot,
+        running: snapshot.running.map((entry) => entry.task_id === "t8" ? { ...entry, placement: undefined } : entry),
+      };
+    });
+    const { panel } = await mountPanel(fake);
+    await within(panel).findByTestId("activity-task-t1");
+    expect(within(panel).getAllByRole("button", { name: /^Force stop / })).toEqual([
+      within(panel).getByRole("button", { name: /^Force stop objective of t1/ }),
+      within(panel).getByRole("button", { name: /^Force stop objective of t4/ }),
+    ]);
+    expect(within(panel).getByRole("button", { name: /^Stop objective of t8/ })).toBeEnabled();
+  });
+
+  it("disables Force stop without the tasks capability", async () => {
+    const fake = new FakeDaemon();
+    fake.capabilitiesOverride = ["projects", "approvals", "events", "queue"];
+    fake.projects = [{ id: REPO }];
+    fake.tasks = [mkTask("t1", REPO, { state: "Running" })];
+    const { panel } = await mountPanel(fake);
+    const row = await within(panel).findByTestId("activity-task-t1");
+    expect(within(row).getByRole("button", { name: /^Force stop / })).toBeDisabled();
+  });
+
+  it("targets verified local processes only after confirmation and reports that some may remain", async () => {
+    const fake = liveDaemon();
+    fake.stub("tasks.force_stop", () => ({
+      task: fake.tasks[0],
+      outcome: { proof: "unconfirmed", reason: "local_stop_unverified" },
+      audit_recorded: true,
+    }));
+    const { panel, user } = await mountPanel(fake);
+    await user.click(await within(panel).findByRole("button", { name: /^Force stop objective of t1/ }));
+    expect(within(panel).getByText(/Force stop targets verified processes linked to this task. Some processes may remain/)).toBeInTheDocument();
+    await user.click(within(panel).getByRole("button", { name: "Keep" }));
+    expect(fake.callsTo("tasks.force_stop")).toHaveLength(0);
+    expect(within(panel).getByRole("button", { name: /^Force stop objective of t1/ })).toHaveFocus();
+
+    await user.click(within(panel).getByRole("button", { name: /^Force stop objective of t1/ }));
+    fake.delayNext("tasks.force_stop", 150);
+    await user.click(within(panel).getByRole("button", { name: "Confirm force stop" }));
+    const row = within(panel).getByTestId("activity-task-t1");
+    expect(within(row).getByRole("button", { name: "Confirm force stop" })).toHaveAttribute("aria-busy", "true");
+    expect(within(row).getByText("Force stopping…")).toBeInTheDocument();
+    await waitFor(() => expect(fake.callsTo("tasks.force_stop")).toHaveLength(1));
+    expect(fake.callsTo("tasks.cancel")).toHaveLength(0);
+    expect(fake.callsTo("tasks.force_stop")[0].params).toMatchObject({ task_id: "t1" });
+    const notice = await within(row).findByText(/Some may still be running/);
+    expect(notice).toHaveTextContent("Force stop is not confirmed.");
+    expect(notice.closest(".ps-notice")).toHaveClass("ps-notice-warn");
+  });
+
+  it("warns before asking the cloud platform to end a run and reports missing confirmation honestly", async () => {
+    const fake = liveDaemon();
+    fake.tasks[0] = runningCloudTask("t1");
+    fake.stub("tasks.force_stop", () => ({
+      task: fake.tasks[0],
+      outcome: { proof: "unconfirmed", reason: "cloud_stop_pending", detail: "cancel_requested" },
+      audit_recorded: true,
+    }));
+    const { panel, user } = await mountPanel(fake);
+    await user.click(await within(panel).findByRole("button", { name: /^Force stop objective of t1/ }));
+    expect(
+      within(panel).getByText(
+        "Force stop asks the cloud platform to end this run and waits for confirmation. Unsaved work may be lost.",
+      ),
+    ).toBeInTheDocument();
+    await user.click(within(panel).getByRole("button", { name: "Confirm force stop" }));
+    const notice = await within(panel).findByText(/Force stop is not confirmed/);
+    expect(notice).toHaveTextContent("The service reports: cancel_requested.");
+    expect(notice).toHaveTextContent("The task is Running.");
+    expect(notice.textContent).not.toMatch(/stopped/i);
+    expect(notice.closest(".ps-notice")).toHaveClass("ps-notice-warn");
+  });
+
+  it("allows stopping another row while a cloud force stop is pending", async () => {
+    const fake = liveDaemon();
+    fake.tasks[0] = runningCloudTask("t1");
+    fake.delayNext("tasks.force_stop", 1200);
+    fake.stub("tasks.force_stop", () => ({
+      task: fake.tasks[0],
+      outcome: { proof: "unconfirmed", reason: "cloud_stop_pending" },
+      audit_recorded: true,
+    }));
+    const { panel, user } = await mountPanel(fake);
+    const localRow = await within(panel).findByTestId("activity-task-t2");
+    await user.click(await within(panel).findByRole("button", { name: /^Force stop objective of t1/ }));
+    await user.click(within(panel).getByRole("button", { name: "Confirm force stop" }));
+    await user.click(within(localRow).getByRole("button", { name: /^Stop / }));
+    const confirmStop = within(localRow).getByRole("button", { name: "Confirm stop" });
+    expect(confirmStop).toHaveFocus();
+    await user.click(confirmStop);
+    expect(within(panel).getByRole("button", { name: "Confirm force stop" })).toHaveAttribute("aria-busy", "true");
+    await waitFor(() => expect(fake.callsTo("tasks.cancel")[0]?.params).toMatchObject({ task_id: "t2" }));
+    const localNotice = await within(panel).findByTestId("activity-notice");
+    await waitFor(() => expect(localNotice).toHaveTextContent("the daemon now records t2 as Canceled"));
+    expect(within(panel).getByText("Force stopping…")).toBeInTheDocument();
+    const cloudRow = within(panel).getByTestId("activity-task-t1");
+    expect(await within(cloudRow).findByText(/Force stop is not confirmed/)).toBeInTheDocument();
+    expect(localNotice).toHaveFocus();
+  });
+
+  it("keeps the cloud proof visible and retries an unrecorded audit with the same request", async () => {
+    const fake = liveDaemon();
+    fake.tasks[0] = runningCloudTask("t1");
+    let auditRecorded = false;
+    fake.stub("tasks.force_stop", () => {
+      fake.tasks[0] = { ...fake.tasks[0], state: "Cancelled" };
+      return {
+        task: fake.tasks[0],
+        outcome: { proof: "cloud_cancelled" },
+        audit_recorded: auditRecorded,
+      };
+    });
+    const { panel, user } = await mountPanel(fake);
+    await user.click(await within(panel).findByRole("button", { name: /^Force stop objective of t1/ }));
+    await user.click(within(panel).getByRole("button", { name: "Confirm force stop" }));
+    const notice = await within(panel).findByText(/could not be recorded in the audit trail/);
+    expect(notice).toHaveTextContent("The cloud service confirmed the run cancelled.");
+    expect(notice.closest(".ps-notice")).toHaveClass("ps-notice-warn");
+    auditRecorded = true;
+    await user.click(within(panel).getByRole("button", { name: "Retry audit" }));
+    await waitFor(() => expect(fake.callsTo("tasks.force_stop")).toHaveLength(2));
+    expect(fake.callsTo("tasks.force_stop")[1].params).toEqual(fake.callsTo("tasks.force_stop")[0].params);
+    await waitFor(() => expect(within(panel).queryByText(/could not be recorded in the audit trail/)).not.toBeInTheDocument());
+    expect(await within(panel).findByText(/The cloud service confirmed the run cancelled/)).toBeInTheDocument();
+  });
+
+  it("tells an older daemon's operator that Force stop is unsupported", async () => {
+    const fake = liveDaemon();
+    const { panel, user } = await mountPanel(fake);
+    await user.click(await within(panel).findByRole("button", { name: /^Force stop objective of t1/ }));
+    await user.click(within(panel).getByRole("button", { name: "Confirm force stop" }));
+    expect(await within(panel).findByRole("alert")).toHaveTextContent("This daemon does not support Force stop. Update MCAO.");
   });
 
   it("stops a Verifying task through tasks.cancel", async () => {

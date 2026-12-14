@@ -31,7 +31,11 @@ export class IdempotencyTracker {
 
   /** Clears the scope only while it still holds `key`, so an older call's success cannot clear a newer key. */
   settleKey(scope: string, key: string): void {
-    if (this.entries.get(scope)?.key === key) this.entries.delete(scope);
+    if (this.isCurrent(scope, key)) this.entries.delete(scope);
+  }
+
+  isCurrent(scope: string, key: string): boolean {
+    return this.entries.get(scope)?.key === key;
   }
 
   /** Whether a retry of this scope would reuse an earlier key. */

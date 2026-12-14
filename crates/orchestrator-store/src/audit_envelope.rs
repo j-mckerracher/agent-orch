@@ -15,7 +15,7 @@ use orchestrator_core::contract::TaskContract;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-use crate::TaskDurableEvent;
+use crate::{TaskDurableEvent, FORCE_STOP_PROVED, FORCE_STOP_REQUESTED, FORCE_STOP_UNCONFIRMED};
 
 /// Schema identifier carried by every session-scoped projected event.
 pub const SCHEMA: &str = "mcao.siem.event/v1";
@@ -392,6 +392,9 @@ fn task_kind_mapping(kind: &str) -> Option<(&'static str, &'static str)> {
             Some(("supervision", "not_applicable"))
         }
         "approval.rejected" | "approval.refused" => Some(("supervision", "rejected")),
+        FORCE_STOP_REQUESTED => Some(("supervision", "not_applicable")),
+        FORCE_STOP_PROVED => Some(("supervision", "success")),
+        FORCE_STOP_UNCONFIRMED => Some(("supervision", "failure")),
         "policy.changed" | "task.stalled" | "task.relaunch_requested" => {
             Some(("supervision", "not_applicable"))
         }

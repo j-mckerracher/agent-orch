@@ -4,12 +4,15 @@
 //! A page is bounded so a slow subscriber cannot retain unbounded memory.
 //! Updated: 2026-11-08T17:19:10+00:00.
 
+use orchestrator_core::force_stop::ForceStopProof;
 use orchestrator_core::task::AuditEvent;
-use serde_json::Value;
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use sqlx::Row;
 
 use crate::audit_chain::{link_record, ChainedRecord};
 use crate::audit_sanitize::durable_payload;
+use crate::sqlite_ops::validate_task_id;
 use crate::{SqliteStore, StoreError};
 
 const MAX_EVENT_PAGE: usize = 1024;
@@ -126,11 +129,12 @@ impl SqliteStore {
             .fetch_all(&pool)
             .await?;
             if rows.is_empty() {
-                let exists =
-                    sqlx::query_scalar::<_, bool>("SELECT EXISTS (SELECT 1 FROM tasks WHERE id = ?)")
-                        .bind(&task_id)
-                        .fetch_one(&pool)
-                        .await?;
+                let exists = sqlx::query_scalar::<_, bool>(
+                    "SELECT EXISTS (SELECT 1 FROM tasks WHERE id = ?)",
+                )
+                .bind(&task_id)
+                .fetch_one(&pool)
+                .await?;
                 if !exists {
                     return Err(StoreError::NotFound(task_id));
                 }
@@ -332,6 +336,204 @@ impl SqliteStore {
             .await?;
             Ok(())
         })
+    }
+}
+
+/// A person's force stop, journaled before any signal or cloud call. Not an agent's act: only a user reaches it.
+pub const FORCE_STOP_REQUESTED: &str = "task.force_stop_requested";
+/// A force stop confirmed as cancelled by the cloud service.
+pub const FORCE_STOP_PROVED: &str = "task.force_stop_proved";
+/// A force stop without proof, including a best-effort local kill. It does not settle the task.
+pub const FORCE_STOP_UNCONFIRMED: &str = "task.force_stop_unconfirmed";
+
+impl SqliteStore {
+    /// Journals that a person asked to force stop `task_id`. The caller sends no signal and makes no cloud call
+    /// unless this succeeds.
+    pub fn append_force_stop_requested(&self, task_id: &str) -> Result<(), StoreError> {
+        self.append_force_stop_event(task_id, FORCE_STOP_REQUESTED, json!({}))
+    }
+
+    /// Records a cached force-stop proof exactly once. If the journal write fails, the cached proof
+    /// stays recoverable and the next call with the same key can retry only the audit write.
+    pub fn record_force_stop_audit(
+        &self,
+        task_id: &str,
+        key: &str,
+        proof: &ForceStopProof,
+        pending: &Value,
+        recorded: &Value,
+    ) -> Result<(), StoreError> {
+        validate_task_id(task_id)?;
+        let proof = proof.clone();
+        let (task_id, key) = (task_id.to_owned(), key.to_owned());
+        let pending = serde_json::to_string(pending)?;
+        let recorded = serde_json::to_string(recorded)?;
+        self.call(move |pool| async move {
+            let mut transaction = pool.begin_with("BEGIN IMMEDIATE").await?;
+            let updated = sqlx::query(
+                "UPDATE idempotency_records SET result = ? \
+                 WHERE key = ? AND method = 'tasks.force_stop' AND result = ?",
+            )
+            .bind(&recorded)
+            .bind(&key)
+            .bind(&pending)
+            .execute(&mut *transaction)
+            .await?;
+            if updated.rows_affected() == 1 {
+                append_force_stop_proof_once(&mut transaction, &task_id, &key, &proof).await?;
+                transaction.commit().await?;
+                return Ok(());
+            }
+            let current: Option<String> = sqlx::query_scalar(
+                "SELECT result FROM idempotency_records \
+                 WHERE key = ? AND method = 'tasks.force_stop' AND result IS NOT NULL",
+            )
+            .bind(key)
+            .fetch_optional(&mut *transaction)
+            .await?;
+            if current.as_deref() == Some(recorded.as_str()) {
+                transaction.commit().await?;
+                Ok(())
+            } else {
+                Err(StoreError::IdempotencyConflict)
+            }
+        })
+    }
+
+    /// Records proof independently when the started request could not finish its RPC receipt.
+    pub fn journal_force_stop_proof(
+        &self,
+        task_id: &str,
+        key: &str,
+        fingerprint: &str,
+        proof: &ForceStopProof,
+    ) -> Result<(), StoreError> {
+        validate_task_id(task_id)?;
+        let (task_id, key, proof) = (task_id.to_owned(), key.to_owned(), proof.clone());
+        let fingerprint = fingerprint.to_owned();
+        self.call(move |pool| async move {
+            let mut transaction = pool.begin_with("BEGIN IMMEDIATE").await?;
+            let claimed = sqlx::query_scalar::<_, bool>(
+                "SELECT EXISTS(SELECT 1 FROM idempotency_records \
+                 WHERE key = ? AND method = 'tasks.force_stop' AND fingerprint = ?)",
+            )
+            .bind(&key)
+            .bind(&fingerprint)
+            .fetch_one(&mut *transaction)
+            .await?;
+            if !claimed {
+                return Err(StoreError::IdempotencyConflict);
+            }
+            append_force_stop_proof_once(&mut transaction, &task_id, &key, &proof).await?;
+            transaction.commit().await?;
+            Ok(())
+        })
+    }
+
+    /// Recovers already-journaled proof after the caller validates the unfinished RPC claim.
+    pub fn lookup_force_stop_proof(
+        &self,
+        task_id: &str,
+        key: &str,
+    ) -> Result<Option<ForceStopProof>, StoreError> {
+        validate_task_id(task_id)?;
+        let (task_id, dedupe_key) = (task_id.to_owned(), force_stop_dedupe_key(key));
+        self.call_read(move |pool| async move {
+            let mut connection = pool.acquire().await?;
+            find_force_stop_proof(&mut connection, &task_id, &dedupe_key).await
+        })
+    }
+
+    /// Journals a force-stop proof independently of an RPC receipt.
+    pub fn append_force_stop_outcome(
+        &self,
+        task_id: &str,
+        proof: &ForceStopProof,
+    ) -> Result<(), StoreError> {
+        let (kind, payload) = force_stop_outcome_event(proof);
+        self.append_force_stop_event(task_id, kind, payload)
+    }
+
+    fn append_force_stop_event(
+        &self,
+        task_id: &str,
+        kind: &'static str,
+        mut payload: Value,
+    ) -> Result<(), StoreError> {
+        validate_task_id(task_id)?;
+        payload["actor_kind"] = json!("user");
+        let task_id = task_id.to_owned();
+        self.call(move |pool| async move {
+            let mut transaction = pool.begin_with("BEGIN IMMEDIATE").await?;
+            append_durable_event(&mut transaction, &task_id, None, kind, &payload).await?;
+            transaction.commit().await?;
+            Ok(())
+        })
+    }
+}
+
+fn force_stop_dedupe_key(key: &str) -> String {
+    // The receipt key is globally unique; keep the caller's raw key out of the audit trail.
+    format!("force-stop:{:x}", Sha256::digest(key.as_bytes()))
+}
+
+async fn find_force_stop_proof(
+    connection: &mut sqlx::SqliteConnection,
+    task_id: &str,
+    dedupe_key: &str,
+) -> Result<Option<ForceStopProof>, StoreError> {
+    let payload: Option<String> = sqlx::query_scalar(
+        "SELECT payload FROM durable_events WHERE task_id = ? AND kind IN (?, ?) \
+         AND json_extract(payload, '$.dedupe_key') = ? LIMIT 1",
+    )
+    .bind(task_id)
+    .bind(FORCE_STOP_PROVED)
+    .bind(FORCE_STOP_UNCONFIRMED)
+    .bind(dedupe_key)
+    .fetch_optional(connection)
+    .await?;
+    let Some(payload) = payload else {
+        return Ok(None);
+    };
+    let payload: Value = serde_json::from_str(&payload)?;
+    Ok(Some(serde_json::from_value(json!({
+        "proof": payload["outcome"],
+        "reason": payload["reason"],
+        "detail": payload["state"],
+    }))?))
+}
+
+async fn append_force_stop_proof_once(
+    transaction: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    task_id: &str,
+    key: &str,
+    proof: &ForceStopProof,
+) -> Result<(), StoreError> {
+    let dedupe_key = force_stop_dedupe_key(key);
+    if let Some(stored) = find_force_stop_proof(transaction, task_id, &dedupe_key).await? {
+        return if stored == *proof {
+            Ok(())
+        } else {
+            Err(StoreError::IdempotencyConflict)
+        };
+    }
+    let (kind, mut payload) = force_stop_outcome_event(proof);
+    payload["actor_kind"] = json!("user");
+    payload["dedupe_key"] = json!(dedupe_key);
+    append_durable_event(transaction, task_id, None, kind, &payload).await
+}
+
+fn force_stop_outcome_event(proof: &ForceStopProof) -> (&'static str, Value) {
+    let mut payload = json!({"outcome": proof.code()});
+    match proof {
+        ForceStopProof::Unconfirmed { reason, detail } => {
+            payload["reason"] = json!(reason.code());
+            if let Some(detail) = detail {
+                payload["state"] = json!(detail);
+            }
+            (FORCE_STOP_UNCONFIRMED, payload)
+        }
+        ForceStopProof::CloudCancelled => (FORCE_STOP_PROVED, payload),
     }
 }
 

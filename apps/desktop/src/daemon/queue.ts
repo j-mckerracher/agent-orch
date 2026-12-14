@@ -18,6 +18,8 @@ export interface QueueRunningEntry {
   project_id: string;
   agent: string;
   stalled?: TaskStallWire | null;
+  /** Older daemons omit placement. Do not treat the display fallback as evidence for Force stop. */
+  placementReported?: true;
   /** DPES-1296. Where the entry runs. A cloud entry holds no local worker slot. Absent or null is local. */
   placement: Placement;
 }
@@ -131,6 +133,7 @@ export function parseQueueSnapshot(value: unknown): QueueSnapshotWire {
         project_id: text(entry.project_id, "running.project_id"),
         agent: text(entry.agent, "running.agent"),
         ...(stalled ? { stalled } : {}),
+        ...(entry.placement !== undefined ? { placementReported: true } : {}),
         placement: parsePlacement(entry),
       };
     }),

@@ -2784,3 +2784,23 @@ export interface SkillInstallWire {
 export interface SkillUninstallWire {
   removed: SkillRootRefWire;
 }
+
+export type ForceStopUnconfirmedReason =
+  | "identity_unverifiable"
+  | "kill_survivors"
+  | "local_stop_unverified"
+  | "owner_not_live"
+  | "cloud_stop_pending"
+  | "cloud_unreachable";
+
+/** Only `cloud_cancelled` proves termination; an unconfirmed outcome may still change task state. */
+export type ForceStopOutcome =
+  | { proof: "cloud_cancelled" }
+  | { proof: "unconfirmed"; reason: ForceStopUnconfirmedReason; detail?: string };
+
+/** `tasks.force_stop` result: current task state, stop proof, and whether the outcome was journaled. */
+export interface ForceStopResult {
+  task: TaskRecord;
+  outcome: ForceStopOutcome;
+  audit_recorded: boolean;
+}

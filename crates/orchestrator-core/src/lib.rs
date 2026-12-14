@@ -26,6 +26,7 @@ pub mod cli_permission;
 pub mod contract;
 pub mod decomposition;
 pub mod execution_guard;
+pub mod force_stop;
 pub mod identity;
 pub mod interval;
 pub mod knowledge;

@@ -110,7 +110,7 @@ const VERIFICATION_SHUTDOWN_WAIT: Duration = Duration::from_secs(2);
 /// How long shutdown waits for supervisor threads after their processes are stopped.
 const SHUTDOWN_WORKER_WAIT: Duration = Duration::from_secs(5);
 /// SIGTERM grace for one session's process tree before it is SIGKILLed.
-const SESSION_STOP_GRACE: Duration = Duration::from_secs(3);
+pub(crate) const SESSION_STOP_GRACE: Duration = Duration::from_secs(3);
 /// SIGTERM grace for a finished verification's leftover descendants.
 const VERIFICATION_SWEEP_GRACE: Duration = Duration::from_secs(1);
 const CLAUDE_AGENT: &str = "claude-code";

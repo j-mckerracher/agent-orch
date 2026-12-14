@@ -438,6 +438,90 @@ describe("AppData", () => {
     expect(!result.ok && result.error.kind).toBe("disconnected");
   });
 
+  it("waits past the default request timeout for force stop on a separate connection", async () => {
+    const fake = new FakeDaemon();
+    fake.tasks = [mkTask("task-1", "/repo")];
+    fake.stub("tasks.force_stop", () => ({
+      task: fake.tasks[0],
+      outcome: { proof: "cloud_cancelled" },
+      audit_recorded: true,
+    }));
+    const { connection, data } = setup(fake);
+    connection.start();
+    await until(() => status(connection) === "connected");
+    fake.delayNext("tasks.force_stop", 150);
+    const result = await data.forceStopTask("task-1");
+    expect(result.ok && result.value.outcome).toEqual({ proof: "cloud_cancelled" });
+    expect(fake.callsTo("tasks.force_stop")[0]!.params).toMatchObject({ task_id: "task-1" });
+    expect((fake.callsTo("tasks.force_stop")[0]!.params as { idempotency_key?: string }).idempotency_key).toEqual(
+      expect.any(String),
+    );
+  });
+
+  it.each(["message", "steer", "next run"] as const)("retires a force stop key on %s", async (change) => {
+    const fake = new FakeDaemon();
+    fake.tasks = [mkTask("task-1", "/repo", { state: "Running" })];
+    fake.stub("tasks.force_stop", () => ({
+      task: fake.tasks[0],
+      outcome: { proof: "unconfirmed", reason: "local_stop_unverified" },
+      audit_recorded: false,
+    }));
+    const { connection, data } = setup(fake);
+    connection.start();
+    await until(() => data.getSnapshot().tasks.status === "ready");
+    const first = await data.forceStopTask("task-1");
+    if (!first.ok || !first.value.auditRetry) throw new Error("Missing audit retry key");
+
+    if (change === "message") {
+      fake.tasks[0].state = "Cancelled";
+      expect((await data.messageTask("task-1", "Run again")).ok).toBe(true);
+    } else if (change === "steer") {
+      expect((await data.steerTask("task-1", "Run again")).ok).toBe(true);
+    } else {
+      fake.tasks[0] = {
+        ...fake.tasks[0],
+        attempts: [{ id: "new-attempt", task_id: "task-1", attempt_number: 2, state: "Running" }],
+      };
+      await data.refreshAll();
+      await until(() => data.getSnapshot().tasks.data?.[0]?.attempts.at(-1)?.id === "new-attempt");
+    }
+
+    expect((await data.forceStopTask("task-1", first.value.auditRetry)).ok).toBe(false);
+    expect(fake.callsTo("tasks.force_stop")).toHaveLength(1);
+    expect((await data.forceStopTask("task-1")).ok).toBe(true);
+    expect(fake.callsTo("tasks.force_stop")[1]!.params).not.toEqual(fake.callsTo("tasks.force_stop")[0]!.params);
+  });
+
+  it("does not send an audit retry to a different journal", async () => {
+    const fake = new FakeDaemon();
+    fake.tasks = [mkTask("task-1", "/repo")];
+    fake.stub("tasks.force_stop", () => ({
+      task: fake.tasks[0],
+      outcome: { proof: "cloud_cancelled" },
+      audit_recorded: false,
+    }));
+    const { connection, data } = setup(fake);
+    connection.start();
+    await until(() => status(connection) === "connected");
+    const first = await data.forceStopTask("task-1");
+    if (!first.ok || !first.value.auditRetry) throw new Error("Missing audit retry key");
+
+    fake.journalEpoch = "epoch-2";
+    expect((await data.forceStopTask("task-1", first.value.auditRetry)).ok).toBe(false);
+    expect(fake.callsTo("tasks.force_stop")).toHaveLength(1);
+  });
+
+  it("refuses a force stop outcome the app does not know", async () => {
+    const fake = new FakeDaemon();
+    fake.tasks = [mkTask("task-1", "/repo")];
+    fake.stub("tasks.force_stop", () => ({ task: fake.tasks[0], outcome: { proof: "vibes" } }));
+    const { connection, data } = setup(fake);
+    connection.start();
+    await until(() => status(connection) === "connected");
+    const result = await data.forceStopTask("task-1");
+    expect(!result.ok && result.error.kind).toBe("protocol");
+  });
+
   it("cancels a task with an idempotency key and refreshes", async () => {
     const fake = new FakeDaemon();
     fake.tasks = [mkTask("task-1", "/repo")];

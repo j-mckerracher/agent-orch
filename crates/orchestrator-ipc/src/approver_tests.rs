@@ -647,6 +647,7 @@ fn the_user_only_list_is_exactly_the_reviewed_set() {
             "tasks.steer",
             "tasks.recover",
             "tasks.force_start",
+            "tasks.force_stop",
             "sessions.attach",
             "sessions.detach",
             "sessions.steer",
@@ -692,6 +693,10 @@ fn the_user_only_list_is_exactly_the_reviewed_set() {
     assert_eq!(method_capability("tasks.recover"), Some(Capability::Tasks));
     assert_eq!(
         method_capability("tasks.force_start"),
+        Some(Capability::Tasks)
+    );
+    assert_eq!(
+        method_capability("tasks.force_stop"),
         Some(Capability::Tasks)
     );
     for method in [

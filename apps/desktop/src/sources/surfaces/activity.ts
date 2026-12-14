@@ -235,6 +235,7 @@ function snapshotOf(reading: Reading, at: Observation): ActivitySnapshot {
 
   const running: QueueEntry[] = snapshot.running.map((entry) => {
     const task = byId.get(entry.task_id);
+    const cloudRunId = task?.cloud_run?.run_id;
     return {
       taskId: entry.task_id,
       projectId: entry.project_id,
@@ -244,6 +245,9 @@ function snapshotOf(reading: Reading, at: Observation): ActivitySnapshot {
       waiting: null,
       ...(entry.stalled ? { stalled: { forMs: entry.stalled.for_ms } } : {}),
       placement: entry.placement,
+      forceStopAvailable: entry.placement.kind === "cloud"
+        ? typeof cloudRunId === "string" && cloudRunId.length > 0
+        : entry.placement.kind === "local" && entry.placementReported === true,
     };
   });
   // Verifying tasks hold no slot, so the snapshot omits them; they are still active work.
@@ -400,5 +404,6 @@ export function createDerivedActivity(connection: ConnectionManager, now: () => 
     },
     simulatePauseDispatch: () => Promise.reject(fixtureOnly("pause of dispatch")),
     simulateStop: () => Promise.reject(fixtureOnly("stop")),
+    simulateForceStop: () => Promise.reject(fixtureOnly("force stop")),
   };
 }

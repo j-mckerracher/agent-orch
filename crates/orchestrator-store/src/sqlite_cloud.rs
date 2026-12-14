@@ -1083,16 +1083,32 @@ impl SqliteStore {
 
     /// Settles a placed task's user-requested cancel: `Running -> Cancelled`, with its running attempt cancelled in the
     /// same transaction (DPES-1296).
-    pub fn cancel_placed_run(&self, task_id: &str, reason: &str) -> Result<AuditEvent, StoreError> {
+    pub fn cancel_placed_run(
+        &self,
+        task_id: &str,
+        run_id: &str,
+        reason: &str,
+    ) -> Result<AuditEvent, StoreError> {
         let task_id = task_id.to_owned();
-        let fields = [("reason", reason.to_owned())];
+        let run_id = run_id.to_owned();
+        let reason = reason.to_owned();
         self.call(move |pool| async move {
-            let borrowed: Vec<(&str, &str)> = fields
-                .iter()
-                .map(|(key, value)| (*key, value.as_str()))
-                .collect();
+            let fields = [("reason", reason.as_str()), ("run_id", run_id.as_str())];
             let mut transaction = pool.begin_with("BEGIN IMMEDIATE").await?;
             require_cloud_task(&mut transaction, &task_id).await?;
+            let matches: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM cloud_requests WHERE task_id = ? AND run_id = ?)",
+            )
+            .bind(&task_id)
+            .bind(&run_id)
+            .fetch_one(&mut *transaction)
+            .await?;
+            if !matches {
+                return Err(StoreError::RecordNotFound {
+                    entity: "cloud_run",
+                    id: run_id,
+                });
+            }
             if let Some(attempt_id) = running_attempt_id(&mut transaction, &task_id).await? {
                 update_attempt_state_in(
                     &mut transaction,
@@ -1106,11 +1122,27 @@ impl SqliteStore {
                 &mut transaction,
                 &task_id,
                 TaskEvent::CancellationConfirmed,
-                &borrowed,
+                &fields,
             )
             .await?;
             transaction.commit().await?;
             Ok(audit)
+        })
+    }
+
+    /// Reads the exact run's confirmation even after its cloud request row is swept.
+    pub fn placed_run_is_cancelled(&self, task_id: &str, run_id: &str) -> Result<bool, StoreError> {
+        let (task_id, run_id) = (task_id.to_owned(), run_id.to_owned());
+        self.call(move |pool| async move {
+            Ok(sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM durable_events WHERE task_id = ? AND kind = 'task.transition' \
+                 AND json_extract(payload, '$.audit') = 'TaskCancelled' \
+                 AND json_extract(payload, '$.run_id') = ?)",
+            )
+            .bind(task_id)
+            .bind(run_id)
+            .fetch_one(&pool)
+            .await?)
         })
     }
 

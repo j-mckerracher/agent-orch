@@ -54,6 +54,7 @@ const METHOD_CAPABILITY: Record<string, Capability> = {
   "tasks.get": "tasks",
   "tasks.recent_events": "tasks",
   "tasks.cancel": "tasks",
+  "tasks.force_stop": "tasks",
   "tasks.archive": "tasks",
   "tasks.discard": "tasks",
   "tasks.force_start": "tasks",

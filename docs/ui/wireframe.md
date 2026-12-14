@@ -370,6 +370,7 @@ Screen mapping tables describe the accepted M5 data source and status. Candidate
 | OX-B6d | "$ known cost · Estimates separate" | Usage in activity panel | none | missing | D12 | M7-06 |
 | OX-B6e | "Pause new dispatch" | Disabled with reason in live mode | none (no pause contract) | missing | D11 | none yet |
 | OX-B6f | "Stop" menu | Per-task stop only | `tasks.cancel` (per task) | existing (per task) / missing (stop-all) | D11 | M7-12 |
+| OX-B6i | "Force stop" button beside "Stop" on an eligible Running queue row, with its own confirmation | Local stops are best effort. Cloud stops wait for the service to confirm cancellation. The result shows the current task state, explains an unconfirmed stop, and warns if the outcome could not be recorded. | `tasks.force_stop` (`task`, `outcome`, `audit_recorded`), user-only | added by DPES-940 | D11 | DPES-940 |
 | OX-B6g | "Queue settings · Budget · Enforcement acknowledgments" | Disabled with reason | none | missing; deferred | D11, D12 | none yet |
 | OX-B6h | "System Usage" meters inside the panel | Same data as OX-A9 | none | missing | D13 | M7-04, M7-17 |
 

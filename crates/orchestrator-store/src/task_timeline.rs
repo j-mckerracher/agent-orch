@@ -9,6 +9,7 @@
 //! map rather than refused.
 
 use orchestrator_core::execution_guard;
+use orchestrator_core::force_stop::UnconfirmedReason;
 use serde_json::{Map, Value};
 use sqlx::sqlite::SqliteRow;
 use sqlx::Row;
@@ -123,6 +124,9 @@ fn is_known_kind(kind: &str) -> bool {
             | "task.note"
             | "task.report_ready"
             | "task.stalled"
+            | "task.force_stop_requested"
+            | "task.force_stop_proved"
+            | "task.force_stop_unconfirmed"
             | "attempt.created"
             | "attempt.state_changed"
             | "session.created"
@@ -185,6 +189,7 @@ fn closed_reason_codes(kind: &str) -> &'static [&'static str] {
     match kind {
         "approval.refused" => REFUSAL_CODES,
         "task.transition" => &[execution_guard::AWAITING_SETTLEMENT],
+        "task.force_stop_unconfirmed" => &UnconfirmedReason::CODES,
         _ => &[],
     }
 }

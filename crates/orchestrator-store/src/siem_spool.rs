@@ -28,14 +28,16 @@ use crate::audit_envelope::{
     is_activity_row, project_activity, ActorType, ProjectionError, TrustedContext, WriterFields,
 };
 use crate::audit_identity::LOCAL_USER;
-use crate::sqlite_events::{journal_rows_after, JournalRow};
+use crate::sqlite_events::{
+    journal_rows_after, JournalRow, FORCE_STOP_PROVED, FORCE_STOP_REQUESTED, FORCE_STOP_UNCONFIRMED,
+};
 use crate::{SqliteStore, StoreError, TaskDurableEvent};
 
 /// Journal rows walked per transaction, so a backlog never holds the write lock for long.
 const PROJECT_PAGE: i64 = 500;
 /// Actor for lifecycle transitions the daemon performs without a user.
 const DAEMON_ACTOR_ID: &str = "mcao-daemon";
-/// The one journal kind a user performs, attributed to the resolved identity.
+/// A journal kind only a user can perform, attributed to the resolved identity.
 const MANUAL_RELEASE_KIND: &str = "cancellation.owner_manually_released";
 /// Size of the writability probe's inline payload: fits in a leaf cell (forcing a leaf split when
 /// the leaf page is nearly full) without spilling immediately to a single overflow page.
@@ -771,17 +773,19 @@ fn journaled_actor(row: &TaskDurableEvent) -> Option<JournaledActor> {
     }
 }
 
-/// Who performed a journaled row. The daemon's local account decides approvals, so its decisions carry
-/// the home's trusted pseudonym. The requests and supersessions it files under the same policy are
-/// recorded by the daemon. An agent request names the agent. Every other row is recorded by the daemon,
-/// and no raw approver name is emitted.
+/// Local-account decisions and user-only requests carry the home's trusted pseudonym.
+/// Daemon activity and agent requests keep their respective actors.
 fn actor_for(row: &TaskDurableEvent, context: &TrustedContext) -> (ActorType, String) {
     match (
         row.kind.as_str(),
         journaled_actor(row),
         context.identity.as_ref(),
     ) {
-        (MANUAL_RELEASE_KIND, _, Some(identity))
+        (
+            MANUAL_RELEASE_KIND | FORCE_STOP_REQUESTED | FORCE_STOP_PROVED | FORCE_STOP_UNCONFIRMED,
+            _,
+            Some(identity),
+        )
         | (_, Some(JournaledActor::LocalAccount), Some(identity)) => {
             (ActorType::User, identity.user_id.clone())
         }
@@ -1665,6 +1669,45 @@ mod tests {
             actor_of("approval.approved"),
             json!({"type": "user", "id": USER_ID})
         );
+    }
+
+    #[test]
+    fn force_stop_events_spool_under_the_trusted_user_identity() {
+        use orchestrator_core::force_stop::{ForceStopProof, UnconfirmedReason};
+
+        let dir = TempDir::new().expect("temporary data directory");
+        let store = open(&dir.path().join("store.sqlite"));
+        seed_project(&store);
+        seed_running_session(&store, "task-a", "session-a");
+        store.append_force_stop_requested("task-a").unwrap();
+        store
+            .append_force_stop_outcome("task-a", &ForceStopProof::CloudCancelled)
+            .unwrap();
+        store
+            .append_force_stop_outcome(
+                "task-a",
+                &ForceStopProof::unconfirmed(UnconfirmedReason::OwnerNotLive, None),
+            )
+            .unwrap();
+
+        store.siem_project_pending(&context(), KEY_ID).unwrap();
+        let records = store.siem_unacked(1000, usize::MAX).unwrap();
+        assert_chain(&records);
+        let events: Vec<_> = records
+            .iter()
+            .map(stored_json)
+            .map(|record| record["data"].clone())
+            .filter(|event| {
+                event["event"]
+                    .as_str()
+                    .is_some_and(|kind| kind.starts_with("task.force_stop_"))
+            })
+            .collect();
+        assert_eq!(events.len(), 3);
+        for event in events {
+            assert_eq!(event["task_id"], "task-a");
+            assert_eq!(event["actor"], json!({"type": "user", "id": USER_ID}));
+        }
     }
 
     fn delivery_approval(kind: ActionKind, digest: u8) -> ApprovalAction {

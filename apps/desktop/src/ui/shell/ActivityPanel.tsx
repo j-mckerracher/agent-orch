@@ -16,9 +16,8 @@
  *   only when the daemon sends none. Dispatch order, pause, stop-all and queue settings have no daemon
  *   support: fixture mode labels them PLACEHOLDER; live mode omits the budget line until the daemon
  *   reports one and disables the controls with a visible note.
- * - The only real mutation is per-task Stop = `AppData.cancelTask` (`tasks.cancel`). It needs a
- *   live connection with the `tasks` capability, refuses `fixture:` ids, and asks for
- *   confirmation. Fixture rows use the source's simulated stop and never reach the daemon.
+ * - Per-task Stop and Force stop need a live connection with the `tasks` capability and ask for confirmation.
+ *   Fixture rows use simulated stop and never reach the daemon.
  *
  * Layout: the shell's activity column sits beside main on the Workspace route (stacked above main at 960 px and
  * below). A "Workspace activity" disclosure button (attention count, `aria-expanded`/`aria-controls`) controls the
@@ -32,7 +31,9 @@
  */
 import { useEffect, useId, useRef, useState } from "react";
 import { isFixtureId } from "../../daemon/api";
-import { stallText } from "../format";
+import type { ForceStopAuditRetry } from "../../daemon/appData";
+import { isMissingFeature } from "../../daemon/errors";
+import { forceStopMessage, stallText } from "../format";
 import { notOk, observation } from "../../sources/surfaces/result";
 import type {
   ActivitySnapshot,
@@ -49,9 +50,8 @@ import { heldSets } from "../../sources/surfaces/holds";
 import { basename, canCancel, decisionCountText, openQuestions, pendingDecisionCount, pendingProposals, stateLabel } from "../format";
 import { getCachedValue, setCachedValue, useGate, useServices, useStore, useSurface } from "../services";
 import { Badge, Button, Disclosure, Pill, type Tone } from "../theme";
-import { ActionStatus, type Action, type Outcome } from "../action";
+import { ActionStatus, useKeyedActions, type Action, type KeyedActions, type Outcome } from "../action";
 import { failureText } from "../widgets";
-import { useLastingAction } from "../lastingAction";
 import { NavLink } from "./NavLink";
 import { agentDisplayName } from "../../daemon/agentDisplayNames";
 import { formatAge, ResourceStrip } from "./ResourceStrip";
@@ -160,11 +160,27 @@ interface StopControl {
   /** Null when stopping is allowed. */
   blockedReason: string | null;
   describedBy: string;
-  /** The one stop in flight or last settled. It shows beside `target`'s row, or at the card top once that row has left. */
-  action: Action;
-  target: string | null;
+  actionFor: KeyedActions<string>["actionFor"];
   /** Runs the stop for one task and resolves when its result is set. */
   run: (taskId: string) => Promise<void>;
+  /** Same, escalated: the force stop of one Running task. */
+  runForce: (taskId: string) => Promise<void>;
+}
+
+const FORCE_CONFIRM_LOCAL = "Force stop targets verified processes linked to this task. Some processes may remain. Unsaved work may be lost.";
+const FORCE_CONFIRM_CLOUD =
+  "Force stop asks the cloud platform to end this run and waits for confirmation. Unsaved work may be lost.";
+
+function UnlistedStopStatus({ action }: { action: Action }) {
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (action.state.phase === "done" && document.activeElement === document.body) ref.current?.focus();
+  }, [action.state.phase]);
+  return (
+    <div ref={ref} tabIndex={-1} className="activity-note" data-testid="activity-notice">
+      <ActionStatus action={action} />
+    </div>
+  );
 }
 
 /**
@@ -182,24 +198,36 @@ function QueueRow({
   isNext: boolean;
   linkToAgent?: boolean;
 }) {
-  const [confirming, setConfirming] = useState(false);
+  const [confirming, setConfirming] = useState<"stop" | "force" | null>(null);
+  const opener = useRef<"stop" | "force">("stop");
   const stopId = useId();
+  const forceId = useId();
+  const forceNoteId = useId();
   const confirmId = useId();
   const reasonId = useId();
-  const settled = useRef(false);
+  const returnFocus = useRef(false);
   // Keyboard focus follows the swap between Stop and its confirmation buttons.
   useEffect(() => {
     if (confirming) document.getElementById(confirmId)?.focus();
-    else if (settled.current) document.getElementById(stopId)?.focus();
-  }, [confirming, confirmId, stopId]);
+    else if (returnFocus.current) {
+      returnFocus.current = false;
+      (document.getElementById(opener.current === "force" ? forceId : stopId) ?? document.getElementById(stopId))?.focus();
+    }
+  }, [confirming, confirmId, stopId, forceId]);
 
   const waiting = entry.waiting && entry.placement?.kind !== "cloud" ? WAITING_LABEL[entry.waiting.reason] : null;
   const label = `${entry.objective} (${entry.taskId})`;
-  const mine = stop.target === entry.taskId;
+  const action = stop.actionFor(entry.taskId);
+  const forceable = entry.state === "Running" && entry.forceStopAvailable === true;
+  const forcing = confirming === "force";
+  const ask = (kind: "stop" | "force") => {
+    opener.current = kind;
+    setConfirming(kind);
+  };
   const cancelReason = canCancel(entry.state) ? null : `The task is ${stateLabel(entry.state)}; it can no longer be canceled.`;
   return (
     <li className="activity-row" data-testid={`activity-task-${entry.taskId}`}>
-      <details className="activity-item" open={mine && stop.action.state.phase !== "idle" ? true : undefined}>
+      <details className="activity-item" open={action.state.phase !== "idle" ? true : undefined}>
         <summary>
           <Pill tone={entry.state === "Running" || entry.state === "Verifying" ? "info" : "neutral"}>{stateLabel(entry.state)}</Pill>
           <span className="activity-item-title">{entry.objective}</span>
@@ -222,27 +250,34 @@ function QueueRow({
           {entry.placement && <PlacementNote placement={entry.placement} state={entry.state} />}
           {entry.waiting?.nextStep && <span className="activity-row-meta">Next step: {entry.waiting.nextStep}</span>}
           {cancelReason && <span id={reasonId} className="activity-row-meta">{cancelReason}</span>}
+          {forcing && (
+            <span id={forceNoteId} className="activity-row-meta">
+              {entry.placement?.kind === "cloud" ? FORCE_CONFIRM_CLOUD : FORCE_CONFIRM_LOCAL}
+            </span>
+          )}
           {confirming ? (
-            <div className="activity-row-actions" role="group" aria-label={`Confirm stop of ${label}`}>
+            <div className="activity-row-actions" role="group" aria-label={`Confirm ${forcing ? "force stop" : "stop"} of ${label}`}>
               <Button
                 id={confirmId}
                 variant="danger"
-                pending={mine && stop.action.pending}
-                disabled={stop.action.pending && !mine}
+                aria-describedby={forcing ? forceNoteId : undefined}
+                pending={action.pending}
+                disabled={stop.blockedReason !== null || (forcing ? !forceable : cancelReason !== null)}
                 onClick={async () => {
-                  await stop.run(entry.taskId);
-                  settled.current = true;
-                  setConfirming(false);
+                  await (forcing ? stop.runForce : stop.run)(entry.taskId);
+                  returnFocus.current = document.activeElement === document.body ||
+                    document.activeElement === document.getElementById(confirmId);
+                  setConfirming(null);
                 }}
               >
-                Confirm stop
+                {forcing ? "Confirm force stop" : "Confirm stop"}
               </Button>
               <Button
                 variant="quiet"
-                disabled={stop.action.pending}
+                disabled={action.pending}
                 onClick={() => {
-                  settled.current = true;
-                  setConfirming(false);
+                  returnFocus.current = true;
+                  setConfirming(null);
                 }}
               >
                 Keep
@@ -265,14 +300,26 @@ function QueueRow({
                 variant="danger"
                 aria-label={`Stop ${label}`}
                 aria-describedby={stop.blockedReason ? stop.describedBy : cancelReason ? reasonId : undefined}
-                disabled={stop.blockedReason !== null || cancelReason !== null}
-                onClick={() => setConfirming(true)}
+                disabled={stop.blockedReason !== null || cancelReason !== null || action.pending}
+                onClick={() => ask("stop")}
               >
                 Stop
               </Button>
+              {forceable && (
+                <Button
+                  id={forceId}
+                  variant="danger"
+                  aria-label={`Force stop ${label}`}
+                  aria-describedby={stop.blockedReason ? stop.describedBy : undefined}
+                  disabled={stop.blockedReason !== null || action.pending}
+                  onClick={() => ask("force")}
+                >
+                  Force stop
+                </Button>
+              )}
             </div>
           )}
-          {mine && <ActionStatus action={stop.action} />}
+          {action.state.phase !== "idle" && <ActionStatus action={action} />}
         </div>
       </details>
     </li>
@@ -344,10 +391,7 @@ export function ActivityPanel() {
   const appData = useStore(data);
   const gate = useGate();
   const stopNoteId = useId();
-  const [stopTarget, setStopTarget] = useState<string | null>(null);
-  const stopAction = useLastingAction();
-  const stopFallbackRef = useRef<HTMLDivElement>(null);
-  const focusFallbackOnSettle = useRef(false);
+  const stopActions = useKeyedActions<string>({ lasting: true });
   const [pauseNonce, setPauseNonce] = useState(0);
   useEffect(() => {
     const onPauseChanged = () => setPauseNonce((n) => n + 1);
@@ -425,14 +469,7 @@ export function ActivityPanel() {
   // A cloud-placed task has no local start position, so it is listed in its own group, not Up next.
   const cloudEntries = queued.filter((e) => e.placement?.kind === "cloud");
   const unclassifiedEntries = queued.filter((e) => !waitingEntries.includes(e) && !upNextEntries.includes(e) && !cloudEntries.includes(e));
-  // A stop's result sits beside its row while the row is listed; the card top takes it once the row has left.
-  const stopRowListed = stopTarget !== null && [...runningAll, ...queued].some((entry) => entry.taskId === stopTarget);
-  useEffect(() => {
-    if (stopAction.state.phase !== "done" || !focusFallbackOnSettle.current || stopRowListed) return;
-    focusFallbackOnSettle.current = false;
-    // Focus stays where the person put it; only a focus the removed row dropped to the body moves to the result.
-    if (document.activeElement === document.body) stopFallbackRef.current?.focus();
-  }, [stopAction.state.phase, stopRowListed]);
+  const listedTaskIds = new Set([...runningAll, ...queued].map((entry) => entry.taskId));
 
   const stopBlockedReason = fixture
     ? null
@@ -451,17 +488,48 @@ export function ActivityPanel() {
       text: `Stop request acknowledged; the daemon now records ${taskId} as ${stateLabel(result.value.state)}. This is not proof that any process has stopped.`,
     };
   };
-  const stopRun = (taskId: string) => {
-    setStopTarget(taskId);
-    focusFallbackOnSettle.current = true;
-    return stopAction.run("Stopping…", () => stopOutcome(taskId));
+  const forceStopOutcome = async (
+    taskId: string,
+    audit?: { retry: ForceStopAuditRetry; warning: string },
+  ): Promise<Outcome> => {
+    if (fixture) return { kind: "fixture", text: (await source.simulateForceStop(taskId, "unconfirmed")).notice };
+    if (isFixtureId(taskId)) return { kind: "failed", text: "Sample tasks cannot be stopped." };
+    const retryAudit = (retry: ForceStopAuditRetry, warning: string) => ({
+      label: "Retry audit",
+      run: () => { void stopActions.run(taskId, "Recording the audit outcome…", () => forceStopOutcome(taskId, { retry, warning })); },
+    });
+    const result = await data.forceStopTask(taskId, audit?.retry);
+    if (!result.ok) {
+      if (audit) {
+        return {
+          kind: "committed",
+          text: audit.warning,
+          ...(result.error.kind !== "conflict" ? { followUp: retryAudit(audit.retry, audit.warning) } : {}),
+        };
+      }
+      return {
+        kind: result.error.committed ? "committed" : "failed",
+        retryable: false,
+        text: isMissingFeature(result.error)
+          ? "This daemon does not support Force stop. Update MCAO."
+          : failureText("Force stopping the task", result.error),
+      };
+    }
+    const { outcome, task, audit_recorded: auditRecorded, auditRetry } = result.value;
+    const message = forceStopMessage(outcome, task.state);
+    const text = auditRecorded ? message : `${message} The outcome could not be recorded in the audit trail.`;
+    return {
+      kind: outcome.proof === "unconfirmed" || !auditRecorded ? "committed" : "saved",
+      text,
+      ...(auditRetry ? { followUp: retryAudit(auditRetry, text) } : {}),
+    };
   };
   const stop: StopControl = {
     blockedReason: stopBlockedReason,
     describedBy: stopNoteId,
-    action: stopAction,
-    target: stopTarget,
-    run: stopRun,
+    actionFor: stopActions.actionFor,
+    run: (taskId) => stopActions.run(taskId, "Stopping…", () => stopOutcome(taskId)),
+    runForce: (taskId) => stopActions.run(taskId, "Force stopping…", () => forceStopOutcome(taskId)),
   };
   // The badge uses the same pending-decision count (approvals plus proposed actions) as the Review nav and top
   // bar, so the three cannot disagree. Fixture mode has no AppData list, so it shows "—" rather than a sample number.
@@ -552,11 +620,9 @@ export function ActivityPanel() {
             Stop is disabled: {stopBlockedReason}
           </p>
         )}
-        {stopTarget !== null && !stopRowListed && stopAction.state.phase !== "idle" && (
-          <div ref={stopFallbackRef} tabIndex={-1} className="activity-note" data-testid="activity-notice">
-            <ActionStatus action={stopAction} />
-          </div>
-        )}
+        {[...stopActions.keys].filter((taskId) => !listedTaskIds.has(taskId)).map((taskId) => (
+          <UnlistedStopStatus key={taskId} action={stopActions.actionFor(taskId)} />
+        ))}
 
         {snapshot?.cloud?.waitReason === "cloud_sign_in_required" && snapshot.cloud.queued > 0 && (
           <div className="activity-blocked" role="alert" data-testid="activity-cloud-sign-in">

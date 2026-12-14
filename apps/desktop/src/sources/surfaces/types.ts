@@ -40,6 +40,7 @@
 import type { ApprovalState, CheckSignInResponse, CliDurationCode, CopilotSignInRecord, DeliveryPolicy, EffectivePolicyChoice, EffectivePolicyResult, KnowledgeOwner, LoadMeterName, LoginResponse, QuestionStance, SkillSummary, TaskKind, TaskState } from "../../daemon/types";
 import type { UsageTokenWarningsWire } from "../../daemon/usageWire";
 import type { Placement } from "../../daemon/placement";
+import type { ForceStopOutcome } from "../../daemon/types";
 import type { Provenance, SimulatedReceipt, SourceId } from "../types";
 
 export type { KnowledgeOwner, Provenance, SimulatedReceipt, SourceId };
@@ -624,6 +625,8 @@ export interface QueueEntry {
   stalled?: TaskStall | null;
   /** Where the entry runs. Absent means local; a cloud entry holds no local worker slot. */
   placement?: Placement;
+  /** The daemon reported a running local task or a placed run that has already started. */
+  forceStopAvailable?: boolean;
 }
 export type AttentionPriority = "P1" | "P2" | "unknown";
 export interface AttentionItem {
@@ -665,6 +668,7 @@ export interface ActivitySource {
   /** Fixture only. Real stopping is `tasks.cancel` on the task screen; no global pause exists. */
   simulatePauseDispatch(): Promise<SurfaceReceipt>;
   simulateStop(taskId: string): Promise<SurfaceReceipt>;
+  simulateForceStop(taskId: string, proof: ForceStopOutcome["proof"]): Promise<SurfaceReceipt>;
 }
 
 // D12 -- UsageSource. The live adapter (`surfaces/usageLive.ts`) reads `usage.summary`.

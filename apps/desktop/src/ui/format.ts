@@ -1,4 +1,4 @@
-import type { Approval, Session, SessionEntry, TaskAssignmentWire, TaskRecord, TaskState, VerificationPolicy, WaitingOnWire } from "../daemon/types";
+import type { Approval, ForceStopOutcome, Session, SessionEntry, TaskAssignmentWire, TaskRecord, TaskState, VerificationPolicy, WaitingOnWire } from "../daemon/types";
 import { NO_HELD, type HeldSets } from "../sources/surfaces/holds";
 import type { TaskStall } from "../sources/surfaces/types";
 import type { TaskFilter } from "./router";
@@ -112,6 +112,33 @@ export const CANCELLABLE_STATES: ReadonlySet<TaskState> = new Set([
 
 export function canCancel(state: TaskState): boolean {
   return CANCELLABLE_STATES.has(state);
+}
+
+const UNCONFIRMED_TEXT: Record<Extract<ForceStopOutcome, { proof: "unconfirmed" }>["reason"], string> = {
+  identity_unverifiable: "The agent's process could not be verified, so there is no proof it ended.",
+  kill_survivors: "Some of the agent's processes were still alive after the attempt.",
+  local_stop_unverified: "Force stop could not confirm that all local processes ended. Some may still be running.",
+  owner_not_live: "The daemon could not verify a live cancellation owner, so it could not confirm the agent ended.",
+  cloud_stop_pending: "The cloud service has not confirmed the run cancelled.",
+  cloud_unreachable: "The cloud service could not complete the request.",
+};
+
+/** What a force stop proved, in words. An unconfirmed outcome never claims the task stopped. */
+export function forceStopMessage(outcome: ForceStopOutcome, taskState: TaskState): string {
+  const state = `The task is ${stateLabel(taskState)}.`;
+  switch (outcome.proof) {
+    case "cloud_cancelled":
+      return `The cloud service confirmed the run cancelled. ${state}`;
+    case "unconfirmed":
+      return [
+        "Force stop is not confirmed.",
+        UNCONFIRMED_TEXT[outcome.reason],
+        outcome.detail ? `The service reports: ${outcome.detail}.` : null,
+        state,
+      ]
+        .filter(Boolean)
+        .join(" ");
+  }
 }
 
 /** `tasks.archive` takes only finished tasks; any other state is refused with Conflict. */

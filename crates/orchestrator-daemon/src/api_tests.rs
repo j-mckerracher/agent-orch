@@ -112,9 +112,20 @@ struct TestChild(std::process::Child);
 #[cfg(unix)]
 impl TestChild {
     fn spawn_process_group() -> (Self, orchestrator_core::identity::ProcessIdentity) {
+        Self::spawn_marked_process_group(None)
+    }
+
+    fn spawn_marked_process_group(
+        marker: Option<&orchestrator_runtime::process_tree::RunMarker>,
+    ) -> (Self, orchestrator_core::identity::ProcessIdentity) {
+        use orchestrator_runtime::process_tree::RUN_MARKER_ENV;
         use std::os::unix::process::CommandExt;
 
-        let child = std::process::Command::new("/bin/sleep")
+        let mut command = std::process::Command::new("/bin/sleep");
+        if let Some(marker) = marker {
+            command.env(RUN_MARKER_ENV, marker.as_str());
+        }
+        let child = command
             .arg("30")
             .process_group(0)
             .spawn()
@@ -1543,4 +1554,216 @@ fn tasks_list_returns_newest_created_tasks_first() {
         .collect();
 
     assert_eq!(listed, vec![third, second, first]);
+}
+
+#[cfg(unix)]
+fn running_task_with_live_owner(api: &DaemonApi, task_id: &str) -> TestChild {
+    running_task_recording(api, task_id, true, |identity| identity)
+}
+
+#[cfg(unix)]
+fn running_task_recording(
+    api: &DaemonApi,
+    task_id: &str,
+    mark_test_process: bool,
+    recorded: impl FnOnce(
+        orchestrator_core::identity::ProcessIdentity,
+    ) -> orchestrator_core::identity::ProcessIdentity,
+) -> TestChild {
+    use orchestrator_runtime::process_tree::RunMarker;
+    use orchestrator_store::CancellationOwner;
+
+    create_running_task(api, task_id);
+    let marker = RunMarker::new_unique();
+    let (child, identity) =
+        TestChild::spawn_marked_process_group(mark_test_process.then_some(&marker));
+    api.store
+        .record_session_identity_with_marker(
+            task_id,
+            "session-1",
+            &recorded(identity),
+            Some(marker.as_str()),
+        )
+        .unwrap();
+    let owner = CancellationOwner::new(
+        task_id.into(),
+        "attempt-1".into(),
+        "session-1".into(),
+        "0123456789abcdef0123456789abcdef".into(),
+    )
+    .unwrap()
+    .with_exact_process_identity(
+        orchestrator_runtime::reconcile::capture_exact_process_identity(child.0.id()).unwrap(),
+    );
+    api.store.register_cancellation_owner(&owner).unwrap();
+    child
+}
+
+fn force_stop_kinds(api: &DaemonApi) -> Vec<String> {
+    api.store
+        .stream_events_after(0, 100)
+        .unwrap()
+        .into_iter()
+        .map(|event| event.kind)
+        .filter(|kind| kind.starts_with("task.force_stop"))
+        .collect()
+}
+
+#[cfg(unix)]
+#[test]
+fn force_stop_kills_the_recorded_process_and_leaves_settling_to_the_run_owner() {
+    use orchestrator_core::task::TaskState;
+
+    let (_directory, api) = new_api();
+    register_project(&api);
+    let task_id = "force-stop-live";
+    let mut child = running_task_with_live_owner(&api, task_id);
+
+    let answer = api
+        .dispatch(
+            "tasks.force_stop",
+            json!({"task_id": task_id, "idempotency_key": "force-stop-live"}),
+        )
+        .unwrap();
+
+    assert_eq!(
+        answer["outcome"],
+        json!({"proof": "unconfirmed", "reason": "local_stop_unverified"})
+    );
+    assert_eq!(answer["task"]["state"], "Running");
+    assert!(!child.is_running());
+    assert_eq!(api.store.get(task_id).unwrap().state, TaskState::Running);
+    assert_eq!(
+        force_stop_kinds(&api),
+        ["task.force_stop_requested", "task.force_stop_unconfirmed"]
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn force_stop_replays_the_first_answer_without_signalling_again() {
+    let (_directory, api) = new_api();
+    register_project(&api);
+    let task_id = "force-stop-replay";
+    let _child = running_task_with_live_owner(&api, task_id);
+    let params = json!({"task_id": task_id, "idempotency_key": "force-stop-replay"});
+
+    let first = api.dispatch("tasks.force_stop", params.clone()).unwrap();
+    let second = api.dispatch("tasks.force_stop", params).unwrap();
+
+    assert_eq!(first, second);
+    assert_eq!(force_stop_kinds(&api).len(), 2);
+}
+
+#[cfg(unix)]
+#[test]
+fn force_stop_never_signals_a_process_whose_identity_no_longer_matches() {
+    let (_directory, api) = new_api();
+    register_project(&api);
+    let task_id = "force-stop-reused-pid";
+    let mut child = running_task_recording(&api, task_id, false, |mut identity| {
+        identity.start_time_micros = Some(1);
+        identity
+    });
+
+    let answer = api
+        .dispatch(
+            "tasks.force_stop",
+            json!({"task_id": task_id, "idempotency_key": "force-stop-reused-pid"}),
+        )
+        .unwrap();
+
+    assert_eq!(answer["outcome"]["proof"], "unconfirmed");
+    assert_eq!(answer["outcome"]["reason"], "identity_unverifiable");
+    assert!(child.is_running());
+    assert_eq!(
+        force_stop_kinds(&api),
+        ["task.force_stop_requested", "task.force_stop_unconfirmed"]
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn force_stop_without_a_live_owner_is_unconfirmed_and_signals_nothing() {
+    use orchestrator_core::task::TaskState;
+
+    let (_directory, api) = new_api();
+    register_project(&api);
+    let task_id = "force-stop-no-owner";
+    create_running_task(&api, task_id);
+    let (mut child, identity) = TestChild::spawn_process_group();
+    api.store
+        .record_session_identity(task_id, "session-1", &identity)
+        .unwrap();
+
+    let answer = api
+        .dispatch(
+            "tasks.force_stop",
+            json!({"task_id": task_id, "idempotency_key": "force-stop-no-owner"}),
+        )
+        .unwrap();
+
+    assert_eq!(answer["outcome"]["proof"], "unconfirmed");
+    assert_eq!(answer["outcome"]["reason"], "owner_not_live");
+    assert!(child.is_running());
+    assert_eq!(api.store.get(task_id).unwrap().state, TaskState::Running);
+}
+
+#[test]
+fn force_stop_of_a_task_that_is_not_running_conflicts_and_journals_nothing() {
+    let (_directory, api) = new_api();
+    register_project(&api);
+    let queued = api
+        .dispatch("tasks.submit", submit_params("force-stop-queued", "Queued"))
+        .unwrap()["contract"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    let result = api.dispatch(
+        "tasks.force_stop",
+        json!({"task_id": queued, "idempotency_key": "force-stop-queued"}),
+    );
+
+    assert!(matches!(result, Err(RpcError::Conflict)), "{result:?}");
+    assert!(force_stop_kinds(&api).is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn force_stop_does_not_signal_when_its_intent_cannot_be_journaled() {
+    use sqlx::Connection;
+
+    let (directory, api) = new_api();
+    register_project(&api);
+    let task_id = "force-stop-intent-refused";
+    let mut child = running_task_with_live_owner(&api, task_id);
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let options = sqlx::sqlite::SqliteConnectOptions::new()
+            .filename(directory.path().join("store.sqlite"));
+        let mut connection = sqlx::SqliteConnection::connect_with(&options)
+            .await
+            .unwrap();
+        sqlx::query(
+            "CREATE TRIGGER refuse_force_stop_intent BEFORE INSERT ON durable_events \
+             WHEN NEW.kind = 'task.force_stop_requested' \
+             BEGIN SELECT RAISE(ABORT, 'refused'); END",
+        )
+        .execute(&mut connection)
+        .await
+        .unwrap();
+    });
+
+    let result = api.dispatch(
+        "tasks.force_stop",
+        json!({"task_id": task_id, "idempotency_key": "force-stop-intent-refused"}),
+    );
+
+    assert!(result.is_err(), "{result:?}");
+    assert!(child.is_running());
+    assert!(force_stop_kinds(&api).is_empty());
 }

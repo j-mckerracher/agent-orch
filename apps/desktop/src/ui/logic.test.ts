@@ -1,11 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { emptySubmitDraft, type SubmitDraft } from "./drafts";
-import { TASK_STATES, assignmentText, canArchive, canCancel, decisionCountText, evidenceText, matchesFilter, pendingDecisionCount, pendingProposals, shortDigest, taskBucket } from "./format";
+import { TASK_STATES, assignmentText, canArchive, canCancel, decisionCountText, evidenceText, forceStopMessage, matchesFilter, pendingDecisionCount, pendingProposals, shortDigest, taskBucket } from "./format";
 import { RouterStore, formatRoute, parseRoute, type Route } from "./router";
 import { buildSubmission } from "./submission";
 import { NO_HELD } from "../sources/surfaces/holds";
 import { mkApproval, mkTask } from "../test/fakeDaemon";
-import type { TaskAssignmentWire } from "../daemon/types";
+import type { ForceStopOutcome, TaskAssignmentWire } from "../daemon/types";
 
 const draft = (patch: Partial<SubmitDraft> = {}): SubmitDraft => ({
   ...emptySubmitDraft(),
@@ -244,5 +244,43 @@ describe("evidenceText and shortDigest", () => {
 
   it("leaves a value without an algorithm prefix whole", () => {
     expect(shortDigest("abcdef")).toBe("abcdef");
+  });
+});
+
+describe("forceStopMessage", () => {
+  const unconfirmed: ForceStopOutcome[] = (
+    ["identity_unverifiable", "kill_survivors", "owner_not_live", "cloud_stop_pending", "cloud_unreachable"] as const
+  ).map((reason) => ({ proof: "unconfirmed", reason }));
+
+  it.each(unconfirmed.map((outcome) => [outcome.proof === "unconfirmed" ? outcome.reason : "", outcome] as const))(
+    "never claims the task stopped when %s",
+    (_reason, outcome) => {
+      const text = forceStopMessage(outcome, "Running");
+      expect(text).toMatch(/not confirmed/);
+      expect(text).not.toMatch(/stopped/i);
+      expect(text).toContain("The task is Running.");
+    },
+  );
+
+  it("shows the observed cloud status", () => {
+    expect(forceStopMessage({ proof: "unconfirmed", reason: "cloud_stop_pending", detail: "cancel_requested" }, "Running")).toContain(
+      "The service reports: cancel_requested.",
+    );
+  });
+
+  it("does not mistake an unavailable cancellation owner for an absent agent", () => {
+    const text = forceStopMessage({ proof: "unconfirmed", reason: "owner_not_live" }, "Running");
+    expect(text).toContain("cancellation owner");
+    expect(text).not.toContain("Nothing is running");
+  });
+
+  it("says the service confirmed the run cancelled", () => {
+    expect(forceStopMessage({ proof: "cloud_cancelled" }, "Cancelled")).toMatch(/^The cloud service confirmed the run cancelled\./);
+  });
+
+  it("reports local termination as unconfirmed even when the task state is Canceled", () => {
+    const text = forceStopMessage({ proof: "unconfirmed", reason: "local_stop_unverified" }, "Cancelled");
+    expect(text).toContain("Some may still be running.");
+    expect(text).toContain("The task is Canceled.");
   });
 });

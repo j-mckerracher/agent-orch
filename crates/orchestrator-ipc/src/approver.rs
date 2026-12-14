@@ -93,6 +93,9 @@ impl ApproverSecret {
 /// `tasks.force_start` is the user's word that a queued task starts now, past the worker caps
 /// and the load gate that exist to protect the machine, so only the user's app may say it.
 ///
+/// `tasks.force_stop` (DPES-940) kills a running agent's whole process tree, or asks the cloud
+/// service again to stop a placed run. Only the person may escalate a Stop, never an agent.
+///
 /// The four `decisions.*` methods (DPES-1108 phase 3) are the user's own decisions: only
 /// the user answers, defers or reconciles a question, and the list, which carries the
 /// questions the user is asked, is read by the user's app alone.
@@ -161,6 +164,7 @@ pub const USER_ONLY_METHODS: &[&str] = &[
     "tasks.steer",
     "tasks.recover",
     "tasks.force_start",
+    "tasks.force_stop",
     "sessions.attach",
     "sessions.detach",
     "sessions.steer",

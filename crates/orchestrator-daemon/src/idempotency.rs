@@ -6,10 +6,11 @@
 
 use std::sync::{Mutex, MutexGuard};
 
+use orchestrator_core::force_stop::ForceStopProof;
 use orchestrator_ipc::RpcError;
 use orchestrator_store::{IdempotencyStart, SqliteStore, StoreError};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
 #[derive(Deserialize, Serialize)]
@@ -17,6 +18,16 @@ use sha2::{Digest, Sha256};
 enum CachedReply {
     Success(Value),
     Failure(RpcError),
+}
+
+#[derive(Deserialize)]
+struct CachedForceStop {
+    outcome: ForceStopProof,
+    audit_recorded: bool,
+}
+
+pub(super) fn success_record(value: Value) -> Result<Value, RpcError> {
+    serde_json::to_value(CachedReply::Success(value)).map_err(|_| RpcError::Internal)
 }
 
 /// Key prefix reserved for execution claims made by approved action proposals
@@ -118,6 +129,112 @@ pub(crate) fn run_released<P: Serialize>(
     let reply = operation();
     let _held = gate.lock().unwrap_or_else(|error| error.into_inner());
     finish(store, method, key, &fingerprint, reply)
+}
+
+/// Runs a person's force stop once, using the outcome journal to recover proof if the receipt
+/// cannot be written. The returned flag is true only when the outcome was journaled.
+pub(crate) fn run_force_stop(
+    store: &SqliteStore,
+    gate: &Mutex<()>,
+    task_id: &str,
+    key: &str,
+    params: &impl Serialize,
+    operation: impl FnOnce() -> Result<ForceStopProof, RpcError>,
+) -> Result<(ForceStopProof, bool), RpcError> {
+    const METHOD: &str = "tasks.force_stop";
+    if !valid_key(key) || key.starts_with(ACTION_KEY_PREFIX) {
+        return Err(RpcError::InvalidParams);
+    }
+    let fingerprint = fingerprint(METHOD, params)?;
+    let claim = {
+        let _held = gate
+            .lock()
+            .map_err(|error| crate::api::internal("force stop claim", &error))?;
+        match store.lookup_idempotency(key, METHOD, &fingerprint) {
+            Ok(Some(claim)) => claim,
+            Ok(None) => store
+                .begin_idempotency(key, METHOD, &fingerprint)
+                .map_err(map_store_error)?,
+            Err(error) => return Err(map_store_error(error)),
+        }
+    };
+
+    let proof = match claim {
+        IdempotencyStart::Started => {
+            let proof = match operation() {
+                Ok(proof) => proof,
+                Err(error) => {
+                    return finish(store, METHOD, key, &fingerprint, Err(error.clone()))
+                        .and(Err(error));
+                }
+            };
+            let pending = force_stop_record(&proof, false)?;
+            if let Err(error) = store.complete_idempotency(key, METHOD, &fingerprint, &pending) {
+                crate::api::record_internal_cause("force stop proof receipt", &error);
+                let audit_recorded = note_force_stop_write(
+                    "force stop outcome journal",
+                    store.journal_force_stop_proof(task_id, key, &fingerprint, &proof),
+                );
+                return Ok((proof, audit_recorded));
+            }
+            proof
+        }
+        IdempotencyStart::InProgress => {
+            let Some(proof) = store
+                .lookup_force_stop_proof(task_id, key)
+                .map_err(map_store_error)?
+            else {
+                return Err(RpcError::IdempotencyInProgress);
+            };
+            note_force_stop_write(
+                "force stop proof receipt repair",
+                store.complete_idempotency(
+                    key,
+                    METHOD,
+                    &fingerprint,
+                    &force_stop_record(&proof, true)?,
+                ),
+            );
+            return Ok((proof, true));
+        }
+        IdempotencyStart::Completed(reply) => {
+            let cached: CachedForceStop = serde_json::from_value(decode_reply(reply)?)
+                .map_err(|error| crate::api::internal("force stop proof receipt", &error))?;
+            if cached.audit_recorded {
+                return Ok((cached.outcome, true));
+            }
+            cached.outcome
+        }
+    };
+
+    let audit_recorded = note_force_stop_write(
+        "force stop outcome journal and receipt",
+        store.record_force_stop_audit(
+            task_id,
+            key,
+            &proof,
+            &force_stop_record(&proof, false)?,
+            &force_stop_record(&proof, true)?,
+        ),
+    ) || note_force_stop_write(
+        "force stop outcome journal",
+        store.journal_force_stop_proof(task_id, key, &fingerprint, &proof),
+    );
+    Ok((proof, audit_recorded))
+}
+
+fn force_stop_record(proof: &ForceStopProof, audit_recorded: bool) -> Result<Value, RpcError> {
+    success_record(json!({"outcome": proof, "audit_recorded": audit_recorded}))
+}
+
+fn note_force_stop_write(source: &str, result: Result<(), StoreError>) -> bool {
+    match result {
+        Ok(()) => true,
+        Err(error) => {
+            crate::api::record_internal_cause(source, &error);
+            false
+        }
+    }
 }
 
 /// `run` for a caller that already holds the gate. The guard is the proof.
@@ -275,13 +392,167 @@ fn hex(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use orchestrator_core::contract::{
+        AutonomyPolicy, DeliveryPolicy, ExecutionTarget, TaskContract, TaskKind, VerificationPolicy,
+    };
+    use orchestrator_core::force_stop::{ForceStopProof, UnconfirmedReason};
+    use orchestrator_core::records::Project;
+    use orchestrator_store::Store;
     use serde_json::json;
+    use sqlx::Connection;
     use tempfile::TempDir;
 
     fn store() -> (TempDir, SqliteStore) {
         let dir = TempDir::new().unwrap();
         let store = SqliteStore::new(&dir.path().join("store.sqlite")).unwrap();
         (dir, store)
+    }
+
+    fn force_stop_store() -> (TempDir, SqliteStore) {
+        let (dir, store) = store();
+        store
+            .register_project(&Project {
+                id: "project-1".into(),
+                root_path: "/repo".into(),
+                settings: json!({}),
+            })
+            .unwrap();
+        let contract = TaskContract {
+            id: "task-1".into(),
+            project_id: "project-1".into(),
+            parent_id: None,
+            objective: "Stop a task".into(),
+            kind: TaskKind::Implement,
+            agent: "codex".into(),
+            dependencies: Vec::new(),
+            verification: VerificationPolicy::None,
+            delivery: DeliveryPolicy::LocalReview,
+            autonomy: AutonomyPolicy::WorkspaceWrites,
+            max_retries: 0,
+            max_repairs: 0,
+            model_selection: None,
+            permission: Default::default(),
+            work_item: None,
+            execution_target: Some(ExecutionTarget::Local),
+            title: None,
+            cloud_overflow: None,
+        };
+        store
+            .create(&contract, &crate::base_resolver::test_assignment(&contract))
+            .unwrap();
+        (dir, store)
+    }
+
+    fn execute_sql(dir: &TempDir, statement: &'static str) {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let options = sqlx::sqlite::SqliteConnectOptions::new()
+                    .filename(dir.path().join("store.sqlite"));
+                let mut connection = sqlx::SqliteConnection::connect_with(&options)
+                    .await
+                    .unwrap();
+                sqlx::query(statement)
+                    .execute(&mut connection)
+                    .await
+                    .unwrap();
+            });
+    }
+
+    const REFUSE_RECEIPT: &str = "CREATE TRIGGER refuse_receipt \
+        BEFORE UPDATE OF result ON idempotency_records \
+        BEGIN SELECT RAISE(ABORT, 'receipt unavailable'); END";
+    const REFUSE_OUTCOME: &str = "CREATE TRIGGER refuse_outcome \
+        BEFORE INSERT ON durable_events WHEN NEW.kind = 'task.force_stop_proved' \
+        BEGIN SELECT RAISE(ABORT, 'outcome journal unavailable'); END";
+
+    #[test]
+    fn force_stop_recovers_journaled_proof_after_restart_without_a_receipt() {
+        let (dir, store) = force_stop_store();
+        let gate = Mutex::new(());
+        let params = json!({"task_id": "task-1"});
+        let proof = ForceStopProof::unconfirmed(
+            UnconfirmedReason::CloudStopPending,
+            Some("cancel_requested".to_owned()),
+        );
+        execute_sql(&dir, REFUSE_RECEIPT);
+
+        assert_eq!(
+            run_force_stop(&store, &gate, "task-1", "key-1", &params, || Ok(
+                proof.clone()
+            )),
+            Ok((proof.clone(), true))
+        );
+        drop(store);
+        let store = SqliteStore::new(&dir.path().join("store.sqlite")).unwrap();
+        execute_sql(&dir, "DROP TRIGGER refuse_receipt");
+
+        let no_action = || panic!("a known outcome must not repeat the stop");
+        assert_eq!(
+            run_force_stop(&store, &gate, "task-1", "key-1", &params, no_action),
+            Ok((proof, true))
+        );
+        assert!(matches!(
+            store.lookup_idempotency(
+                "key-1",
+                "tasks.force_stop",
+                &fingerprint("tasks.force_stop", &params).unwrap()
+            ),
+            Ok(Some(IdempotencyStart::Completed(_)))
+        ));
+        assert_eq!(
+            run_force_stop(
+                &store,
+                &gate,
+                "task-2",
+                "key-1",
+                &json!({"task_id": "task-2"}),
+                no_action
+            ),
+            Err(RpcError::IdempotencyConflict)
+        );
+        assert_eq!(
+            store
+                .stream_events_after(0, 20)
+                .unwrap()
+                .iter()
+                .filter(|event| event.kind == "task.force_stop_unconfirmed")
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn force_stop_returns_known_proof_and_fails_closed_when_both_writes_fail() {
+        let (dir, store) = force_stop_store();
+        let gate = Mutex::new(());
+        let params = json!({"task_id": "task-1"});
+        execute_sql(&dir, REFUSE_RECEIPT);
+        execute_sql(&dir, REFUSE_OUTCOME);
+
+        assert_eq!(
+            run_force_stop(&store, &gate, "task-1", "key-1", &params, || Ok(
+                ForceStopProof::CloudCancelled
+            )),
+            Ok((ForceStopProof::CloudCancelled, false))
+        );
+        execute_sql(&dir, "DROP TRIGGER refuse_receipt");
+        execute_sql(&dir, "DROP TRIGGER refuse_outcome");
+
+        assert_eq!(
+            run_force_stop(&store, &gate, "task-1", "key-2", &params, || Ok(
+                ForceStopProof::CloudCancelled
+            )),
+            Ok((ForceStopProof::CloudCancelled, true))
+        );
+        assert_eq!(
+            run_force_stop(&store, &gate, "task-1", "key-1", &params, || panic!(
+                "an unknown outcome must not repeat the stop"
+            )),
+            Err(RpcError::IdempotencyInProgress)
+        );
     }
 
     #[test]
@@ -409,7 +680,10 @@ mod tests {
             &json!({"n": 1}),
             || Ok(()),
             || {
-                assert!(gate.try_lock().is_ok(), "the gate must be free during delivery");
+                assert!(
+                    gate.try_lock().is_ok(),
+                    "the gate must be free during delivery"
+                );
                 Ok(json!({"ok": true}))
             },
         );
@@ -454,5 +728,4 @@ mod tests {
         );
         assert_eq!(again, Ok(json!({"steered": true})));
     }
-
 }

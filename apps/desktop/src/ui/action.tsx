@@ -18,6 +18,8 @@ import { Notice } from "./widgets";
 export interface Outcome {
   kind: "saved" | "fixture" | "committed" | "failed";
   text: string;
+  retryable?: false;
+  followUp?: { label: string; run: () => void };
 }
 
 type ActionState = { phase: "idle" } | { phase: "pending"; text: string } | { phase: "done"; outcome: Outcome };
@@ -80,6 +82,7 @@ export type Action = ReturnType<typeof useAction>;
 
 /** What `useKeyedActions` returns: one run per key, and a per-key Action for `ActionStatus`. */
 export interface KeyedActions<K> {
+  keys: Iterable<K>;
   run: (key: K, text: string, fn: () => Promise<Outcome>) => Promise<void>;
   retry: (key: K) => void;
   clear: (key: K) => void;
@@ -95,7 +98,7 @@ export interface KeyedActions<K> {
  *   <Button pending={rows.actionFor(id).pending} onClick={() => void rows.run(id, "Unlinking…", () => unlink(id))}>
  *   <ActionStatus action={rows.actionFor(id)} />
  */
-export function useKeyedActions<K>(): KeyedActions<K> {
+export function useKeyedActions<K>({ lasting = false } = {}): KeyedActions<K> {
   const [states, setStates] = useState<ReadonlyMap<K, ActionState>>(() => new Map());
   const running = useRef(new Set<K>());
   const last = useRef(new Map<K, { text: string; fn: () => Promise<Outcome> }>());
@@ -151,10 +154,10 @@ export function useKeyedActions<K>(): KeyedActions<K> {
     running.current.delete(key);
     if (!mounted.current) return;
     setRow(key, { phase: "done", outcome });
-    if (outcome.kind !== "failed" && outcome.kind !== "committed") {
+    if (!lasting && outcome.kind !== "failed" && outcome.kind !== "committed") {
       timers.current.set(key, setTimeout(() => forget(key), CLEAR_MS));
     }
-  }, [setRow, forget]);
+  }, [setRow, forget, lasting]);
 
   /** Runs the key's last action again with the values it had. */
   const retry = useCallback((key: K) => {
@@ -173,7 +176,7 @@ export function useKeyedActions<K>(): KeyedActions<K> {
     };
   }, [states, run, retry, clear]);
 
-  return { run, retry, clear, actionFor };
+  return { keys: states.keys(), run, retry, clear, actionFor };
 }
 
 /**
@@ -195,14 +198,17 @@ export function ActionStatus({ action, className }: { action: Action; className?
       {committed && (
         <Notice tone="warn" role="status">
           {committed.text}
+          {committed.followUp && (
+            <> <Button variant="quiet" onClick={committed.followUp.run}>{committed.followUp.label}</Button></>
+          )}
         </Notice>
       )}
       {failed && (
         <Notice tone="bad" role="alert">
           {failed.text}{" "}
-          <Button variant="quiet" onClick={action.retry}>
-            Retry
-          </Button>{" "}
+          {failed.retryable !== false && (
+            <Button variant="quiet" onClick={action.retry}>Retry</Button>
+          )}{" "}
           <Button variant="quiet" onClick={action.clear}>
             Dismiss
           </Button>

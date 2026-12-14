@@ -824,6 +824,7 @@ impl RpcHandler for DaemonApi {
             "tasks.recover" => self.recover_task(params),
             "tasks.retry" => self.retry_task(params),
             "tasks.force_start" => self.force_start_task(params),
+            "tasks.force_stop" => self.force_stop_task(params),
             "agents.capabilities" => self.agent_capabilities(params),
             "agents.catalog" => self.agents_catalog(params),
             "agents.validate_selection" => self.agents_validate_selection(params),
@@ -4435,6 +4436,8 @@ mod conversations;
 mod coordinator;
 #[path = "api_decisions.rs"]
 mod decisions;
+#[path = "api_force_stop.rs"]
+mod force_stop;
 #[path = "grant_matcher.rs"]
 mod grant_matcher;
 #[path = "api_grants.rs"]

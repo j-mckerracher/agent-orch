@@ -174,6 +174,12 @@ follow, so the orchestrator may only propose them), discarding committed work
 (`tasks.discard`, a user-only method, never an action), the user's own message to a waiting
 task (`tasks.message`, a user-only method, never an action), forcing a queued task past the
 worker caps and the load gate (`tasks.force_start`, a user-only method, never an action), a
+force stop of a running task (`tasks.force_stop`, a user-only method, never an action: it targets local processes
+linked to the recorded identity or run marker, but cannot rule out descendants that have lost those links.
+The run owner's confirmation settles a local task. For a placed run, Force Stop waits up to 45 seconds after
+the service acknowledges a pending cancellation. The task settles only on the service's `cancelled` state.
+The intent is journaled before any signal or cloud call. If the outcome cannot be journaled, retrying the same
+request key retries the audit write without sending another signal or cloud request), a
 `task.propose` whose permission is Extended or Full (the user sees a level above Auto before it runs,
 and Codex has no Extended task, so that case is refused when stored), a `task.propose` with a work
 item (its criteria are confirmed only by the user's approval), and every settings, grant,

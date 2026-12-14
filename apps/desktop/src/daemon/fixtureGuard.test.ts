@@ -44,6 +44,7 @@ const ROWS: Row[] = [
   row("tasksRecentEvents", "tasks.recent_events", (a) => a.tasksRecentEvents(FX), (a) => a.tasksRecentEvents(REAL)),
   row("tasksSubmit", "tasks.submit", (a) => a.tasksSubmit("k", submission(FX, null, [])), (a) => a.tasksSubmit("k", submission("/p", null, []))),
   row("tasksCancel", "tasks.cancel", (a) => a.tasksCancel(FX, "k"), (a) => a.tasksCancel(REAL, "k")),
+  row("tasksForceStop", "tasks.force_stop", (a) => a.tasksForceStop(FX, "k"), (a) => a.tasksForceStop(REAL, "k")),
   row("tasksArchive", "tasks.archive", (a) => a.tasksArchive([REAL, FX], "k"), (a) => a.tasksArchive([REAL], "k")),
   row("tasksDiscard", "tasks.discard", (a) => a.tasksDiscard(FX, "k"), (a) => a.tasksDiscard(REAL, "k")),
   row("tasksForceStart", "tasks.force_start", (a) => a.tasksForceStart(FX, "k"), (a) => a.tasksForceStart(REAL, "k")),

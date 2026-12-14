@@ -31,7 +31,13 @@ describe("parseQueueSnapshot", () => {
     wire.queued[0]!.waiting_reason = "future_reason";
     const parsed = parseQueueSnapshot(wire);
     expect(parsed.limits).toEqual({ max_concurrent_workers: 2, max_workers_per_project: 2 });
-    expect(parsed.running).toEqual([{ task_id: "r1", project_id: "/p", agent: "fake-agent", placement: { kind: "local" } }]);
+    expect(parsed.running).toEqual([{
+      task_id: "r1",
+      project_id: "/p",
+      agent: "fake-agent",
+      placementReported: true,
+      placement: { kind: "local" },
+    }]);
     expect(parsed.queued[0]).toMatchObject({ task_id: "q1", waiting_reason: "future_reason", position: 1 });
   });
 
@@ -50,6 +56,7 @@ describe("parseQueueSnapshot", () => {
       project_id: "/p",
       agent: "fake-agent",
       stalled: { for_ms: 600000 },
+      placementReported: true,
       placement: { kind: "local" },
     });
   });
@@ -120,9 +127,10 @@ describe("parseQueueSnapshot cloud placement (DPES-1296)", () => {
     });
   });
 
-  it("treats a missing placement key as local, as an older daemon sends no placement", () => {
-    const parsed = parseQueueSnapshot(valid());
+  it("displays missing placement as local without treating it as reported placement", () => {
+    const parsed = parseQueueSnapshot(runningWith({ placement: undefined }));
     expect(parsed.running[0]!.placement).toEqual({ kind: "local" });
+    expect(parsed.running[0]!.placementReported).toBeUndefined();
     expect(parsed.queued[0]!.placement).toEqual({ kind: "local" });
   });
 

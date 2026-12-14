@@ -1,11 +1,12 @@
-//! Ends every process one launch started, including descendants that moved
-//! to their own process group or session.
+//! Stops processes linked to one launch, including descendants that moved
+//! to their own process group or session and kept their run marker.
 //!
 //! Each launch exports [`RUN_MARKER_ENV`] set to a fresh [`RunMarker`]. A child
 //! inherits the variable through fork and exec, so the marker finds descendants
 //! that left the leader's group. Matching is exact: a prefix or a bare PID never
 //! selects a process. Windows agents stop through their Job Objects, so the
-//! Windows build does nothing here.
+//! Windows build does nothing here. A descendant that loses both the marker
+//! and its links to known processes may escape a sweep.
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 mod sweep;
@@ -80,12 +81,12 @@ pub struct KillReport {
     pub unverified: bool,
 }
 
-/// Stops every process that carries `marker` or descends from `leader`.
+/// Attempts to stop processes found by `marker` or linked to `leader`.
 ///
 /// `leader` is followed only while its exact identity still verifies, so a
-/// reused PID never selects a stranger. `marker` is `None` only for records
-/// written before markers existed; those get the leader alone. The pass sends
-/// SIGTERM, waits up to `grace`, then SIGKILLs whatever a fresh scan selects.
+/// reused leader PID does not select a new process or its descendants. Without
+/// `marker`, the sweep relies on the leader and its process links. It sends
+/// SIGTERM, waits up to `grace`, then sends SIGKILL to the remaining targets.
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 pub fn kill_tree(
     marker: Option<&RunMarker>,

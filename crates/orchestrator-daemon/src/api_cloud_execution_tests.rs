@@ -3449,6 +3449,246 @@ mod overflow_placement {
         );
     }
 
+    struct Answering(fn() -> Result<Value, CloudError>);
+
+    impl RunCancel for Answering {
+        fn cancel(&self, _: &str) -> Result<Value, CloudError> {
+            (self.0)()
+        }
+    }
+
+    fn force_stop_placed(
+        overflow: &Overflow,
+        id: &str,
+        key: &str,
+        answer: fn() -> Result<Value, CloudError>,
+    ) -> Value {
+        overflow
+            .api
+            .force_stop_task_with(
+                json!({"task_id": id, "idempotency_key": key}),
+                Duration::ZERO,
+                || Ok(Answering(answer)),
+            )
+            .unwrap()
+    }
+
+    fn running_placed(name: &str) -> (Overflow, String) {
+        let overflow = Overflow::new();
+        overflow.push_base();
+        let id = overflow.queued_task(name);
+        overflow.close_gate_until(overflow.start + Duration::from_secs(120));
+        overflow.place(&id);
+        overflow.submit(&id, || Ok(json!({"run_id": RUN_ID})));
+        (overflow, id)
+    }
+
+    #[test]
+    fn force_stop_of_a_placed_task_settles_only_when_the_service_reports_cancelled() {
+        let (overflow, id) = running_placed("force-stop-cancelled");
+
+        let answer = force_stop_placed(&overflow, &id, "k1", || Ok(json!({"state": "cancelled"})));
+
+        assert_eq!(answer["outcome"], json!({"proof": "cloud_cancelled"}));
+        assert_eq!(
+            overflow.api.store.get(&id).unwrap().state,
+            TaskState::Cancelled
+        );
+    }
+
+    #[test]
+    fn force_stop_of_a_placed_task_the_service_is_still_stopping_stays_running() {
+        let (overflow, id) = running_placed("force-stop-pending");
+
+        let answer = force_stop_placed(&overflow, &id, "k1", || {
+            Ok(json!({"state": "cancel_requested"}))
+        });
+
+        assert_eq!(
+            answer["outcome"],
+            json!({"proof": "unconfirmed", "reason": "cloud_stop_pending", "detail": "cancel_requested"})
+        );
+        assert_eq!(
+            overflow.api.store.get(&id).unwrap().state,
+            TaskState::Running
+        );
+        assert!(overflow.api.store.cloud_cancel_requested(&id).unwrap());
+    }
+
+    #[test]
+    fn force_stop_waits_for_the_reconciler_to_confirm_the_same_run() {
+        let (overflow, id) = running_placed("force-stop-delayed-confirmation");
+        let store = &overflow.api.store;
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                let deadline = Instant::now() + Duration::from_secs(3);
+                while !store.cloud_cancel_requested(&id).unwrap() {
+                    assert!(Instant::now() < deadline);
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                store
+                    .cancel_placed_run(&id, RUN_ID, "cancelled by the user")
+                    .unwrap();
+            });
+            let answer = overflow
+                .api
+                .force_stop_task_with(
+                    json!({"task_id": id, "idempotency_key": "k1"}),
+                    Duration::from_secs(3),
+                    || Ok(Answering(|| Ok(json!({"state": "cancel_requested"})))),
+                )
+                .unwrap();
+            assert_eq!(answer["outcome"], json!({"proof": "cloud_cancelled"}));
+        });
+        force_stop_test_sql(overflow._directory.path(), "DELETE FROM cloud_requests");
+        assert!(store.placed_run_is_cancelled(&id, RUN_ID).unwrap());
+    }
+
+    #[test]
+    fn cancellation_of_an_old_cloud_run_cannot_settle_its_replacement() {
+        let (overflow, id) = running_placed("force-stop-replaced-run");
+        let store = &overflow.api.store;
+        store.request_placed_run_cancel(&id).unwrap();
+        force_stop_test_sql(
+            overflow._directory.path(),
+            "UPDATE cloud_requests SET run_id = 'run_replacement'",
+        );
+
+        assert!(store
+            .cancel_placed_run(&id, RUN_ID, "cancelled by the user")
+            .is_err());
+        assert!(!store.placed_run_is_cancelled(&id, RUN_ID).unwrap());
+        assert_eq!(store.get(&id).unwrap().state, TaskState::Running);
+    }
+
+    #[test]
+    fn force_stop_of_a_placed_task_the_service_cannot_be_reached_for_stays_running() {
+        let (overflow, id) = running_placed("force-stop-unreachable");
+
+        let answer = force_stop_placed(&overflow, &id, "k1", || Err(CloudError::NoAnswer));
+
+        assert_eq!(answer["outcome"]["reason"], "cloud_unreachable");
+        assert_eq!(
+            overflow.api.store.get(&id).unwrap().state,
+            TaskState::Running
+        );
+    }
+
+    #[test]
+    fn force_stop_of_a_running_placement_without_a_run_records_no_request() {
+        let (overflow, id) = running_placed("force-stop-no-run");
+        force_stop_test_sql(
+            overflow._directory.path(),
+            "UPDATE cloud_requests SET run_id = NULL",
+        );
+
+        let result = overflow.api.force_stop_task_with(
+            json!({"task_id": id, "idempotency_key": "k1"}),
+            Duration::ZERO,
+            || -> Result<Answering, RpcError> { panic!("no run to contact") },
+        );
+
+        assert!(
+            matches!(result, Err(RpcError::InvalidParamsDetail(detail)) if detail.contains("has not started"))
+        );
+        assert_eq!(overflow.count(&id, "task.force_stop_requested"), 0);
+        assert!(!overflow.api.store.cloud_cancel_requested(&id).unwrap());
+    }
+
+    #[test]
+    fn force_stop_does_not_persist_unrecognized_cloud_states_or_error_codes() {
+        let (overflow, id) = running_placed("force-stop-untrusted-reply");
+
+        let state = force_stop_placed(&overflow, &id, "k1", || {
+            Ok(json!({"state": "unrecognized service text"}))
+        });
+        let error = force_stop_placed(&overflow, &id, "k2", || {
+            Err(CloudError::Http {
+                status: 400,
+                code: "unrecognized service text".into(),
+                message: "unrecognized service text".into(),
+                retryable: false,
+            })
+        });
+
+        assert_eq!(
+            state["outcome"],
+            json!({"proof": "unconfirmed", "reason": "cloud_stop_pending"})
+        );
+        assert_eq!(
+            error["outcome"],
+            json!({"proof": "unconfirmed", "reason": "cloud_unreachable"})
+        );
+        assert!(!json!(overflow.journal(&id))
+            .to_string()
+            .contains("unrecognized service text"));
+    }
+
+    #[test]
+    fn force_stop_keeps_service_proof_when_local_settlement_fails() {
+        let (overflow, id) = running_placed("force-stop-settlement-failed");
+        force_stop_test_sql(
+            overflow._directory.path(),
+            "CREATE TRIGGER refuse_force_stop_settlement BEFORE UPDATE OF state ON tasks
+             BEGIN SELECT RAISE(ABORT, 'refused'); END",
+        );
+
+        let answer = force_stop_placed(&overflow, &id, "k1", || Ok(json!({"state": "cancelled"})));
+
+        assert_eq!(answer["outcome"], json!({"proof": "cloud_cancelled"}));
+        assert_eq!(answer["audit_recorded"], true);
+        assert_eq!(answer["task"]["state"], "Running");
+        assert!(overflow.api.store.cloud_cancel_requested(&id).unwrap());
+        assert_eq!(overflow.count(&id, "task.force_stop_proved"), 1);
+    }
+
+    #[test]
+    fn force_stop_retries_a_missing_audit_outcome_without_reissuing_cancel() {
+        let (overflow, id) = running_placed("force-stop-audit-retry");
+        let directory = overflow._directory.path();
+        force_stop_test_sql(
+            directory,
+            "CREATE TRIGGER refuse_force_stop_outcome BEFORE INSERT ON durable_events
+             WHEN NEW.kind = 'task.force_stop_proved' BEGIN SELECT RAISE(ABORT, 'refused'); END",
+        );
+
+        let answer = force_stop_placed(&overflow, &id, "k1", || Ok(json!({"state": "cancelled"})));
+        assert_eq!(answer["outcome"], json!({"proof": "cloud_cancelled"}));
+        assert_eq!(answer["audit_recorded"], false);
+        assert_eq!(overflow.count(&id, "task.force_stop_proved"), 0);
+
+        force_stop_test_sql(directory, "DROP TRIGGER refuse_force_stop_outcome");
+        let already_cancelled = || panic!("cancel was already confirmed");
+        let retry = force_stop_placed(&overflow, &id, "k1", already_cancelled);
+        assert_eq!(retry["outcome"], answer["outcome"]);
+        assert_eq!(retry["audit_recorded"], true);
+        assert_eq!(
+            force_stop_placed(&overflow, &id, "k1", already_cancelled),
+            retry
+        );
+        assert_eq!(overflow.count(&id, "task.force_stop_proved"), 1);
+    }
+
+    fn force_stop_test_sql(directory: &std::path::Path, statement: &'static str) {
+        use sqlx::Connection;
+
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let options = sqlx::sqlite::SqliteConnectOptions::new()
+                    .filename(directory.join("store.sqlite"));
+                let mut connection = sqlx::SqliteConnection::connect_with(&options)
+                    .await
+                    .unwrap();
+                sqlx::query(statement)
+                    .execute(&mut connection)
+                    .await
+                    .unwrap();
+            });
+    }
+
     #[test]
     fn the_kill_switch_stops_new_placements() {
         let overflow = Overflow::new();

@@ -207,6 +207,7 @@ pub use sqlite_cloud_work::{CloudWorkApproval, ReviewedCloudInput};
 mod sqlite_events;
 pub use sqlite_events::{
     DeliveryLineage, IdempotencyStart, RecentTaskEvent, StreamEvent, TaskDurableEvent,
+    FORCE_STOP_PROVED, FORCE_STOP_REQUESTED, FORCE_STOP_UNCONFIRMED,
 };
 mod pr_outcomes;
 pub use pr_outcomes::{

@@ -75,6 +75,7 @@ export function fakeQueueSnapshot(tasks: readonly TaskRecord[], settings: FakeQu
       task_id: task.contract.id,
       project_id: task.contract.project_id,
       agent: task.contract.agent,
+      placement: task.placement ?? null,
       ...(task.stalled ? { stalled: task.stalled } : {}),
     })),
     queued: withPositions,

@@ -31,6 +31,7 @@ import type {
   SessionOutputTail,
   TaskMessageDelivery,
   TaskRecord,
+  ForceStopResult,
   TaskSubmission,
   WorkItemWire,
 } from "./types";
@@ -95,6 +96,11 @@ type Api = ReturnType<ConnectionManager["api"]>;
 type KeyedName = "taskDetails" | "taskSessions" | "sessionDetails";
 
 export type MutationResult<T> = { ok: true; value: T } | { ok: false; error: DaemonError };
+
+export interface ForceStopAuditRetry {
+  key: string;
+  journalEpoch: string;
+}
 
 const idle = <T>(): Loadable<T> => ({ status: "idle", data: null, error: null });
 
@@ -241,7 +247,7 @@ export class AppData extends Store<AppDataSnapshot> {
         this.dirty = false;
         await Promise.all([
           this.load("projects", (api) => api.projectsList()),
-          this.load("tasks", (api) => api.tasksList()),
+          this.loadTasks(),
           this.load("sessions", (api) => api.sessionsList(null)),
           this.load("approvals", (api) => api.approvalsList()),
           this.loadProposals(),
@@ -253,6 +259,25 @@ export class AppData extends Store<AppDataSnapshot> {
     } finally {
       this.refreshing = false;
     }
+  }
+
+  private loadTasks(): Promise<void> {
+    return this.load("tasks", async (api) => {
+      const previous = new Map(this.getSnapshot().tasks.data?.map((task) => [task.contract.id, task]));
+      const tasks = await api.tasksList();
+      for (const task of tasks) {
+        const old = previous.get(task.contract.id);
+        if (task.state === "Running" && old && (
+          old.state !== "Running" ||
+          old.attempts.at(-1)?.id !== task.attempts.at(-1)?.id ||
+          old.sessions.at(-1)?.id !== task.sessions.at(-1)?.id ||
+          old.cloud_run?.run_id !== task.cloud_run?.run_id
+        )) {
+          this.tracker.settle(`force-stop:${task.contract.id}`, null);
+        }
+      }
+      return tasks;
+    });
   }
 
   /** Reads the pending task approvals again. While disconnected nothing is sent; the next connect reads them. */
@@ -578,6 +603,41 @@ export class AppData extends Store<AppDataSnapshot> {
     }
   }
 
+  /**
+   * Escalates a stop. It runs on a connection of its own: a cloud task's force stop calls the cloud service, and a
+   * daemon connection serves one request at a time, so it must not hold up the main connection's requests and events.
+   */
+  async forceStopTask(
+    taskId: string,
+    auditRetry?: ForceStopAuditRetry,
+  ): Promise<MutationResult<ForceStopResult & { auditRetry: ForceStopAuditRetry | null }>> {
+    const scope = `force-stop:${taskId}`;
+    const key = auditRetry?.key ?? this.tracker.keyFor(scope, taskId);
+    try {
+      const value = await this.connection.onSeparateConnection(async (api, journalEpoch) => {
+        // Only the original journal can replay the cached proof instead of stopping a run again.
+        if (!this.tracker.isCurrent(scope, key) || (auditRetry && auditRetry.journalEpoch !== journalEpoch)) {
+          throw new DaemonError("conflict", "This force stop request is no longer current.");
+        }
+        const result = await api.tasksForceStop(taskId, key);
+        return {
+          ...result,
+          auditRetry: !result.audit_recorded && journalEpoch !== null && this.tracker.isCurrent(scope, key)
+            ? { key, journalEpoch }
+            : null,
+        };
+      });
+      if (value.audit_recorded) this.tracker.settleKey(scope, key);
+      void this.refreshAll();
+      return { ok: true, value };
+    } catch (error) {
+      const failure = asDaemonError(error);
+      if (!auditRetry && !failure.indeterminate && !failure.committed) this.tracker.settleKey(scope, key);
+      if (failure.committed) void this.refreshAll();
+      return { ok: false, error: failure };
+    }
+  }
+
   /** Takes the single steer claim for this connection. Attach is a claim, not a change: no tracker or key. */
   async attachSession(taskId: string, sessionId: string): Promise<MutationResult<SessionClaim>> {
     try {
@@ -602,6 +662,7 @@ export class AppData extends Store<AppDataSnapshot> {
   async steerSession(taskId: string, sessionId: string, message: string): Promise<MutationResult<SessionSteer>> {
     try {
       const value = await this.connection.api().sessionsSteer(taskId, sessionId, message);
+      this.retireStopKeys(taskId);
       return { ok: true, value };
     } catch (error) {
       return { ok: false, error: asDaemonError(error) };
@@ -699,16 +760,20 @@ export class AppData extends Store<AppDataSnapshot> {
         images?.map((image) => ({ mime_type: image.mimeType, data: image.data })),
       );
       this.tracker.settle(scope, null);
-      // Reopening or steering a task starts a new run lifecycle, so any retained committed cancel
-      // key from a prior run must retire so a future cancel on the new run is not replayed away.
-      this.tracker.settle(`cancel:${taskId}`, null);
+      this.retireStopKeys(taskId);
       return { ok: true, value: Boolean(result.queued ?? result.steered) };
     } catch (error) {
       const failure = asDaemonError(error);
       this.tracker.settle(scope, failure);
-      if (failure.committed) this.tracker.settle(`cancel:${taskId}`, null);
+      if (failure.committed) this.retireStopKeys(taskId);
       return { ok: false, error: failure };
     }
+  }
+
+  // Reopening or steering can start a new lifecycle; a retained stop key would replay the old request.
+  private retireStopKeys(taskId: string): void {
+    this.tracker.settle(`cancel:${taskId}`, null);
+    this.tracker.settle(`force-stop:${taskId}`, null);
   }
 
   /** The skills a message to the task's worker can invoke with `/name`. */
@@ -739,11 +804,13 @@ export class AppData extends Store<AppDataSnapshot> {
     try {
       const { steered } = await this.connection.api().tasksSteer(taskId, text, key);
       this.tracker.settle(scope, null);
+      if (steered) this.retireStopKeys(taskId);
       void this.refreshAll();
       return { ok: true, value: steered };
     } catch (error) {
       const failure = asDaemonError(error);
       this.tracker.settle(scope, failure);
+      if (failure.committed) this.retireStopKeys(taskId);
       return { ok: false, error: failure };
     }
   }

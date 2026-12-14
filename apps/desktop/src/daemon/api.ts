@@ -54,6 +54,8 @@ import type {
   TaskMessageDelivery,
   TaskSteerWire,
   TaskRecord,
+  ForceStopOutcome,
+  ForceStopResult,
   TaskSubmission,
   WorkspaceDiff,
   WorkspaceDiffRequest,
@@ -198,6 +200,9 @@ function realIdFields(value: unknown, idField = false): void {
 /** The daemon waits up to 15 s for Pi; the desktop request must outlast that. */
 const STEER_REQUEST_TIMEOUT_MS = 20_000;
 
+/** Allows three authenticated cloud HTTP legs and the bounded confirmation wait. */
+const FORCE_STOP_TIMEOUT_MS = 480_000;
+
 /** Bounds `cloud.submit`: the daemon exports the source, uploads its archive and starts the run before it answers. */
 const CLOUD_SOURCE_UPLOAD_TIMEOUT_MS = 60 * 60_000;
 
@@ -324,6 +329,22 @@ export class DaemonApi {
       task_id: realId(taskId),
       idempotency_key: idempotencyKey,
     });
+  }
+
+  /**
+   * Escalates a Running task's stop: a best-effort attempt on verified local processes, or a request to stop a
+   * placed cloud run and wait for confirmation. User-only.
+   * A cloud task's call reaches the service, so send it on a connection of its own (`ConnectionManager.onSeparateConnection`).
+   */
+  async tasksForceStop(taskId: string, idempotencyKey: string): Promise<ForceStopResult> {
+    const result = await this.session.request<ForceStopResult>("tasks.force_stop", {
+      task_id: realId(taskId),
+      idempotency_key: idempotencyKey,
+    }, FORCE_STOP_TIMEOUT_MS);
+    if (!isForceStopOutcome(result?.outcome) || typeof result.audit_recorded !== "boolean") {
+      throw new DaemonError("protocol", "tasks.force_stop returned an unknown outcome");
+    }
+    return result;
   }
 
   /** Archives finished tasks (DPES-1106). The result lists only the ids this call newly archived. */
@@ -1388,4 +1409,17 @@ export class DaemonApi {
 
 function realTarget(target: ConversationWireTarget): ConversationWireTarget {
   return target.kind === "global" ? target : { kind: "workstream", workstream_id: realId(target.workstream_id) };
+}
+
+const UNCONFIRMED_REASONS: readonly string[] = [
+  "identity_unverifiable", "kill_survivors", "local_stop_unverified", "owner_not_live", "cloud_stop_pending", "cloud_unreachable",
+];
+
+function isForceStopOutcome(value: unknown): value is ForceStopOutcome {
+  if (typeof value !== "object" || value === null) return false;
+  const { proof, reason, detail } = value as Record<string, unknown>;
+  if (proof === "unconfirmed") {
+    return typeof reason === "string" && UNCONFIRMED_REASONS.includes(reason) && (detail === undefined || typeof detail === "string");
+  }
+  return proof === "cloud_cancelled";
 }
