@@ -135,6 +135,7 @@
 
 .settings-stance-option input {
   width: auto;
+  min-width: 0;
 }
 
 /* One Save bar closes a page. */

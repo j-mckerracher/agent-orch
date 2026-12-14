@@ -16,6 +16,26 @@ async function openFixture(page: Page, width: number, height = viewport.height) 
   await expect(page.getByTestId("fixture-banner")).toBeVisible();
 }
 
+test("worker question labels sit beside their radios at narrow and wide desktop widths", async ({ page }) => {
+  await page.goto("/?fixture=1#/settings?page=permissions");
+  const group = page.getByRole("radiogroup", { name: "How orchestrators handle worker questions" });
+  const radios = group.getByRole("radio");
+  await expect(radios).toHaveCount(4);
+
+  for (const width of [760, 1568]) {
+    await page.setViewportSize({ width, height: viewport.height });
+    const offsets = await radios.evaluateAll((inputs) => inputs.map((input) => {
+      const text = input instanceof HTMLInputElement && input.labels?.[0]?.querySelector("span");
+      if (!text) throw new Error("Worker question radio has no visible label text");
+      return text.getBoundingClientRect().left - input.getBoundingClientRect().left;
+    }));
+    for (const offset of offsets) {
+      expect(offset).toBeGreaterThan(0);
+      expect(offset).toBeLessThanOrEqual(40);
+    }
+  }
+});
+
 for (const { width, area } of [{ width: 960, area: "text" }, { width: 1280, area: "padding" }]) {
   test(`conversation target rows load the selected conversation via ${area} at ${width} CSS px`, async ({ page }) => {
     await openFixture(page, width);
