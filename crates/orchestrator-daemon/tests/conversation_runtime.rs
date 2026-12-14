@@ -1301,6 +1301,37 @@ fn a_spend_cap_fails_the_turn_as_a_provider_limit_and_is_logged_with_its_reason(
 }
 
 #[test]
+fn restricted_claude_session_reports_spend_limits_but_not_ordinary_failures_as_limits() {
+    let layout = Layout::new();
+    let daemon = mcp_daemon(&layout, &layout.data.join("agent.log"), &[]);
+    let mut chat = Chat::open(&layout);
+    mcp_set(&mut chat, false);
+
+    for (message, code, body) in [
+        ("explain spend limits [fake:fail]", "runtime_failed", ""),
+        ("[fake:limit]", "runtime_provider_limit", "provider_limit"),
+    ] {
+        chat.send_params(json!({
+            "target": global(), "permission": "restricted", "selection": {"agent": "claude-code"},
+            "text": message, "idempotency_key": code,
+        }));
+        let page = chat.settled(&global());
+        assert_eq!(page["turn"]["state"], "failed", "{page}");
+        assert_eq!(page["turn"]["error_code"], code, "{page}");
+        let terminal = page["entries"].as_array().unwrap().last().unwrap();
+        assert_eq!(terminal["kind"], "turn_failed", "{page}");
+        assert_eq!(terminal["body"], body, "{page}");
+        assert_eq!(reply(&page), "");
+    }
+
+    stop(&layout, daemon, chat);
+    let log = std::fs::read_to_string(&layout.log).unwrap();
+    for private in ["Private provider diagnostic", "/usage-credits", "[fake:"] {
+        assert!(!log.contains(private), "{log}");
+    }
+}
+
+#[test]
 fn pi_is_not_offered_to_a_message() {
     let layout = Layout::new();
     let log = layout.data.join("agent.log");

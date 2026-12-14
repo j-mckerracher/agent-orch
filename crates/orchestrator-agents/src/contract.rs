@@ -185,6 +185,25 @@ pub enum AgentExit {
     },
 }
 
+/// A recognized phrase in a provider's failure reason. Only the fixed phrase is safe to log,
+/// not the provider's text, which may quote the prompt.
+pub fn provider_limit_marker(reason: &str) -> Option<&'static str> {
+    const LIMITS: [&str; 10] = [
+        "spend cap",
+        "spend limit",
+        "usage limit",
+        "rate limit",
+        "quota",
+        "insufficient_quota",
+        "http 429",
+        "status 429",
+        "error 429",
+        "billing",
+    ];
+    let lower = reason.to_ascii_lowercase();
+    LIMITS.into_iter().find(|limit| lower.contains(limit))
+}
+
 /// What Pi did with one steering message, as Pi reported it (DPES-1095).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SteerDisposition {

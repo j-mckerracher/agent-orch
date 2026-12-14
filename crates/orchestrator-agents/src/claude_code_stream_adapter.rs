@@ -23,9 +23,9 @@ use uuid::Uuid;
 
 use crate::claude_code_adapter::StreamParser;
 use crate::contract::{
-    AgentAdapter, AgentCapabilities, AgentError, AgentEvent, AgentExit, AgentHandle, AgentKind,
-    AgentLaunchRequest, ApprovalDecision, ImageInput, InteractiveAgentHandle, Result, SteerOutcome,
-    TurnControlSupport,
+    provider_limit_marker, AgentAdapter, AgentCapabilities, AgentError, AgentEvent, AgentExit,
+    AgentHandle, AgentKind, AgentLaunchRequest, ApprovalDecision, ImageInput,
+    InteractiveAgentHandle, Result, SteerOutcome, TurnControlSupport,
 };
 use crate::locate_program;
 use crate::omp::transport::encode_base64;
@@ -261,9 +261,20 @@ impl ClaudeCodeStreamHandle {
             };
         }
         if let Some(code) = self.code.filter(|code| *code != 0) {
+            // A live session can retain a previous turn's failure. Only a failed result ending
+            // this turn can explain the exit, never an unfinished or successful reply.
+            let limit = self
+                .parser
+                .turn_failure()
+                .filter(|_| !self.turn_open && !self.parser.turn_finished())
+                .and_then(provider_limit_marker);
+            let reason = match limit {
+                Some(limit) => format!("agent exited with code {code}; {limit}"),
+                None => format!("agent exited with code {code}"),
+            };
             return AgentExit::Failed {
                 code: Some(code),
-                reason: Some(format!("agent exited with code {code}")),
+                reason: Some(reason),
             };
         }
         if let Some(violation) = &self.violation {

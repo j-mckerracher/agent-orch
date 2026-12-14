@@ -498,6 +498,34 @@ fn text_delta(text: &str) -> String {
     .to_string()
 }
 
+#[tokio::test]
+async fn a_crash_after_partial_output_does_not_report_a_previous_turns_limit() {
+    let script = reactive(vec![
+        vec![],
+        vec![INIT.to_owned()],
+        vec![r#"{"type":"result","subtype":"success","is_error":true,"result":"Usage limit reached"}"#.to_owned()],
+        vec![text_delta("A partial reply about a spend limit")],
+    ]);
+    let (dir, mut handle) = session(&script).await;
+    std::fs::write(dir.path().join("exit_code"), "1").unwrap();
+    next(&mut handle).await;
+    handle.send_turn("first", &[]).await.unwrap();
+    assert_eq!(
+        next(&mut handle).await,
+        AgentEvent::TurnFinished {
+            outcome: TurnOutcome::Failure
+        }
+    );
+    handle.send_turn("second", &[]).await.unwrap();
+    assert_eq!(
+        handle.wait().await.unwrap(),
+        AgentExit::Failed {
+            code: Some(1),
+            reason: Some("agent exited with code 1".to_owned()),
+        }
+    );
+}
+
 /// A successful `result` carrying the usage Claude reports for one turn.
 fn result_with_usage(text: &str, input: u64, cache_read: u64, cache_write: u64) -> String {
     result_with_cost(text, input, cache_read, cache_write, 0.01)

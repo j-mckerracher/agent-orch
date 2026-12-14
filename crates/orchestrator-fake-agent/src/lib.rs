@@ -20,8 +20,7 @@
 //! - `[fake:flood]` replies with more text than a turn may store.
 //! - `[fake:unreadable]` prints an event the parser does not know, so the turn fails.
 //! - `[fake:stderr]` writes one diagnostic line to stderr, then replies normally.
-//! - `[fake:limit]` ends a Codex turn the way an exhausted spend cap does: an error
-//!   event, then `turn.failed`, then exit code 1.
+//! - `[fake:limit]` exits with code 1 after a Codex `turn.failed` or a Claude session's error `result`.
 //! - `[fake:echo]` replies with the prompt's context and history lines.
 //! - `[fake:recall]` replies, in a session, with every message the session was sent.
 //! - `[fake:approval]` and `[fake:context:N]` are session-only (see `session`): the first asks a
@@ -163,8 +162,23 @@ fn session(args: &[String]) {
         match frame["type"].as_str() {
             Some("user") => {
                 let prompt = frame["message"]["content"].as_str().unwrap_or_default();
-                seen.push(turn_message(prompt).trim().replace('\n', " "));
-                if turn_message(prompt).contains("[fake:approval]") {
+                let message = turn_message(prompt);
+                seen.push(message.trim().replace('\n', " "));
+                let failure = if message.contains("[fake:limit]") {
+                    Some("You've hit your individual spend limit · run /usage-credits to ask your admin for a higher limit")
+                } else if message.contains("[fake:fail]") {
+                    Some("Private provider diagnostic")
+                } else {
+                    None
+                };
+                if let Some(result) = failure {
+                    let frame = json!({
+                        "type": "result", "subtype": "success", "is_error": true, "result": result,
+                    });
+                    emit(&frame.to_string());
+                    std::process::exit(1);
+                }
+                if message.contains("[fake:approval]") {
                     emit(
                         &json!({
                             "type": "control_request",
@@ -179,7 +193,6 @@ fn session(args: &[String]) {
                     );
                     awaiting = Some(prompt.to_owned());
                 } else {
-                    let message = turn_message(prompt);
                     let reply = if message.contains("[fake:echo]") {
                         prompt.to_owned()
                     } else if message.contains("[fake:recall]")

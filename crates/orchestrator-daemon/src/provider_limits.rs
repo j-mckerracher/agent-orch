@@ -38,19 +38,7 @@ impl ProviderLimits {
 /// Whether an agent's failure text names a provider limit: a spend cap, a usage, rate or quota
 /// limit, or a billing refusal. Case does not matter, so one list serves every agent.
 pub(crate) fn provider_limit(reason: &str) -> bool {
-    const LIMITS: [&str; 9] = [
-        "spend cap",
-        "usage limit",
-        "rate limit",
-        "quota",
-        "insufficient_quota",
-        "http 429",
-        "status 429",
-        "error 429",
-        "billing",
-    ];
-    let lower = reason.to_ascii_lowercase();
-    LIMITS.iter().any(|limit| lower.contains(limit))
+    orchestrator_agents::contract::provider_limit_marker(reason).is_some()
 }
 
 #[cfg(test)]
