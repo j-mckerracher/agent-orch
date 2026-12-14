@@ -307,6 +307,7 @@ function snapshotOf(reading: Reading, at: Observation): ActivitySnapshot {
           cloud: {
             running: snapshot.cloud.running,
             queued: snapshot.cloud.queued,
+            maxConcurrentRuns: snapshot.cloud.max_concurrent_runs ?? null,
             waitReason: snapshot.cloud.wait_reason ?? null,
           },
         }

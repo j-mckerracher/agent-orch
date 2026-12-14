@@ -587,7 +587,8 @@ fn consistent_reading_reads_once_when_the_journal_is_still() {
 
 #[test]
 fn a_running_cloud_task_takes_no_local_capacity() {
-    let (_directory, api) = new_api();
+    let (_directory, mut api) = new_api();
+    api.config.cloud_caps.max_concurrent = 37;
     api.config
         .limits
         .set(SchedulerLimits::new(Some(2), Some(5)).unwrap());
@@ -602,7 +603,10 @@ fn a_running_cloud_task_takes_no_local_capacity() {
     let waiting = entry(&result, "local-wait");
     assert_eq!(waiting["position"], 1);
     assert_ne!(waiting["waiting_reason"], "global_cap");
-    assert_eq!(result["cloud"], json!({"running": 1, "queued": 0}));
+    assert_eq!(
+        result["cloud"],
+        json!({"running": 1, "queued": 0, "max_concurrent_runs": 37})
+    );
 }
 
 #[test]
@@ -616,7 +620,8 @@ fn a_queued_cloud_task_has_no_local_position_and_is_counted_apart() {
 
     assert_eq!(ids(&result["queued"]), ["local-1"]);
     assert_eq!(entry(&result, "local-1")["position"], 1);
-    assert_eq!(result["cloud"], json!({"running": 0, "queued": 1}));
+    assert_eq!(result["cloud"]["running"], 0);
+    assert_eq!(result["cloud"]["queued"], 1);
 }
 
 #[test]

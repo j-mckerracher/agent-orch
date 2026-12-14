@@ -20,8 +20,9 @@
 //!   decides. Only `Queued` tasks appear; `Created` tasks are not admitted. A `Waiting` task
 //!   (its worker ended its turn to wait for a reply) is in neither list; one with a reply to
 //!   deliver resumes under the same caps, so it can take a slot a queued task would get.
-//! * Cloud-target tasks that overflow did not place are in neither list. `cloud{running, queued}` counts every
-//!   cloud-target task. A task overflow placed on the cloud (DPES-1296) is listed in `running` or `queued` with
+//! * Cloud-target tasks that overflow did not place are in neither list. `cloud` counts every cloud-target task
+//!   that is running or queued and reports the configured `max_concurrent_runs`. A task overflow placed on
+//!   the cloud (DPES-1296) is listed in `running` or `queued` with
 //!   `placement: "cloud"`, its stored `placement_reason`, and the `placement_target` agent, model and thinking
 //!   level that runs it. A placed queued entry has no local position and waits as `cloud_pending`.
 //! * `position` is the 1-based "up next" order: tasks the scheduler starts on
@@ -171,11 +172,12 @@ pub(super) struct QueueSnapshot {
     cloud: CloudQueue,
 }
 
-/// Cloud-target tasks by state (DPES-882). Counts only: their records are not listed here.
-#[derive(Serialize)]
+/// Cloud-target task counts and run capacity (DPES-882).
+#[derive(Clone, Copy, Serialize)]
 struct CloudQueue {
     running: usize,
     queued: usize,
+    max_concurrent_runs: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
     wait_reason: Option<&'static str>,
 }
@@ -196,9 +198,7 @@ pub(super) struct Reading {
     pub(super) resumable: BTreeSet<String>,
     /// Queued local tasks an overflow placement waits to put on the cloud, by the GitHub code they wait for (DPES-1292).
     pub(super) placement_waits: BTreeMap<String, String>,
-    /// Cloud-target tasks by state, for the snapshot's `cloud` counts (DPES-882).
-    cloud_running: usize,
-    cloud_queued: usize,
+    cloud: CloudQueue,
 }
 
 impl DaemonApi {
@@ -271,17 +271,21 @@ impl DaemonApi {
                         .tasks_ready_to_resume()
                         .map_err(map_store_error)?,
                     placement_waits: self.store.placement_waits().map_err(map_store_error)?,
-                    cloud_running: self
-                        .store
-                        .count_cloud_tasks(
-                            TaskState::Running,
-                            self.config.cloud_caps.max_concurrent,
-                        )
-                        .map_err(map_store_error)?,
-                    cloud_queued: self
-                        .store
-                        .count_cloud_tasks(TaskState::Queued, self.config.cloud_caps.max_queued)
-                        .map_err(map_store_error)?,
+                    cloud: CloudQueue {
+                        running: self
+                            .store
+                            .count_cloud_tasks(
+                                TaskState::Running,
+                                self.config.cloud_caps.max_concurrent,
+                            )
+                            .map_err(map_store_error)?,
+                        queued: self
+                            .store
+                            .count_cloud_tasks(TaskState::Queued, self.config.cloud_caps.max_queued)
+                            .map_err(map_store_error)?,
+                        max_concurrent_runs: self.config.cloud_caps.max_concurrent,
+                        wait_reason: None,
+                    },
                 })
             },
         )
@@ -525,11 +529,7 @@ pub(super) fn build_snapshot(
         dispatch_blocked,
         running,
         queued,
-        cloud: CloudQueue {
-            running: reading.cloud_running,
-            queued: reading.cloud_queued,
-            wait_reason: None,
-        },
+        cloud: reading.cloud,
     })
 }
 

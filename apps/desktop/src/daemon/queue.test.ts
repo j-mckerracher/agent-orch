@@ -85,6 +85,7 @@ describe("parseQueueSnapshot", () => {
     ["a missing limits block", { ...valid(), limits: undefined }],
     ["a string limit", { ...valid(), limits: { max_concurrent_workers: "2", max_workers_per_project: 2 } }],
     ["a negative limit", { ...valid(), limits: { max_concurrent_workers: -1, max_workers_per_project: 2 } }],
+    ["an invalid cloud run limit", { ...valid(), cloud: { running: 0, queued: 0, max_concurrent_runs: "37" } }],
     ["a missing dispatch_blocked", { ...valid(), dispatch_blocked: undefined }],
     ["a missing running list", { ...valid(), running: undefined }],
     ["a running entry without an agent", { ...valid(), running: [{ task_id: "r1", project_id: "/p" }] }],

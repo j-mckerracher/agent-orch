@@ -152,7 +152,7 @@ describe("live mode", () => {
     });
     const { panel, dispatch, user, services } = await mountPanel(fake);
     await waitFor(() => expect(within(panel).getByTestId("activity-status")).toHaveTextContent("1 running, 2 queued"));
-    expect(panel).not.toHaveTextContent("20 / 24");
+    expect(panel).not.toHaveTextContent("20 running · 24 max");
     expect(panel).not.toHaveTextContent("20 of 24");
     expect(panel).not.toHaveTextContent("$26");
     await waitFor(() => expect(within(panel).queryByTestId("activity-budget")).toBeNull());
@@ -205,7 +205,7 @@ describe("live mode", () => {
     });
     const { panel, user } = await mountPanel(fake);
     await waitFor(() => expect(detailsFor(panel, "Local agents")).toHaveClass("activity-group-attention-waiting"));
-    expect(within(panel).getByTestId("activity-slots")).toHaveTextContent("1 / 2 · blocked");
+    expect(within(panel).getByTestId("activity-slots")).toHaveTextContent("1 running · 2 max · blocked");
     await expandSection(user, panel, "Local agents");
     expect(within(panel).getByTestId("activity-blocked")).toHaveTextContent("2 queued tasks cannot start.");
     expect(within(panel).getByTestId("activity-blocked-load")).toHaveTextContent(
@@ -931,18 +931,41 @@ describe("running task Open agent link", () => {
     fake.stub("queue.snapshot", {
       as_of_sequence: 1,
       epoch: "epoch-1",
-      limits: { max_concurrent_workers: 4, max_workers_per_project: 2 },
+      limits: { max_concurrent_workers: 10, max_workers_per_project: 2 },
       dispatch_blocked: false,
       running: [],
       queued: [],
-      cloud: { running: 0, queued: 2, wait_reason: "cloud_sign_in_required" },
+      cloud: { running: 0, queued: 2, max_concurrent_runs: 37, wait_reason: "cloud_sign_in_required" },
     });
-    const { panel } = await mountPanel(fake);
+    const { panel, user } = await mountPanel(fake);
 
     const alert = await within(panel).findByTestId("activity-cloud-sign-in");
     expect(alert).toHaveAttribute("role", "alert");
     expect(alert).toHaveTextContent("Cloud sign-in required. 2 queued cloud tasks cannot start.");
     expect(alert).toHaveTextContent("gcloud auth login");
-    expect(detailsFor(panel, "Cloud agents")).toHaveTextContent("0 running · 2 queued");
+    expect(within(detailsFor(panel, "Local agents")).getByText("0 running · 10 max", { exact: true })).toBeVisible();
+    const cloud = within(detailsFor(panel, "Cloud agents"));
+    expect(cloud.getByText("0 running · 37 max", { exact: true })).toBeVisible();
+    await expandSection(user, panel, "Cloud agents");
+    expect(cloud.getByText("2 queued", { exact: true })).toBeVisible();
+  });
+
+  it("shows cloud counts without inventing a maximum for an older daemon", async () => {
+    const fake = liveDaemon();
+    fake.stub("queue.snapshot", {
+      as_of_sequence: 1,
+      epoch: "epoch-1",
+      limits: { max_concurrent_workers: 10, max_workers_per_project: 2 },
+      dispatch_blocked: false,
+      running: [],
+      queued: [],
+      cloud: { running: 0, queued: 2 },
+    });
+    const { panel, user } = await mountPanel(fake);
+
+    const cloud = within(detailsFor(panel, "Cloud agents"));
+    expect(await cloud.findByText("0 running · max unavailable", { exact: true })).toBeVisible();
+    await expandSection(user, panel, "Cloud agents");
+    expect(cloud.getByText("2 queued", { exact: true })).toBeVisible();
   });
 });

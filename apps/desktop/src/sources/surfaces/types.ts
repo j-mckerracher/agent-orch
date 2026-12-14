@@ -656,7 +656,7 @@ export interface ActivitySnapshot {
    * attention. Updated: 2026-11-11 04:34:06 -0700 MST.
    */
   degraded?: { tasks?: string; approvals?: string };
-  cloud?: { running: number; queued: number; waitReason: string | null };
+  cloud?: { running: number; queued: number; maxConcurrentRuns: number | null; waitReason: string | null };
 }
 export interface ActivitySource {
   readonly provenance: Provenance;

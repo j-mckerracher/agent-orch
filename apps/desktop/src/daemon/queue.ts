@@ -49,6 +49,7 @@ export interface QueueLoadWait {
 export interface QueueCloudSummaryWire {
   running: number;
   queued: number;
+  max_concurrent_runs?: number;
   wait_reason?: string | null;
 }
 
@@ -105,6 +106,7 @@ const cloudSummary = (value: unknown): QueueCloudSummaryWire | undefined => {
   return {
     running: count(value.running, "cloud.running"),
     queued: count(value.queued, "cloud.queued"),
+    ...(value.max_concurrent_runs === undefined ? {} : { max_concurrent_runs: count(value.max_concurrent_runs, "cloud.max_concurrent_runs") }),
     ...(waitReason !== null ? { wait_reason: waitReason } : {}),
   };
 };

@@ -389,6 +389,7 @@ export function ActivityPanel() {
   );
   const settingsResult = useRetained(settingsLoaded, "activity-work-pause");
   const snapshot: ActivitySnapshot | null = activity.status === "ok" ? activity.data : null;
+  const cloud = snapshot?.cloud;
   const settingsReadFailed = !fixture && settingsSupported && settingsLoaded.status !== "loading" && settingsLoaded.status !== "ok";
   const daemonSupportsWorkPause =
     !fixture && settingsSupported && !settingsReadFailed && settingsResult.status === "ok" && typeof settingsResult.data.workPaused === "boolean";
@@ -622,7 +623,7 @@ export function ActivityPanel() {
 
           <Disclosure
             summary="Local agents"
-            count={`${snapshot?.slots.status === "ok" ? `${snapshot.slots.value.used} / ${snapshot.slots.value.limit}` : "not available"}${agentsBlocked ? " · blocked" : ""}`}
+            count={`${snapshot?.slots.status === "ok" ? `${snapshot.slots.value.used} running · ${snapshot.slots.value.limit} max` : "not available"}${agentsBlocked ? " · blocked" : ""}`}
             className={agentsBlocked ? "activity-group activity-group-attention-waiting" : "activity-group"}
             data-testid="activity-slots"
           >
@@ -659,10 +660,10 @@ export function ActivityPanel() {
           </Disclosure>
           <Disclosure
             summary="Cloud agents"
-            count={snapshot?.cloud ? `${snapshot.cloud.running} running · ${snapshot.cloud.queued} queued` : "—"}
+            count={cloud ? `${cloud.running} running · ${cloud.maxConcurrentRuns === null ? "max unavailable" : `${cloud.maxConcurrentRuns} max`}` : "—"}
             className="activity-group"
           >
-            {!snapshot?.cloud && <p className="activity-empty">Cloud queue counts are not available.</p>}
+            {cloud ? <p>{cloud.queued} queued</p> : <p className="activity-empty">Cloud queue counts are not available.</p>}
             <NavLink to={{ name: "global", view: "cloud-agents" }}>Open Cloud agents</NavLink>
           </Disclosure>
           <ResourceStrip defaultOpen />

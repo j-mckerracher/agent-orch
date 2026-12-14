@@ -20,7 +20,7 @@ limits.
   "epoch": "…journal epoch…",
   "limits": { "max_concurrent_workers": 2, "max_workers_per_project": 2 },
   "dispatch_blocked": false,
-  "cloud": { "running": 0, "queued": 0 },
+  "cloud": { "running": 0, "queued": 0, "max_concurrent_runs": 1000 },
   "running": [{ "task_id": "…", "project_id": "…", "agent": "codex", "placement": null, "placement_reason": null, "placement_target": null }],
   "queued": [{
     "task_id": "…", "project_id": "…",
@@ -37,7 +37,7 @@ limits.
 - `queued`: tasks in state `Queued` only (`Created` tasks are not admitted),
   ordered by `position` (nulls last) then task id. Placed entries come after every local queued entry and sort by task id among themselves.
 - Cloud-target tasks that overflow did not place are in neither list. A local task that overflow placed on the cloud is listed, with `placement` set to `"cloud"`. See [Cloud placement](#cloud-placement).
-- The `cloud` object gives `running` and `queued` counts. Each count covers every cloud-target task in that state, placed tasks included.
+- The `cloud` object gives `running` and `queued` counts. Each count covers every cloud-target task in that state, placed tasks included. `max_concurrent_runs` is the daemon's configured cloud run limit, not the cloud provider's quota.
 - **`Waiting` tasks appear in neither list** (DPES-1108 phase 4). Their worker
   ended its turn to wait for a reply, so no process runs and no cap counts them.
   One with a reply to deliver and no open question is planned like a queued
