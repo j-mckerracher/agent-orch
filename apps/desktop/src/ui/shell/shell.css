@@ -21,8 +21,6 @@ body:has(.shell) {
   grid-template-rows: minmax(0, 1fr);
   height: 100dvh;
   min-width: 0;
-  max-width: 1800px;
-  margin: 0 auto;
   background: var(--paper, #fff);
   color: var(--ink, #111);
 }

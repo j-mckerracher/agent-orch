@@ -452,13 +452,14 @@ test("focused main stays below the connection banner at 760x700", async ({ page 
 });
 
 // DPES-1102: sidebar resizing and window bounds. The window can be as small as 760x600 (tauri.conf.json) and as
-// wide as an ultrawide display; at every size, and with the sidebar at either bound or collapsed, no shell region
-// may scroll horizontally.
+// wide as an ultrawide display. The shell fills the window without horizontal scrolling at either sidebar bound
+// or when collapsed.
 const windowSizes = [
   { width: 760, height: 600 },
   { width: 1280, height: 800 },
   { width: 1800, height: 900 },
   { width: 2560, height: 1080 },
+  { width: 3440, height: 1440 },
 ] as const;
 const sidebarStates = ["min", "max", "collapsed"] as const;
 
@@ -476,7 +477,7 @@ async function horizontalOverflow(page: Page) {
 
 for (const size of windowSizes) {
   for (const state of sidebarStates) {
-    test(`no horizontal overflow at ${size.width}x${size.height} with the sidebar ${state}`, async ({ page }) => {
+    test(`the shell fills ${size.width}x${size.height} without horizontal overflow with the sidebar ${state}`, async ({ page }) => {
       await page.setViewportSize(size);
       await page.goto("/?fixture=1#/workspace");
       await expect(page.getByTestId("fixture-banner")).toBeVisible();
@@ -488,6 +489,7 @@ for (const size of windowSizes) {
         await page.keyboard.press(state === "min" ? "Home" : state === "max" ? "End" : "Enter");
       }
 
+      expect(await page.locator(".shell").boundingBox()).toMatchObject({ x: 0, width: size.width });
       for (const { selector, overflow } of await horizontalOverflow(page)) {
         expect(overflow, `${selector} scrolls horizontally`).toBeLessThanOrEqual(1);
       }
