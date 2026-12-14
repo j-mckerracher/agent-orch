@@ -9,9 +9,9 @@ Versioning and the steps to release are in [RELEASE.md](RELEASE.md).
 
 | File | Runs on | Triggers | What it does |
 | --- | --- | --- | --- |
-| `.github/workflows/ci.yml` | `macos-15`, `windows-2025`, Linux | approved pull request, merge queue, manual | Runs the native gates and their Windows/macOS verdicts. On a pull request it also calls the lint, catalog, contract, policy, PR metadata, security, and dependency audit workflows. |
+| `.github/workflows/ci.yml` | `macos-15`, `windows-2025`, Linux | pull request, merge queue, manual | Runs the lint, catalog, contract, policy, PR validation, security, and dependency audit workflows on pull requests. The merge queue and manual runs execute the native gates and report the Windows and macOS verdicts. |
 | `.github/workflows/linux-trial.yml` | `ubuntu-24.04` | manual | A trial, not a gate. It runs Rust workspace tests on Linux in eleven legs, including eight daemon unit-test shards. Build failures fail the trial; failed tests are reported in the job summary. |
-| `.github/workflows/audit.yml` | `ubuntu-24.04` | called by approved PR CI for dependency input changes, manual | Runs `cargo deny` and `cargo audit` for both manifests and lockfiles and `npm audit` for the desktop. |
+| `.github/workflows/audit.yml` | `ubuntu-24.04` | called by PR CI for dependency input changes, manual | Runs `cargo deny` and `cargo audit` for both manifests and lockfiles and `npm audit` for the desktop. |
 | `.github/workflows/release.yml` | `macos-15`, `windows-2025`; `publish` on `ubuntu-latest` | manual or dispatched by `release-please.yml` | Builds both installers. A run on a `v*` tag with `publish` set publishes the GitHub release. |
 | `.github/workflows/release-please.yml` | `ubuntu-24.04` | manual on `main` | Opens or updates the release pull request. If the release PR has merged, it creates the annotated `v*` tag and dispatches `release.yml` with `publish=true`. |
 
@@ -21,21 +21,13 @@ in `release.yml` (it publishes the release), `contents`, `issues` and `pull-requ
 release-please job, and `actions: write` plus `contents: write` for the job that tags and dispatches
 the release. Signing and updater secrets are mapped only into the `Package` step of `release.yml`.
 
-### Approving pull request CI
+### Pull request CI
 
-On a normal PR, open its `ci` run in Actions, choose **Review deployments**, and approve
-`pr-ci-approval`. A member of `@mc-innersource/mc-innersource-admin` can approve it. Jobs wait
-before claiming a runner. A new revision cancels a superseded run and needs a new approval. If
-you edit PR metadata or change labels, approve the separate `PR Metadata` run to recheck it without
-restarting the native jobs. A `ci:hotfix-exception` label change also rechecks lint. For
-release-please PRs, use **Approve workflows to run** on the pull request instead. That run
-does not ask for a second approval.
-
-Rejecting approval records failed required verdicts without running code from the PR. GitHub
-treats skipped required jobs as successful, so the small verdict jobs report a failure instead.
-The approval job controls normal CI spend; it is not a security boundary. A contributor who
-can change a workflow on a PR branch can change its runner schedule. Code-owner review still
-protects `main`. Use a hard GitHub Actions budget to cap total repository spend.
+CI starts automatically when a pull request opens, reopens, or receives new commits.
+Edits and label changes run the separate `PR Metadata` workflow without restarting the
+native jobs. A `ci:hotfix-exception` label change also rechecks lint.
+GitHub may still require **Approve workflows to run** when release-please opens or updates a
+PR with its built-in workflow token.
 
 The merge queue runs full native CI automatically. A push to `main` does not start another
 run. To check `main` or refresh the shared Cargo caches, use `gh workflow run ci.yml --ref main`.
@@ -91,58 +83,35 @@ The Windows list is the published runbook
 Windows and macOS counts differ because tests are gated by `cfg`. Expected counts are never edited
 to fit a run; a change needs a reason in the commit that edits it.
 
-### Windows jobs and what a pull request runs
+### Windows jobs in the merge queue
 
 The Windows gates run as nine parallel jobs beside a harness job: engine build, engine daemon tests (a 19-way
 matrix: 16 unit shards, 2 `conversation_runtime` shards and one `other` shard), engine tests (a), engine store
 tests (a 7-way matrix), engine tests (b), tauri build, tauri tests, desktop, and desktop package.
 `scripts/ci/windows-jobs.mjs` holds the job table, the rules that pick the jobs for a change, and the verdict.
-`gates (windows)` is the one check over all of them, and it keeps the name that branch protection watches.
+`gates (windows)` reports their combined result on the merge group.
 
-| Changed files on a pull request | Jobs that run |
+| Changed files in the merge group | Windows jobs that run |
 | --- | --- |
 | every file is ordinary prose: a Markdown file under `docs/` or at the repository root, outside `docs/evidence/` and `docs/third-party/`, that is not an assignment-profile policy file and whose name does not mark it as behavioral or as an example | harness |
 | anything else, including a file the rules do not recognize, a non-portable path, an empty diff, or a diff git cannot list | every job |
 
 The rules are the assignment-profile policy's (`docs/assignment-profile-policy-v1.md`), implemented once in `scripts/ci/assignment-profile.mjs`. `docs/fixtures/check-assignment-profile-cases-v1.mjs` checks that module against the decision fixtures. Any change that is not docs-only runs every group, including a frontend-only one.
 
-#### Most tests run in the merge queue
+#### Native tests run in the merge queue
 
-To cut CI spend (DPES-1370), an approved pull request that is not docs-only runs only the jobs
-marked `pr` in `scripts/ci/windows-jobs.mjs`:
+Pull requests run lint, catalog, contract, policy, PR validation, security, and the dependency audit
+when dependency inputs change. On a pull request, `gates (windows)` checks whether change
+selection succeeded so a selection failure blocks the PR even if GitHub skips downstream checks.
+The native jobs and `gates (macos)` are skipped on pull requests.
+When a pull request enters the merge queue, the `merge_group` event runs native CI on the combined
+commit. Both `gates (windows)` and `gates (macos)` must pass there before GitHub updates `main`.
 
-| After PR approval | Also run in the merge queue or on manual CI dispatch |
-| --- | --- |
-| Windows: `harness`, `engine-build` (daemon, CLI and eval builds, `clippy-scoped`, `windows-transport-tests`, `p12-windows-checks`), `tauri-build` (Tauri build and clippy) | Windows: daemon tests (19 shards), store tests (7 shards), engine tests (a) and (b), tauri tests, desktop (vitest), desktop package (NSIS installer) |
-| macOS: `workspace-1`, `workspace-2`, `desktop-ui`, `desktop-e2e`, `desktop-package` | macOS: `daemon-unit-*`, `daemon-conv`, `daemon-int`, `store-*`, `crates`, `tauri` |
-
-So a pull request builds the daemon, CLI, evals and Tauri host on Windows, runs their clippy gates, and runs the
-workspace tests, the desktop UI tests and the real-daemon e2e on macOS. It does not run the `orchestrator-daemon`,
-`orchestrator-store` or `orchestrator-ipc` suites or the Tauri tests on any platform. The full
-merge-queue run covers those suites before the PR lands.
-
-**The merge queue runs every job.** A pull request joins the queue when it is approved and green, and `ci` runs on the
-`merge_group` event: a full run on the merge result. The group's changes (its base to its head) go through the same
-assignment-profile rules, so a docs-only group runs only the harness. Any other group runs every job. The pull request
-lands only if `gates (windows)` and `gates (macos)` pass there, so a pull request's skipped tests still run before `main`
-moves. Keep the merge queue ruleset enabled with both native checks required. A bypass skips
-this verification and no post-merge run replaces it.
-
-These pull requests run every selected job before they reach the queue:
-
-- One labeled `ci:full`. Add the label, then re-run `ci` or push. The selection reads the labels live, and a full run
-  chooses its groups from the whole change set, not only what the latest push changed.
-- The release pull request (branch `release-please--*`), because `release.yml` does not re-run `ci.yml`.
-- One whose labels cannot be read.
-
-Use `ci:full` for a change to the daemon, store, IPC or Tauri host whose tests you need before it lands.
-
-A docs-only pull request or merge group runs the harness and neither native matrix. For other
-changes, a manual dispatch or a merge-queue run uses every native job. The macOS leg table is
-`MACOS_JOBS` in `scripts/ci/windows-jobs.mjs`. Most macOS legs restore the shared Cargo cache;
-only `daemon-unit-1` saves it, on a manual run on `main`. The macOS verdict accepts a skipped
-matrix only when no leg was selected. `workspace-tests` excludes the daemon, store and IPC
-suites because their full runs have their own gates.
+A docs-only merge group runs the harness and neither native matrix. Other merge groups and manual
+dispatches use every native job. The macOS leg table is `MACOS_JOBS` in `scripts/ci/windows-jobs.mjs`.
+Most macOS legs restore the shared Cargo cache. Only `daemon-unit-1` saves it, on a manual run on
+`main`. The macOS verdict accepts a skipped matrix only when no leg was selected.
+`workspace-tests` excludes the daemon, store, and IPC suites because each has its own gate.
 
 `daemon-tests` and `store-tests` are sharded by `scripts/ci/cargo-shard.mjs`, which partitions tests by a
 deterministic FNV-1a hash of the leaf test name (`daemon-tests`) or by test binary (`store-tests`: `--lib` plus
@@ -150,37 +119,21 @@ striped `tests/*.rs` files), so every pinned test name in `windows-test-names.js
 still maps to exactly one shard and a renamed or deleted pinned test still fails the run (`DAEMON_TEST_SHARD`
 and `STORE_TEST_SHARD` select the shard; see `scripts/ci/cargo-shard.mjs`).
 
-The rules above choose every group for a pull request's first run and for a follow-up push without a verified baseline. A
-follow-up push with one chooses its groups and legs from its own delta instead (see [Follow-up pushes](#follow-up-pushes)).
-
-To force every job on a pull request, add the `ci:full` label and re-run `ci` (see below), or start a manual run of `ci` on its branch:
-`gh workflow run ci.yml --ref <branch>`. That run is a full run. Adding the label alone does not
-start the native jobs.
-
-The docs-only rules exclude evidence, third-party documentation and Markdown that records
-behavior or examples. If a change needs native tests despite its classification, dispatch
-`ci.yml` on the branch before merging.
+For an on-demand native run, use `gh workflow run ci.yml --ref <branch>`. The `ci:full` label
+no longer changes when native CI runs.
 
 ### Follow-up pushes
 
-A push to an open pull request (`synchronize`) runs only what its own change reaches, and only against a verified
-baseline: a successful `ci` run on the same pull request. Its head must be an ancestor of the
-new head, and the base commit must predate the run. Lint and Security also require evidence that
-their checks ran successfully in the baseline, so a green native result alone cannot cause
-either to skip verification.
+On a follow-up push, Lint and Security can use a verified baseline from a successful CI run on
+the same pull request. The baseline head must be an ancestor of the new head, the base commit
+must predate the run, and the earlier check must have passed.
 
-- `ci.yml` runs the groups that the delta's paths reach (`groupsForDeltaFiles`).
 - `security.yml` skips its gate when the delta is ordinary prose, which Lint's gitleaks still reads.
-- `lint.yml` skips its validators unless the delta holds a Markdown, YAML, or `.github/` file. A label change on an
-  unchanged head skips them the same way.
+- `lint.yml` skips its validators unless the delta holds a Markdown, YAML, or `.github/` file.
+  A label change on an unchanged head can also skip them.
 
-Every other case runs everything: `opened`, `reopened`, no baseline, a path no table maps, or a delta git cannot read.
-A run that GitHub does not link to the pull request, such as a fork's, has no baseline. An error during the lookup runs
-the gate.
-
-Two limits remain. A base commit pushed with an older committer date than the baseline run is not seen as a move, and
-neither is a retarget to a branch whose tip predates the run. On a busy base branch the base
-often moves between pushes, and then every push runs everything after approval.
+Both checks run when they cannot verify a baseline or read the delta. An older committer date
+on a new base commit, including when a pull request is retargeted, can hide that the base moved.
 
 ### Cargo cache (Windows)
 

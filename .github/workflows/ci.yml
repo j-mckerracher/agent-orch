@@ -1,19 +1,11 @@
 name: ci
 
-# Native gates on macOS and Windows. The gate list, expected counts and verdict rules live in
-# scripts/ci/gates.mjs (Windows mirrors docs/evidence/priority-11r3-windows-acceptance-efa5e8a-runbook.md).
-# The Windows gates run as parallel jobs. A pull request runs them unless its changed files are docs-only under the
-# assignment-profile policy (scripts/ci/assignment-profile.mjs, applied by scripts/ci/windows-jobs.mjs); a follow-up
-# push runs only the groups its own delta reaches (scripts/ci/pr-delta.mjs), and every other event runs all of them.
-# A pull request runs the jobs marked `pr` in windows-jobs.mjs unless CI selects a full run.
-# The merge queue runs the full selected set on the combined result before it lands.
-# Manual dispatch, the release pull request and a pull request labeled `ci:full` also select the full set.
-# `gates (windows)` is the one verdict over all of them. See docs/release-ci.md.
+# Pull requests run policy, validation, lint, security, and dependency checks.
+# Native suites run on the combined merge-queue commit, or on manual dispatch.
+# The required macOS and Windows verdicts protect main on the merge queue.
 
 on:
   pull_request:
-  # The merge queue runs every job on the merge result before it lands, so a pull request that skipped the bulk of the
-  # tests is still tested before main moves. It needs the merge_queue rule on main (docs/release-ci.md).
   merge_group:
   workflow_dispatch:
 
@@ -24,44 +16,12 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  approve:
-    name: Approve PR CI
-    # GitHub already holds workflows triggered by the release-please GITHUB_TOKEN for approval.
-    # 41898282 is github-actions[bot]. Keep this exception in sync with the one in changes.
-    if: >-
-      github.event_name == 'pull_request' &&
-      !(github.event.sender.id == 41898282 &&
-        github.event.pull_request.user.id == 41898282 &&
-        github.event.pull_request.head.repo.full_name == github.repository &&
-        github.head_ref == 'release-please--branches--main')
-    runs-on: ubuntu-slim
-    timeout-minutes: 2
-    permissions: {}
-    environment:
-      name: pr-ci-approval
-      deployment: false
-    steps:
-      - run: echo "PR CI approved."
-
   changes:
     name: change selection
-    needs: approve
-    if: >-
-      !cancelled() &&
-      (needs.approve.result == 'success' ||
-       (needs.approve.result == 'skipped' &&
-        (github.event_name != 'pull_request' ||
-         (github.event.sender.id == 41898282 &&
-          github.event.pull_request.user.id == 41898282 &&
-          github.event.pull_request.head.repo.full_name == github.repository &&
-          github.head_ref == 'release-please--branches--main'))))
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
       contents: read
-      actions: read
-      # The pull request's labels, read live so that a re-run sees a `ci:full` label added after the push.
-      pull-requests: read
     outputs:
       engine: ${{ steps.select.outputs.engine }}
       tauri: ${{ steps.select.outputs.tauri }}
@@ -72,8 +32,7 @@ jobs:
       full: ${{ steps.select.outputs.full }}
       audit: ${{ steps.audit.outputs.run }}
     steps:
-      # On a pull request, HEAD is GitHub's merge commit: HEAD^1 is the base and HEAD^2 the head. Full history lets a
-      # follow-up push check that its last green commit is an ancestor of the head.
+      # Audit and merge-group change selection need the history between the base and head.
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -82,20 +41,14 @@ jobs:
 
       - name: Select the gate groups
         id: select
+        if: github.event_name != 'pull_request'
         env:
           EVENT_NAME: ${{ github.event_name }}
-          EVENT_ACTION: ${{ github.event.action }}
-          # A merge-queue group has no pull request: its base and head classify its changes the same way.
-          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha }}
-          PR_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-          PR_BRANCH: ${{ github.head_ref }}
-          REPO: ${{ github.repository }}
-          GH_TOKEN: ${{ github.token }}
+          GROUP_HEAD_SHA: ${{ github.event.merge_group.head_sha }}
+          GROUP_BASE_SHA: ${{ github.event.merge_group.base_sha }}
         run: >-
-          node scripts/ci/windows-jobs.mjs select --event "$EVENT_NAME" --action "$EVENT_ACTION"
-          --head-sha "$PR_HEAD_SHA" --base-sha "$PR_BASE_SHA" --pr "$PR_NUMBER" --branch "$PR_BRANCH"
-          --repo "$REPO" >> "$GITHUB_OUTPUT"
+          node scripts/ci/windows-jobs.mjs select --event "$EVENT_NAME"
+          --head-sha "$GROUP_HEAD_SHA" --base-sha "$GROUP_BASE_SHA" >> "$GITHUB_OUTPUT"
 
       - name: Select dependency audit
         id: audit
@@ -113,7 +66,7 @@ jobs:
 
   audit:
     needs: changes
-    if: "!cancelled() && needs.changes.result == 'success' && needs.changes.outputs.audit == 'true'"
+    if: "!cancelled() && needs.changes.result == 'success' && github.event_name == 'pull_request' && needs.changes.outputs.audit == 'true'"
     permissions:
       contents: read
     uses: ./.github/workflows/audit.yml
@@ -163,7 +116,7 @@ jobs:
   harness:
     name: "windows: harness"
     needs: changes
-    if: "!cancelled() && needs.changes.result != 'skipped'"
+    if: "!cancelled() && github.event_name != 'pull_request' && needs.changes.result != 'skipped'"
     runs-on: windows-2025
     timeout-minutes: 30
     permissions:
@@ -224,7 +177,7 @@ jobs:
   engine-build:
     name: "windows: engine build"
     needs: changes
-    if: "!cancelled() && needs.changes.result == 'success' && needs.changes.outputs.engine == 'true'"
+    if: "!cancelled() && github.event_name != 'pull_request' && needs.changes.result == 'success' && needs.changes.outputs.engine == 'true'"
     runs-on: windows-2025
     timeout-minutes: 120
     permissions:
@@ -335,7 +288,7 @@ jobs:
   engine-daemon-tests:
     name: "windows: daemon (${{ matrix.shard }})"
     needs: changes
-    if: "!cancelled() && needs.changes.result == 'success' && needs.changes.outputs.engine == 'true' && needs.changes.outputs.full == 'true'"
+    if: "!cancelled() && github.event_name != 'pull_request' && needs.changes.result == 'success' && needs.changes.outputs.engine == 'true' && needs.changes.outputs.full == 'true'"
     runs-on: windows-2025
     timeout-minutes: 120
     strategy:
@@ -449,7 +402,7 @@ jobs:
   engine-store-tests:
     name: "windows: store (${{ matrix.shard }}/7)"
     needs: changes
-    if: "!cancelled() && needs.changes.result == 'success' && needs.changes.outputs.engine == 'true' && needs.changes.outputs.full == 'true'"
+    if: "!cancelled() && github.event_name != 'pull_request' && needs.changes.result == 'success' && needs.changes.outputs.engine == 'true' && needs.changes.outputs.full == 'true'"
     runs-on: windows-2025
     timeout-minutes: 120
     strategy:
@@ -538,7 +491,7 @@ jobs:
   engine-tests-a:
     name: "windows: engine tests (a)"
     needs: changes
-    if: "!cancelled() && needs.changes.result == 'success' && needs.changes.outputs.engine == 'true' && needs.changes.outputs.full == 'true'"
+    if: "!cancelled() && github.event_name != 'pull_request' && needs.changes.result == 'success' && needs.changes.outputs.engine == 'true' && needs.changes.outputs.full == 'true'"
     runs-on: windows-2025
     timeout-minutes: 120
     permissions:
@@ -646,7 +599,7 @@ jobs:
   engine-tests-b:
     name: "windows: engine tests (b)"
     needs: changes
-    if: "!cancelled() && needs.changes.result == 'success' && needs.changes.outputs.engine == 'true' && needs.changes.outputs.full == 'true'"
+    if: "!cancelled() && github.event_name != 'pull_request' && needs.changes.result == 'success' && needs.changes.outputs.engine == 'true' && needs.changes.outputs.full == 'true'"
     runs-on: windows-2025
     timeout-minutes: 120
     permissions:
@@ -754,7 +707,7 @@ jobs:
   tauri-build:
     name: "windows: tauri build"
     needs: changes
-    if: "!cancelled() && needs.changes.result == 'success' && needs.changes.outputs.tauri == 'true'"
+    if: "!cancelled() && github.event_name != 'pull_request' && needs.changes.result == 'success' && needs.changes.outputs.tauri == 'true'"
     runs-on: windows-2025
     timeout-minutes: 120
     permissions:
@@ -854,7 +807,7 @@ jobs:
   tauri-tests:
     name: "windows: tauri tests (${{ matrix.shard }}/2)"
     needs: changes
-    if: "!cancelled() && needs.changes.result == 'success' && needs.changes.outputs.tauri == 'true' && needs.changes.outputs.full == 'true'"
+    if: "!cancelled() && github.event_name != 'pull_request' && needs.changes.result == 'success' && needs.changes.outputs.tauri == 'true' && needs.changes.outputs.full == 'true'"
     runs-on: windows-2025
     timeout-minutes: 120
     strategy:
@@ -967,7 +920,7 @@ jobs:
   desktop:
     name: "windows: desktop (${{ matrix.shard }}/4)"
     needs: changes
-    if: "!cancelled() && needs.changes.result == 'success' && needs.changes.outputs.desktop == 'true' && needs.changes.outputs.full == 'true'"
+    if: "!cancelled() && github.event_name != 'pull_request' && needs.changes.result == 'success' && needs.changes.outputs.desktop == 'true' && needs.changes.outputs.full == 'true'"
     runs-on: windows-2025
     timeout-minutes: 60
     # The vitest suite is CPU-bound on the two-core Windows runner: three shards run it in about a third of the time.
@@ -1026,7 +979,7 @@ jobs:
   desktop-package:
     name: "windows: desktop package"
     needs: changes
-    if: "!cancelled() && needs.changes.result == 'success' && needs.changes.outputs.package == 'true' && needs.changes.outputs.full == 'true'"
+    if: "!cancelled() && github.event_name != 'pull_request' && needs.changes.result == 'success' && needs.changes.outputs.package == 'true' && needs.changes.outputs.full == 'true'"
     runs-on: windows-2025
     timeout-minutes: 120
     permissions:
@@ -1123,8 +1076,7 @@ jobs:
           if-no-files-found: warn
           retention-days: 30
 
-  # The one Windows verdict, and the check name branch protection watches. Each job must succeed when its group
-  # was selected and must be skipped (or succeed) when it was not.
+  # Fail PR checks when change selection fails, even when the dependent checks are skipped.
   gates-windows:
     name: gates (windows)
     needs: [changes, harness, engine-build, engine-daemon-tests, engine-tests-a, engine-store-tests, engine-tests-b, tauri-build, tauri-tests, desktop, desktop-package]
@@ -1136,29 +1088,28 @@ jobs:
     env:
       NEEDS: ${{ toJSON(needs) }}
     steps:
-      # GitHub treats a skipped required job as passing. Fail without checking out an unapproved revision.
+      # GitHub treats a skipped required job as passing. Fail if change selection did not succeed.
       - name: Require successful change selection
         if: needs.changes.result != 'success'
         run: exit 1
 
       - name: Check out
-        if: needs.changes.result == 'success'
+        if: github.event_name != 'pull_request' && needs.changes.result == 'success'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
       - name: Verdict over the Windows jobs
-        if: needs.changes.result == 'success'
+        if: github.event_name != 'pull_request' && needs.changes.result == 'success'
         run: node scripts/ci/windows-jobs.mjs verdict
 
   # The macOS gates run as parallel legs of one matrix job (the table is MACOS_JOBS in scripts/ci/windows-jobs.mjs).
-  # A pull request runs no leg when its changed files are docs-only. Otherwise it runs only the legs whose gates no
-  # Windows job runs, or every leg in a full run (see `full` above); every other event runs all of them.
+  # A docs-only merge group runs no macOS legs. Other merge groups and manual runs select every leg.
   # `gates (macos)` is the one verdict over them.
   macos:
     name: "macos: ${{ matrix.job }}"
     needs: changes
-    if: "!cancelled() && needs.changes.result == 'success' && needs.changes.outputs.macos != '[]'"
+    if: "!cancelled() && github.event_name != 'pull_request' && needs.changes.result == 'success' && needs.changes.outputs.macos != '[]'"
     runs-on: macos-15
     timeout-minutes: 30
     strategy:
@@ -1296,7 +1247,7 @@ jobs:
   macos-verdict:
     name: gates (macos)
     needs: [changes, macos]
-    if: always()
+    if: always() && github.event_name != 'pull_request'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions: {}

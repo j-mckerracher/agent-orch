@@ -8,12 +8,12 @@ rules:
   self-repository:
     # These workflow calls already use the caller's commit. Actionlint and mayo-policy do not yet accept $/.
     ignore:
-      - ci.yml:112
-      - ci.yml:119
-      - ci.yml:126
-      - ci.yml:136
-      - ci.yml:144
-      - ci.yml:152
-      - ci.yml:161
-      - pr-metadata.yml:34
-      - pr-metadata.yml:44
+      - ci.yml:65
+      - ci.yml:72
+      - ci.yml:79
+      - ci.yml:89
+      - ci.yml:97
+      - ci.yml:105
+      - ci.yml:114
+      - pr-metadata.yml:20
+      - pr-metadata.yml:29

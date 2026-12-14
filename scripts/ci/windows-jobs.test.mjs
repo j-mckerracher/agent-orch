@@ -279,7 +279,7 @@ test("the workflow has a job for each table entry and an aggregator that waits f
   const step = /      - name: Usage reader smoke test\n        if: (?:matrix\.job == 'crates' && )?needs\.changes\.outputs\.smoke == 'true'\n        run: \|\n          node --test --test-reporter=tap "scripts\/smoke\/\*\.smoke\.mjs" \| tee "\$RUNNER_TEMP\/usage-smoke\.tap"\n          node apps\/desktop\/src-tauri\/sidecars\/codeburn\/require-tap-totals\.mjs "\$RUNNER_TEMP\/usage-smoke\.tap" 4\n/g;
   assert.equal([...yml.matchAll(step)].length, 2, "the smoke step must be in exactly the harness job and the macOS crates leg");
   // The macOS legs need the selection; a failed selection fails `gates (macos)` instead.
-  assert.match(yml, /^  macos-verdict:\n(?:    .*\n)*?    needs: \[changes, macos\]\n    if: always\(\)\n/m, "gates (macos) must judge changes and macos");
+  assert.match(yml, /^  macos-verdict:\n(?:    .*\n)*?    needs: \[changes, macos\]\n    if: always\(\) && github\.event_name != 'pull_request'\n/m, "gates (macos) must judge changes and macos");
   assert.match(yml, /^          test "\$CHANGES" = success$/m, "gates (macos) must fail when the selection failed");
   assert.match(yml, /smoke: \$\{\{ steps\.select\.outputs\.smoke \}\}/);
   assert.match(yml, /full: \$\{\{ steps\.select\.outputs\.full \}\}/, "changes lacks full");

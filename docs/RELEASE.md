@@ -11,15 +11,16 @@ publish jobs described in [release-ci.md](release-ci.md).
 2. The release pull request is titled `chore(release): DPES-1106 - Release X.Y.Z` and comes from the
    branch `release-please--branches--main`. It bumps every version file and writes the version's
    section of `docs/changelog.md`.
-3. Click **Approve workflows to run** on the release pull request and wait for the required checks
-   to pass. Get an approving code owner review, then merge. Refresh the release pull request before
+3. If GitHub shows **Approve workflows to run**, approve PR checks. Get an approving code owner
+   review, then add the PR to the merge queue. The Windows and macOS gates run on the queued commit.
+   Refresh the release pull request before
    approving it if more changes need to ship. Refreshing it can dismiss existing approvals.
 4. If the merged version is wrong, follow [Rollback and mistakes](#rollback-and-mistakes) first.
    Otherwise, run `gh workflow run release-please.yml --ref main` again. That run creates a draft
    release, creates the annotated `vX.Y.Z` tag at the merge commit, and starts `release.yml` on the
    tag with `publish=true`.
 5. `release.yml` builds both platforms and publishes the release. It does not re-run `ci.yml` or
-   `audit.yml`: the release pull request's checks are the gate, so read them before you merge.
+   `audit.yml`: the PR checks and merge-queue native tests cover the release before it merges.
 6. Check the release page. It lists the installers and `SHA256SUMS`, and it is a prerelease while any
    installer is unsigned.
 
