@@ -5,6 +5,30 @@
 Release-please writes each release's section from the conventional commit subjects that reach `main`.
 Do not edit a generated section by hand. See [RELEASE.md](RELEASE.md#changelog).
 
+## [0.1.131](https://github.com/mc-innersource/motif-mcao/compare/v0.1.130...v0.1.131) (2026-12-14)
+
+
+### Features
+
+* **agents:** DPES-1105 - Add Copilot Fusion ([#2220](https://github.com/mc-innersource/motif-mcao/issues/2220)) ([7c9262a](https://github.com/mc-innersource/motif-mcao/commit/7c9262ac593199cd81373b0a49796bd90bef44f3))
+* **desktop:** DPES-940 - Add the gcloud login button ([#2218](https://github.com/mc-innersource/motif-mcao/issues/2218)) ([e279ee6](https://github.com/mc-innersource/motif-mcao/commit/e279ee6483453b63846e30297b6a82fe653db3f0))
+* **desktop:** DPES-940 - Submit and save repo-less cloud work ([#2219](https://github.com/mc-innersource/motif-mcao/issues/2219)) ([5e87299](https://github.com/mc-innersource/motif-mcao/commit/5e87299b68b6b6e58cc939de41f35c63c45e81f2))
+
+
+### Bug Fixes
+
+* **agents:** DPES-1106 - Show Claude spending limits in conversations ([#2222](https://github.com/mc-innersource/motif-mcao/issues/2222)) ([9cc3a4d](https://github.com/mc-innersource/motif-mcao/commit/9cc3a4ddc66b2daa30d956fe16752da57fb1351a))
+* **desktop:** DPES-1105 - Align worker question radio labels ([#2224](https://github.com/mc-innersource/motif-mcao/issues/2224)) ([0bb113f](https://github.com/mc-innersource/motif-mcao/commit/0bb113f3b395d1f578bdfe3393d63e11fd981ec6))
+* **desktop:** DPES-1352 - Match shortcuts to sidebar order ([#2217](https://github.com/mc-innersource/motif-mcao/issues/2217)) ([9a0abdd](https://github.com/mc-innersource/motif-mcao/commit/9a0abddfcd196f8591aa624b78bb21b60edc4601))
+* **desktop:** DPES-940 - Explain why cloud task stop needs sign-in ([#2215](https://github.com/mc-innersource/motif-mcao/issues/2215)) ([2ed589e](https://github.com/mc-innersource/motif-mcao/commit/2ed589efe482ef6a933bcc9de4779e7dc4b5e823))
+* **desktop:** DPES-940 - Split oversized Vite bundle ([#2216](https://github.com/mc-innersource/motif-mcao/issues/2216)) ([d090f58](https://github.com/mc-innersource/motif-mcao/commit/d090f58fcb7c36a9de48592254eb54de2e635978))
+* **mcp:** DPES-1360 - Allow 500 calls and preserve action capacity ([#2223](https://github.com/mc-innersource/motif-mcao/issues/2223)) ([6b32103](https://github.com/mc-innersource/motif-mcao/commit/6b321036b3c724e2d31ba70c3c40b5b4015f5680))
+
+
+### Updates
+
+* **desktop:** DPES-940 - Link activity to Local agents ([#2225](https://github.com/mc-innersource/motif-mcao/issues/2225)) ([770eff5](https://github.com/mc-innersource/motif-mcao/commit/770eff5e8c45d59cbdded4e46fa7bbbdf11aa1f1))
+
 ## [0.1.130](https://github.com/mc-innersource/motif-mcao/compare/v0.1.129...v0.1.130) (2026-12-13)
 
 
