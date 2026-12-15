@@ -216,6 +216,7 @@ impl SqliteStore {
                         &message_key,
                         &message_text,
                         MessageAuthor::Orchestrator,
+                        None,
                     )
                     .await?;
                     bump_task_version(&mut transaction, &task_id).await?;

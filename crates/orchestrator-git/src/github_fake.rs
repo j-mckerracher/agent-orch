@@ -383,6 +383,18 @@ impl GitHub for FakeGitHub {
         Ok(found.map(|(_, number)| number))
     }
 
+    fn find_by_branch_at_base(
+        &self, repo: &RepoRef, branch: &str, base: &str,
+    ) -> Result<Option<u64>, GitHubError> {
+        let state = self.lock();
+        Ok(state.pulls.iter()
+            .filter(|((r, number), view)| r == repo && view.head_branch == branch
+                && view.base_branch == base && !state.cross_repository.contains(&(r.clone(), *number)))
+            .map(|((_, number), view)| (view.state == PrState::Open, *number))
+            .max()
+            .map(|(_, number)| number))
+    }
+
     fn find_by_head_commit(
         &self,
         repo: &RepoRef,

@@ -15,6 +15,8 @@ use orchestrator_core::contract::TaskContract;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+use crate::sqlite_cloud::is_valid_sha;
+use crate::sqlite_cloud_pr_repairs::repair_audit_outcome;
 use crate::{TaskDurableEvent, FORCE_STOP_PROVED, FORCE_STOP_REQUESTED, FORCE_STOP_UNCONFIRMED};
 
 /// Schema identifier carried by every session-scoped projected event.
@@ -346,6 +348,11 @@ pub fn project_task_activity(
     let (category, outcome) = task_kind_mapping(&row.kind)
         .ok_or_else(|| ProjectionError::UnmappedKind(row.kind.clone()))?;
     let (identity, day, agent) = shared_members(contract, context, writer)?;
+    let (repo, pr, commit) = if category == "delivery" {
+        repair_references(&row.payload)
+    } else {
+        (None, None, None)
+    };
     Ok(TaskAuditActivity {
         schema: SCOPED_SCHEMA,
         event_type: EVENT_TYPE,
@@ -363,9 +370,9 @@ pub fn project_task_activity(
             task_id: row.task_id.clone(),
             agent,
             actor: actor_of(writer),
-            repo: None,
-            pr: None,
-            commit: None,
+            repo,
+            pr,
+            commit,
             user: user_of(identity),
         },
         lineage: lineage_of(writer),
@@ -398,8 +405,29 @@ fn task_kind_mapping(kind: &str) -> Option<(&'static str, &'static str)> {
         "policy.changed" | "task.stalled" | "task.relaunch_requested" => {
             Some(("supervision", "not_applicable"))
         }
-        _ => None,
+        _ => repair_audit_outcome(kind).map(|outcome| ("delivery", outcome)),
     }
+}
+
+fn repair_references(payload: &serde_json::Value) -> (Option<String>, Option<String>, Option<String>) {
+    let repo = payload["repository"].as_str().filter(|repo| {
+        repo.split_once('/').is_some_and(|(owner, name)| {
+            [owner, name].iter().all(|part| {
+                !part.is_empty()
+                    && part
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-'))
+            })
+        })
+    });
+    let pr = repo
+        .zip(payload["pr_number"].as_u64())
+        .map(|(repo, number)| format!("https://github.com/{repo}/pull/{number}"));
+    let commit = payload["candidate_commit"]
+        .as_str()
+        .filter(|sha| is_valid_sha(sha))
+        .map(str::to_owned);
+    (repo.map(str::to_owned), pr, commit)
 }
 
 /// A finished tool call carries the adapter's success flag as its outcome. Every other session

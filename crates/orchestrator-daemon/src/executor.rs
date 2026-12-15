@@ -295,6 +295,7 @@ pub(crate) struct CloudDispatchHold(Mutex<CloudDispatchHoldState>);
 struct CloudDispatchHoldState {
     sign_in_revision: u64,
     entry: Option<CloudDispatchHoldEntry>,
+    repair_entry: Option<CloudDispatchHoldEntry>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -368,12 +369,25 @@ impl CloudDispatchHold {
             .expect("cloud sign-in revision exhausted");
     }
 
+    pub(crate) fn record_repair(&self, code: &'static str) {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).repair_entry =
+            Some(CloudDispatchHoldEntry { code, recorded_at: Instant::now() });
+    }
+
+    pub(crate) fn clear_repair(&self) {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).repair_entry = None;
+    }
+
     pub(crate) fn code(&self) -> Option<&'static str> {
-        self.0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .entry
-            .map(|entry| entry.code)
+        let state = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        state.entry.or_else(|| state.repair_entry.filter(|entry| {
+            entry.recorded_at.elapsed() < CLOUD_DISPATCH_RETRY_BACKOFF
+        })).map(|entry| entry.code)
+    }
+
+    pub(crate) fn repair_is_backing_off(&self) -> bool {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).repair_entry
+            .is_some_and(|entry| entry.recorded_at.elapsed() < CLOUD_DISPATCH_RETRY_BACKOFF)
     }
 
     pub(crate) fn is_backing_off(&self) -> bool {

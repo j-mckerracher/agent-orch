@@ -59,7 +59,14 @@ pub enum SubmitSource {
     Reference {
         repository: String,
         export: SourceExport,
+        publication: ReferencePublication,
     },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ReferencePublication {
+    NewPullRequest,
+    CandidateOnly { merge_from_sha: Option<String> },
 }
 
 /// Managed HVE v2 assignment fields. Protocol v2 requires all three together.
@@ -384,9 +391,23 @@ fn plan(request: &SubmitRequest) -> Result<Plan> {
     });
     let archive = match &request.source {
         SubmitSource::Bundle(export) => export,
-        SubmitSource::Reference { repository, export } => {
+        SubmitSource::Reference {
+            repository,
+            export,
+            publication,
+        } => {
             body["source_reference"] =
                 json!({"repository": repository, "base_sha": export.base_sha});
+            if let ReferencePublication::CandidateOnly { merge_from_sha } = publication {
+                body["source_reference"]["publication"] = json!("candidate_only");
+                if let Some(merge_from_sha) = merge_from_sha {
+                    rule(
+                        is_hex(merge_from_sha, 40) && merge_from_sha != &export.base_sha,
+                        "merge_from_sha must be a distinct 40-character lower-case hex commit",
+                    )?;
+                    body["source_reference"]["merge_from_sha"] = json!(merge_from_sha);
+                }
+            }
             export
         }
     };
@@ -487,7 +508,9 @@ fn check(request: &SubmitRequest) -> Result<()> {
 fn check_source(source: &SubmitSource) -> Result<()> {
     let export = match source {
         SubmitSource::Bundle(export) => export,
-        SubmitSource::Reference { repository, export } => {
+        SubmitSource::Reference {
+            repository, export, ..
+        } => {
             rule(
                 is_repository(repository),
                 "repository must be owner/name on GitHub",
@@ -1149,8 +1172,30 @@ mod tests {
         request.source = SubmitSource::Reference {
             repository: repository.to_owned(),
             export: source.clone(),
+            publication: ReferencePublication::NewPullRequest,
         };
         let planned = plan(&request).unwrap();
+        assert!(
+            planned.body["source_reference"]
+                .get("publication")
+                .is_none()
+        );
+        let SubmitSource::Reference { publication, .. } = &mut request.source else {
+            unreachable!();
+        };
+        *publication = ReferencePublication::CandidateOnly {
+            merge_from_sha: Some("a".repeat(40)),
+        };
+        let candidate = plan(&request).unwrap();
+        assert_eq!(
+            candidate.body["source_reference"]["publication"],
+            "candidate_only"
+        );
+        assert_eq!(
+            candidate.body["source_reference"]["merge_from_sha"],
+            "a".repeat(40)
+        );
+        assert_ne!(candidate.digest, planned.digest);
         assert_eq!(planned.body["source_reference"]["repository"], repository);
         assert_eq!(planned.body["source_reference"]["base_sha"], base);
         assert_eq!(planned.body["source"]["base_sha"], base);
@@ -1951,6 +1996,7 @@ mod tests {
 
         request.source = SubmitSource::Reference {
             repository: "mc-innersource/motif-mcao".to_owned(),
+            publication: ReferencePublication::NewPullRequest,
             export: SourceExport {
                 base_sha: BASE_SHA.to_owned(),
                 ..export(&dir)

@@ -798,6 +798,10 @@ pub(super) fn cloud_refusal(refusal: CloudRefusal) -> RpcError {
         CloudRefusal::GithubUnreachable => {
             RpcError::InvalidParamsDetail("github_unreachable".to_owned())
         }
+        CloudRefusal::RepairBackendUnavailable => {
+            RpcError::InvalidParamsDetail("cloud_repair_backend_unavailable".to_owned())
+        }
+        CloudRefusal::RepairPaused => RpcError::InvalidParamsDetail("cloud_repair_paused".to_owned()),
         CloudRefusal::SignInRequired => RpcError::InvalidParamsDetail(SIGN_IN_REQUIRED.to_owned()),
     }
 }
@@ -1811,6 +1815,11 @@ pub(super) fn dispatch_cloud_queue(
             }
             // A task the scheduler holds back (a dependency not succeeded, an open question or a
             // suspended workstream) stays queued, and the pass goes on past it.
+            if config.cloud_dispatch_hold.repair_is_backing_off()
+                && store.cloud_pr_repair(&task_id).is_ok_and(|repair| repair.is_some())
+            {
+                continue;
+            }
             let outcome = match held_back(store, &task_id, &held, overflow_enabled) {
                 Ok(true) => continue,
                 Ok(false) => start_cloud_upload(store, config, &task_id, spawn, dispatch_held),
@@ -2054,7 +2063,24 @@ fn refusal_code(refusal: &CloudRefusal) -> &'static str {
         CloudRefusal::GithubAuthorizationExpired => "github_authorization_expired",
         CloudRefusal::GithubSourceOff => "github_source_off",
         CloudRefusal::GithubUnreachable => "github_unreachable",
+        CloudRefusal::RepairBackendUnavailable => "cloud_repair_backend_unavailable",
+        CloudRefusal::RepairPaused => "cloud_repair_paused",
         CloudRefusal::SignInRequired => SIGN_IN_REQUIRED,
+    }
+}
+
+fn repair_wait_reason(refusal: &CloudRefusal) -> Option<&'static str> {
+    match refusal {
+        CloudRefusal::GithubNotConnected | CloudRefusal::GithubAuthorizationExpired => {
+            Some("Connect GitHub to resume the cloud repair")
+        }
+        CloudRefusal::GithubSourceOff | CloudRefusal::RepairBackendUnavailable => {
+            Some("The cloud service does not offer audited PR repairs")
+        }
+        CloudRefusal::RepairPaused => Some("Turn on Cloud First and autonomous actions to resume"),
+        CloudRefusal::GithubUnreachable => Some("The cloud service or GitHub could not be reached"),
+        CloudRefusal::SignInRequired => Some("Sign in to the cloud service to resume the repair"),
+        _ => None,
     }
 }
 
@@ -2309,6 +2335,13 @@ pub(super) fn submit_cloud_run_with<U: Uploader>(
         .as_ref()
         .is_some_and(CloudPlacement::is_cloud_first);
     let sign_in_revision = config.cloud_dispatch_hold.sign_in_revision();
+    let repair = match store.cloud_pr_repair(task_id) {
+        Ok(repair) => repair,
+        Err(error) => {
+            diag.error("cloud", "cloud_repair_unreadable", &[("task_id", task_id), ("error", &error.to_string())]);
+            return;
+        }
+    };
     let failure = match launch(store, config, task_id, &task, placement.as_ref(), connect) {
         Ok(None) => {
             config.cloud_dispatch_hold.clear();
@@ -2317,9 +2350,28 @@ pub(super) fn submit_cloud_run_with<U: Uploader>(
         Ok(Some(run_id)) => {
             config.cloud_dispatch_hold.clear_after_success();
             match start_submitted_run(store, config, task_id, &run_id) {
-                Ok(_) => return,
+                Ok(_) => {
+                    if let Some(repair) = &repair {
+                        config.cloud_dispatch_hold.clear_repair();
+                        if let Err(error) = store.set_cloud_pr_repair_admission_hold(&repair.parent_id, None) {
+                            diag.warn("cloud", "cloud_repair_hold_unrecorded", &[("task_id", task_id), ("error", &error.to_string())]);
+                        }
+                    }
+                    return;
+                }
                 Err(error) => LaunchFailure::Fault(map_store_error(error)),
             }
+        }
+        Err(LaunchFailure::Refused(refusal)) if repair.is_some() && repair_wait_reason(&refusal).is_some() => {
+            if let (Some(repair), Some(reason)) = (&repair, repair_wait_reason(&refusal)) {
+                let code = refusal_code(&refusal);
+                config.cloud_dispatch_hold.record_repair(code);
+                if let Err(error) = store.set_cloud_pr_repair_admission_hold(&repair.parent_id, Some(reason)) {
+                    diag.warn("cloud", "cloud_repair_hold_unrecorded", &[("task_id", task_id), ("error", &error.to_string())]);
+                }
+                diag.info("cloud", "cloud_repair_waiting", &[("task_id", task_id), ("reason", code)]);
+            }
+            return;
         }
         Err(LaunchFailure::Refused(refusal)) if refusal.retryable() && !cloud_first => {
             if matches!(
@@ -2381,6 +2433,15 @@ fn launch<U: Uploader>(
 ) -> Result<Option<String>, LaunchFailure> {
     ensure_transfer_configured(&config.cloud)?;
     let derived = derive_submit(store, config, task, placement)?;
+    if placement.is_some_and(CloudPlacement::is_cloud_first)
+        && !store
+            .record_delivery_repository(task_id, &derived.origin_repository)
+            .map_err(map_store_error)?
+    {
+        return Err(LaunchFailure::Fault(RpcError::InvalidParamsDetail(
+            "the Cloud First task's origin changed after dispatch was prepared".to_owned(),
+        )));
+    }
     with_scratch(|scratch| {
         let uploader = connect()?;
         let (source, dependencies) = run_source(
@@ -2416,9 +2477,17 @@ fn run_source<U: Uploader>(
     source_max_bytes: u64,
     diag: &orchestrator_diagnostics::Diagnostics,
 ) -> Result<(submit::SubmitSource, Option<DependencyBundle>), LaunchFailure> {
-    let github = github_source_of(uploader.github_status()).map_err(LaunchFailure::Refused)?;
-    let choice = match choose_source(placed, github).map_err(LaunchFailure::Refused)? {
-        SourceChoice::Reference if !placed => {
+    let status = uploader.github_status();
+    let repair = matches!(
+        derived.publication,
+        submit::ReferencePublication::CandidateOnly { .. }
+    );
+    if repair && matches!(&status, Ok(orchestrator_cloud::github::GrantStatus::Connected(grant)) if !grant.candidate_repairs) {
+        return Err(LaunchFailure::Refused(CloudRefusal::RepairBackendUnavailable));
+    }
+    let github = github_source_of(status).map_err(LaunchFailure::Refused)?;
+    let choice = match choose_source(placed || repair, github).map_err(LaunchFailure::Refused)? {
+        SourceChoice::Reference if !placed && !repair => {
             match commit_on_origin(&derived.repo, &derived.commit) {
                 Ok(true) => SourceChoice::Reference,
                 Ok(false) => SourceChoice::Upload,
@@ -2452,6 +2521,7 @@ fn run_source<U: Uploader>(
             let source = submit::SubmitSource::Reference {
                 repository: derived.origin_repository.clone(),
                 export,
+                publication: derived.publication.clone(),
             };
             Ok((source, None))
         }
@@ -2488,6 +2558,7 @@ struct Derived {
     task_id: String,
     workflow_correlation: String,
     origin_repository: String,
+    publication: submit::ReferencePublication,
     managed_assignment: submit::ManagedAssignment,
     /// The home requester an attributed run names, or none when attribution is off (DPES-741).
     requester: Option<String>,
@@ -2501,6 +2572,22 @@ fn derive_submit(
     task: &TaskRecord,
     placement: Option<&CloudPlacement>,
 ) -> Result<Derived, LaunchFailure> {
+    let repair = store.cloud_pr_repair(&task.contract.id)
+        .map_err(|error| LaunchFailure::Fault(map_store_error(error)))?;
+    if let Some(repair) = &repair {
+        use orchestrator_store::CloudPrRepairDispatch;
+        match store.cloud_pr_repair_dispatch(repair).map_err(map_store_error)? {
+            CloudPrRepairDispatch::Ready => {}
+            CloudPrRepairDispatch::Paused => {
+                return Err(LaunchFailure::Refused(CloudRefusal::RepairPaused));
+            }
+            CloudPrRepairDispatch::TargetChanged => {
+                return Err(LaunchFailure::Fault(RpcError::InvalidParamsDetail(
+                    "the original pull request no longer authorizes this cloud repair".to_owned(),
+                )));
+            }
+        }
+    }
     let settings = config.cloud_run.as_ref().map_err(|error| {
         LaunchFailure::Refused(match error {
             CloudRunSettingsError::Missing(setting) => CloudRefusal::MissingSetting { setting },
@@ -2551,6 +2638,25 @@ fn derive_submit(
                 .and_then(|selection| selection.effort.clone()),
         ),
     };
+    let mut managed_assignment = derive_managed_assignment(store, &contract.project_id);
+    let publication = match repair {
+        Some(repair) => {
+            if !origin_repository.eq_ignore_ascii_case(&repair.repository)
+                || commit != repair.head_sha
+            {
+                return Err(LaunchFailure::Fault(RpcError::InvalidParamsDetail(
+                    "the original pull request no longer authorizes this cloud repair".to_owned(),
+                )));
+            }
+            managed_assignment.target_branch = repair.base_branch;
+            managed_assignment.delivery_mode = "no-mistakes".to_owned();
+            managed_assignment.helper_allowance.clear();
+            submit::ReferencePublication::CandidateOnly {
+                merge_from_sha: repair.merge_from_sha,
+            }
+        }
+        None => submit::ReferencePublication::NewPullRequest,
+    };
     let (Some(model), Some(thinking)) = (model, thinking) else {
         return Err(LaunchFailure::Fault(RpcError::InvalidParamsDetail(
             "the cloud run needs a model and a thinking level".to_owned(),
@@ -2584,7 +2690,8 @@ fn derive_submit(
         task_id: contract.id.clone(),
         workflow_correlation: contract.id.clone(),
         origin_repository,
-        managed_assignment: derive_managed_assignment(store, &contract.project_id),
+        publication,
+        managed_assignment,
         requester,
     })
 }
@@ -3200,6 +3307,62 @@ mod tests {
         )
         .unwrap();
         (directory, api)
+    }
+
+    #[test]
+    fn an_unavailable_repair_source_never_falls_back_to_a_repository_upload() {
+        use orchestrator_cloud::github::{Grant, GrantStatus};
+
+        struct Source(GrantStatus);
+        impl Uploader for Source {
+            fn upload(&self, _: &submit::SubmitRequest) -> Result<Value, CloudError> {
+                unreachable!("the repair must not upload")
+            }
+            fn github_status(&self) -> Result<GrantStatus, CloudError> {
+                Ok(self.0.clone())
+            }
+            fn pause(&self, _: Duration) {}
+        }
+
+        let scratch = tempfile::tempdir().unwrap();
+        let derived = Derived {
+            repo: scratch.path().join("never opened"),
+            commit: "a".repeat(40),
+            tree: None,
+            objective: "Repair the original pull request".into(),
+            target: "target-one".into(),
+            harness: "deepagents".into(),
+            model: "model-one".into(),
+            thinking: "low".into(),
+            toolchain_profile: "profile-one".into(),
+            max_runtime_seconds: CLOUD_RUNTIME_SECONDS,
+            task_id: "repair".into(),
+            workflow_correlation: "repair".into(),
+            origin_repository: "octo/demo".into(),
+            publication: submit::ReferencePublication::CandidateOnly { merge_from_sha: None },
+            managed_assignment: submit::ManagedAssignment {
+                target_branch: "main".into(),
+                delivery_mode: "no-mistakes".into(),
+                helper_allowance: Vec::new(),
+            },
+            requester: None,
+        };
+        let diag = orchestrator_diagnostics::Diagnostics::memory();
+        for (status, expected) in [
+            (GrantStatus::Disconnected, CloudRefusal::GithubNotConnected),
+            (GrantStatus::Connected(Grant {
+                login: "octocat".into(),
+                github_user_id: 1,
+                refresh_expires_at: "2027-01-01T00:00:00Z".into(),
+                candidate_repairs: false,
+            }), CloudRefusal::RepairBackendUnavailable),
+        ] {
+            assert!(matches!(
+                run_source(&Source(status), scratch.path(), &derived, false, 512, &diag),
+                Err(LaunchFailure::Refused(actual)) if actual == expected
+            ));
+        }
+        assert_eq!(scratch.path().read_dir().unwrap().count(), 0);
     }
 
     fn configured(origin: &str) -> CloudConfig {

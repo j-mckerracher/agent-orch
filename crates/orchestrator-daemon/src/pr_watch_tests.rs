@@ -3,16 +3,26 @@
 //! A message the pass queues is read back as the worker would read it.
 
 use std::collections::BTreeSet;
+use std::path::Path;
+use std::sync::atomic::AtomicBool;
 
-use orchestrator_core::landing::CheckState;
+use orchestrator_core::assignment_profile::TaskAssignment;
+use orchestrator_core::contract::{ExecutionTarget, VerificationPolicy};
+use orchestrator_core::landing::{CheckState, PrState};
 use orchestrator_core::pr_feedback::{
     Comment, FailedCheck, Feedback, FeedbackFault, PullRequestEvent, Review, ReviewState, Thread,
 };
 use orchestrator_core::question::MAX_QUESTION_BYTES;
-use orchestrator_core::task::{Session, SessionState, TaskState, WaitReason};
-use orchestrator_git::github::{CheckDetail, PullRequestView};
+use orchestrator_core::records::Workspace;
+use orchestrator_core::task::{Session, SessionState, TaskEvent, TaskState, WaitReason};
+use orchestrator_engine::verify::{Verified, verify_attempt_bound};
+use orchestrator_git::github::{CheckDetail, GitHubError, PullRequestView};
+use orchestrator_git::github_fake::Method;
 use orchestrator_ipc::RpcHandler;
-use orchestrator_store::{DecisionQuestion, ReplyKind, SessionWindow, SettingsPatch};
+use orchestrator_store::{
+    CloudPlacement, CloudPrRepair, DecisionQuestion, DeliveryCheck, DeliveryClaim, PullRequestSeen,
+    ReplyKind, SessionWindow, SettingsPatch, WatchState,
+};
 use serde_json::json;
 
 use super::landing_tests::{Landing, NUMBER, landing, now, view};
@@ -690,6 +700,684 @@ fn capped_by_a_second_comment(l: &Landing, task: &str) {
         ),
     );
     pass(l, now() + PR_WATCH_INTERVAL_MS);
+}
+
+fn cloud_repair_fixture(l: &Landing, head: &str, at: u64) -> String {
+    cloud_repair_fixture_with_check(l, head, at, &[])
+}
+
+fn cloud_repair_fixture_with_check(l: &Landing, head: &str, at: u64, check: &[&str]) -> String {
+    let store = &l.api.store;
+    let mut defaults = store.project_defaults(&l.project).unwrap().unwrap();
+    defaults.cloud_execution = true;
+    defaults.base_branch = Some("main".into());
+    if !check.is_empty() {
+        defaults.checks = vec![check.iter().map(|arg| (*arg).to_owned()).collect()];
+    }
+    store.set_project_defaults(&defaults).unwrap();
+    store
+        .update_orchestrator_settings(&SettingsPatch {
+            cloud_first: Some(true),
+            autonomous_actions: Some(true),
+            auto_create_pull_requests: Some(true),
+            ..SettingsPatch::default()
+        })
+        .unwrap();
+    let mut contract = store.get(&l.task).unwrap().contract;
+    contract.id = "cloud-parent".into();
+    if !check.is_empty() {
+        contract.verification = VerificationPolicy::Commands {
+            commands: defaults.checks,
+        };
+    }
+    let assignment = crate::base_resolver::test_assignment(&contract);
+    let task = contract.id.clone();
+    store
+        .create_from_orchestrator(&contract, &assignment)
+        .unwrap();
+    store.transition(&task, TaskEvent::Admit).unwrap();
+    assert!(
+        store
+            .place_on_cloud(&task, &CloudPlacement::cloud_first(head.into()))
+            .unwrap()
+    );
+    assert!(
+        store
+            .record_delivery_repository(&task, &l.repo.to_string())
+            .unwrap()
+    );
+    store.ensure_cloud_request(&task, "parent-request").unwrap();
+    store.start_cloud_run(&task, "parent-run").unwrap();
+    store
+        .record_delivery_claim(
+            &task,
+            &DeliveryClaim {
+                branch: WORKER_BRANCH.into(),
+                pushed_sha: head.into(),
+                opened_pr: None,
+            },
+        )
+        .unwrap();
+    store
+        .settle_delivery_check(&task, DeliveryCheck::Verified, 0)
+        .unwrap();
+    store
+        .record_cloud_candidate(&task, "parent-run", head)
+        .unwrap();
+    store
+        .transition(&task, TaskEvent::VerificationNotRun)
+        .unwrap();
+    let seen = PullRequestSeen {
+        task_id: task.clone(),
+        project_id: l.project.clone(),
+        number: NUMBER,
+        branch: WORKER_BRANCH.into(),
+        base_branch: "main".into(),
+        state: PrState::Open,
+        head_sha: head.into(),
+        mergeable: Some(true),
+        checks: Vec::new(),
+        title: "Cloud-delivered change".into(),
+        merged_at: None,
+        closed_at: None,
+    };
+    store
+        .observe_pull_request(&seen, at.try_into().unwrap())
+        .unwrap();
+    store
+        .bind_pull_request_repo(&task, l.repo.owner(), l.repo.name())
+        .unwrap();
+
+    l.github.set_viewer(VIEWER);
+    set_head(l, head, Some(true));
+    script(
+        l,
+        feedback(vec![], vec![comment("IC_1", "bob", "First.", OLD)], vec![]),
+    );
+    assert_eq!(pass(l, at), 1);
+    task
+}
+
+fn admit_cloud_repair(l: &Landing, task: &str, head: &str) -> CloudPrRepair {
+    let store = &l.api.store;
+    let [pending]: [_; 1] = store
+        .cloud_pr_repair_messages(0, 4)
+        .unwrap()
+        .try_into()
+        .unwrap();
+    let repair = CloudPrRepair {
+        task_id: "repair-child".into(),
+        parent_id: task.into(),
+        message_id: pending.message_id,
+        repository: l.repo.to_string(),
+        number: NUMBER,
+        branch: WORKER_BRANCH.into(),
+        head_sha: head.into(),
+        base_branch: "main".into(),
+        merge_from_sha: None,
+    };
+    let parent = store.get(task).unwrap();
+    let profile = parent.assignment.unwrap().profile();
+    let mut contract = parent.contract;
+    contract.id = repair.task_id.clone();
+    contract.parent_id = Some(task.into());
+    contract.execution_target = Some(ExecutionTarget::Cloud);
+    let assignment = TaskAssignment::provisional(profile, &contract, head).unwrap();
+    assert!(
+        store
+            .queue_cloud_pr_repair(&repair, &contract, &assignment, 4)
+            .unwrap()
+    );
+    repair
+}
+
+fn finish_cloud_repair(l: &Landing, repair: &CloudPrRepair, candidate: &str) {
+    let store = &l.api.store;
+    store
+        .ensure_cloud_request(&repair.task_id, "repair-request")
+        .unwrap();
+    store.start_cloud_run(&repair.task_id, "repair-run").unwrap();
+    store
+        .record_cloud_candidate(&repair.task_id, "repair-run", candidate)
+        .unwrap();
+    store
+        .transition(&repair.task_id, TaskEvent::VerificationNotRun)
+        .unwrap();
+}
+
+#[test]
+fn the_cloud_watch_caps_the_next_batch_only_after_the_first_repair_settles() {
+    let l = landing();
+    let at = now();
+    let head = sha('a');
+    set_caps(&l, 3, 1);
+    let task = cloud_repair_fixture(&l, &head, at);
+    script(
+        &l,
+        feedback(
+            vec![],
+            vec![
+                comment("IC_1", "bob", "First.", OLD),
+                comment("IC_2", "bob", "Second.", OLD),
+            ],
+            vec![],
+        ),
+    );
+
+    pass(&l, at + PR_WATCH_INTERVAL_MS);
+    assert!(question_with_key(&l, CAP_QUESTION_KEY).is_none());
+    let repair = admit_cloud_repair(&l, &task, &head);
+    pass(&l, at + 2 * PR_WATCH_INTERVAL_MS);
+    assert!(question_with_key(&l, CAP_QUESTION_KEY).is_none());
+    assert!(l.api.store.cloud_pr_repair_authorized(&repair).unwrap());
+
+    assert!(
+        l.api
+            .store
+            .settle_cloud_pr_repair(&repair.task_id, "unchanged")
+            .unwrap()
+    );
+    pass(&l, at + 3 * PR_WATCH_INTERVAL_MS);
+    let cap = question_with_key(&l, CAP_QUESTION_KEY).unwrap();
+    assert_eq!(cap.task_id.as_deref(), Some(task.as_str()));
+    let watch = l.api.store.pull_request_watch(&task).unwrap().unwrap();
+    assert_eq!(watch.resumes_total, 1);
+}
+
+#[test]
+fn pause_and_stop_revoke_publication_before_the_claim() {
+    let l = landing();
+    let head = sha('a');
+    let task = cloud_repair_fixture(&l, &head, now());
+    let repair = admit_cloud_repair(&l, &task, &head);
+    let store = &l.api.store;
+    let candidate = sha('b');
+    finish_cloud_repair(&l, &repair, &candidate);
+
+    for (key, patch) in [
+        ("pause-cloud-repair", json!({"work_paused": true})),
+        (
+            "disable-cloud-publication",
+            json!({"work_paused": false, "auto_create_pull_requests": false}),
+        ),
+    ] {
+        let mut request = patch;
+        request["idempotency_key"] = json!(key);
+        l.api.dispatch("settings.set", request).unwrap();
+        assert!(
+            !store
+                .claim_cloud_pr_repair_publication(&repair, &candidate)
+                .unwrap()
+        );
+    }
+    l.api
+        .dispatch(
+            "settings.set",
+            json!({
+                "idempotency_key": "reenable-cloud-publication",
+                "auto_create_pull_requests": true,
+            }),
+        )
+        .unwrap();
+
+    l.api.stop_pr_watch_for_user(&task, NUMBER, now()).unwrap();
+    assert!(
+        !store
+            .claim_cloud_pr_repair_publication(&repair, &candidate)
+            .unwrap()
+    );
+    let watch = store.pull_request_watch(&task).unwrap().unwrap();
+    assert_eq!(watch.watch_state, WatchState::Stopped);
+}
+
+#[test]
+fn a_publication_claim_keeps_one_exact_candidate_when_the_watch_stops() {
+    let l = landing();
+    let head = sha('a');
+    let task = cloud_repair_fixture(&l, &head, now());
+    let repair = admit_cloud_repair(&l, &task, &head);
+    let store = &l.api.store;
+    let candidate = sha('b');
+    finish_cloud_repair(&l, &repair, &candidate);
+
+    assert!(
+        store
+            .claim_cloud_pr_repair_publication(&repair, &candidate)
+            .unwrap()
+    );
+    assert!(
+        !store
+            .claim_cloud_pr_repair_publication(&repair, &sha('c'))
+            .unwrap()
+    );
+    l.api.stop_pr_watch_for_user(&task, NUMBER, now()).unwrap();
+    assert_eq!(
+        store
+            .cloud_pr_repair_publication_claim(&repair.task_id)
+            .unwrap(),
+        Some(candidate)
+    );
+}
+
+#[test]
+fn a_recovered_publication_claim_stops_the_watch_when_the_write_cannot_be_confirmed() {
+    let l = landing();
+    let at = now();
+    let head = sha('a');
+    let task = cloud_repair_fixture(&l, &head, at);
+    let repair = admit_cloud_repair(&l, &task, &head);
+    let candidate = sha('b');
+    let store = &l.api.store;
+    finish_cloud_repair(&l, &repair, &candidate);
+    assert!(
+        store
+            .claim_cloud_pr_repair_publication(&repair, &candidate)
+            .unwrap()
+    );
+
+    l.api.cloud_pr_repair_pass();
+    let watch = store.pull_request_watch(&task).unwrap().unwrap();
+    assert_eq!(watch.watch_state, WatchState::Stopped);
+    assert!(watch.stopped_reason.unwrap().contains("could not confirm"));
+    assert!(store.open_cloud_pr_repairs("", 4).unwrap().is_empty());
+}
+
+#[test]
+fn a_recovered_publication_claim_checks_the_exact_candidate_even_while_paused() {
+    let l = landing();
+    let at = now();
+    let head = sha('a');
+    let task = cloud_repair_fixture(&l, &head, at);
+    let repair = admit_cloud_repair(&l, &task, &head);
+    let candidate = sha('b');
+    let store = &l.api.store;
+    finish_cloud_repair(&l, &repair, &candidate);
+    assert!(
+        store
+            .claim_cloud_pr_repair_publication(&repair, &candidate)
+            .unwrap()
+    );
+    store
+        .update_orchestrator_settings(&SettingsPatch {
+            work_paused: Some(true),
+            ..SettingsPatch::default()
+        })
+        .unwrap();
+    set_head(&l, &candidate, Some(true));
+
+    l.api.cloud_pr_repair_pass();
+    assert!(store.open_cloud_pr_repairs("", 4).unwrap().is_empty());
+    let watch = store.pull_request_watch(&task).unwrap().unwrap();
+    assert_eq!(watch.watch_state, WatchState::Active);
+}
+
+const WHITESPACE_CHECK: &[&str] = &["git", "diff", "--check"];
+const GITHUB_ORIGIN: &str = "https://github.com/acme/widgets.git";
+
+fn repair_git(repo: &Path, args: &[&str]) -> String {
+    let output = orchestrator_git::slot_git_command(repo)
+        .args([
+            "-c",
+            "user.name=Tester",
+            "-c",
+            "user.email=tester@example.test",
+            "-c",
+            "commit.gpgSign=false",
+        ])
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout).unwrap().trim().to_owned()
+}
+
+struct RepairRepository {
+    landing: Landing,
+    origin: tempfile::TempDir,
+}
+
+impl RepairRepository {
+    fn new() -> Self {
+        let landing = landing();
+        let origin = tempfile::tempdir().unwrap();
+        repair_git(origin.path(), &["init", "--bare", "-q", "-b", "main"]);
+        repair_git(
+            landing.repo_dir.path(),
+            &["remote", "add", "origin", GITHUB_ORIGIN],
+        );
+        Self { landing, origin }
+    }
+
+    fn git(&self, args: &[&str]) -> String {
+        repair_git(self.landing.repo_dir.path(), args)
+    }
+
+    fn commit(&self, path: &str, contents: &str) -> String {
+        let target = self.landing.repo_dir.path().join(path);
+        std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+        std::fs::write(target, contents).unwrap();
+        self.git(&["add", "--", path]);
+        self.git(&["commit", "-qm", "Update"]);
+        self.git(&["rev-parse", "HEAD"])
+    }
+
+    fn put(&self, sha: &str, branch: &str) {
+        self.git(&[
+            "push",
+            "--no-verify",
+            "--",
+            self.origin.path().to_str().unwrap(),
+            &format!("{sha}:refs/heads/{branch}"),
+        ]);
+    }
+
+    fn remote_head(&self, branch: &str) -> String {
+        repair_git(
+            self.origin.path(),
+            &["rev-parse", &format!("refs/heads/{branch}")],
+        )
+    }
+
+    fn parent(&self, head: &str, base: &str, check: &[&str]) -> String {
+        self.put(base, "main");
+        self.put(head, WORKER_BRANCH);
+        cloud_repair_fixture_with_check(&self.landing, head, now(), check)
+    }
+
+    fn pass(&self, grant_ready: bool) {
+        self.landing.api.cloud_pr_repair_pass_with_endpoint(
+            |validated| {
+                assert_eq!(validated, GITHUB_ORIGIN);
+                self.origin.path().to_str().unwrap().to_owned()
+            },
+            || grant_ready,
+        );
+    }
+
+    fn admitted(&self) -> CloudPrRepair {
+        let [repair]: [_; 1] = self
+            .landing
+            .api
+            .store
+            .open_cloud_pr_repairs("", 4)
+            .unwrap()
+            .try_into()
+            .expect("one repair admitted by the pass");
+        repair
+    }
+
+    fn verify(&self, repair: &CloudPrRepair, candidate: &str) -> Verified {
+        let store = &self.landing.api.store;
+        store
+            .ensure_cloud_request(&repair.task_id, "repair-request")
+            .unwrap();
+        store.start_cloud_run(&repair.task_id, "repair-run").unwrap();
+        let attempt = store
+            .record_cloud_candidate(&repair.task_id, "repair-run", candidate)
+            .unwrap();
+
+        let branch = format!("agent/{}", repair.task_id);
+        let checkout = self.landing.data.path().join("repair-checkout");
+        self.git(&[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            &branch,
+            checkout.to_str().unwrap(),
+            candidate,
+        ]);
+        store
+            .add_workspace(&Workspace {
+                id: "repair-workspace-1".into(),
+                task_id: repair.task_id.clone(),
+                path: checkout.to_str().unwrap().to_owned(),
+                branch,
+                base_commit: repair.head_sha.clone(),
+            })
+            .unwrap();
+        verify_attempt_bound(
+            store,
+            &repair.task_id,
+            &attempt,
+            Some(candidate),
+            &AtomicBool::new(false),
+            None,
+        )
+        .unwrap()
+    }
+
+    fn verify_passed(&self, repair: &CloudPrRepair, candidate: &str) {
+        let result = self.verify(repair, candidate);
+        assert!(matches!(result, Verified::Passed { .. }), "{result:?}");
+    }
+
+    fn assert_outcome(&self, parent: &str, candidate: &str, outcome: &str) {
+        let store = &self.landing.api.store;
+        assert!(store.open_cloud_pr_repairs("", 4).unwrap().is_empty());
+        let events = store.task_events_after(parent, 0, 500).unwrap();
+        let kinds: Vec<_> = events
+            .iter()
+            .filter_map(|event| {
+                let kind = event.kind.strip_prefix("delivery.cloud_pr_repair_")?;
+                assert_eq!(event.payload["candidate_commit"], candidate);
+                Some(kind)
+            })
+            .collect();
+        if outcome == "published" {
+            assert_eq!(kinds, ["claimed", "published"]);
+        } else {
+            assert_eq!(kinds, [outcome]);
+        }
+    }
+
+    fn assert_watch(&self, parent: &str, state: WatchState, reason: &str) {
+        let watch = self
+            .landing
+            .api
+            .store
+            .pull_request_watch(parent)
+            .unwrap()
+            .unwrap();
+        assert_eq!(watch.watch_state, state);
+        let actual = watch.stopped_reason.as_deref().unwrap_or_default();
+        assert!(actual.contains(reason), "watch reason was {actual:?}");
+    }
+}
+
+#[test]
+fn a_fresh_verified_repair_publishes_once_after_a_temporary_forge_outage() {
+    let repo = RepairRepository::new();
+    let head = repo.commit("code.txt", "before\n");
+    let parent = repo.parent(&head, &head, WHITESPACE_CHECK);
+    repo.pass(true);
+    let repair = repo.admitted();
+    let candidate = repo.commit("code.txt", "after\n");
+    repo.verify_passed(&repair, &candidate);
+    let l = &repo.landing;
+    l.github.fail_next(Method::View, GitHubError::Timeout);
+
+    repo.pass(true);
+
+    assert_eq!(repo.remote_head(WORKER_BRANCH), head);
+    assert_eq!(repo.admitted(), repair);
+    assert_eq!(
+        l.api
+            .store
+            .cloud_pr_repair_publication_claim(&repair.task_id)
+            .unwrap(),
+        None
+    );
+    repo.assert_watch(&parent, WatchState::Active, "waiting for GitHub");
+
+    repo.pass(true);
+    repo.pass(true);
+
+    assert_eq!(repo.remote_head(WORKER_BRANCH), candidate);
+    assert_eq!(repo.remote_head("main"), head);
+    repo.assert_outcome(&parent, &candidate, "published");
+    let watch = l.api.store.pull_request_watch(&parent).unwrap().unwrap();
+    assert_eq!(watch.stopped_reason, None);
+}
+
+#[test]
+fn verified_repairs_with_protected_edits_or_opaque_verification_stay_in_review() {
+    for (path, check) in [
+        (".github/workflows/ci.yml", WHITESPACE_CHECK),
+        ("code.txt", &["git", "status", "--short"][..]),
+    ] {
+        let repo = RepairRepository::new();
+        let head = repo.commit("code.txt", "before\n");
+        let parent = repo.parent(&head, &head, check);
+        repo.pass(true);
+        let repair = repo.admitted();
+        let candidate = repo.commit(path, "after\n");
+        repo.verify_passed(&repair, &candidate);
+
+        repo.pass(true);
+
+        assert_eq!(repo.remote_head(WORKER_BRANCH), head, "{path}");
+        repo.assert_watch(
+            &parent,
+            WatchState::Stopped,
+            "verification inputs may differ",
+        );
+        repo.assert_outcome(&parent, &candidate, "failed");
+    }
+}
+
+#[test]
+fn a_succeeded_repair_without_admitted_verification_evidence_does_not_publish() {
+    let repo = RepairRepository::new();
+    let head = repo.commit("code.txt", "before\n");
+    let parent = repo.parent(&head, &head, &[]);
+    repo.pass(true);
+    let repair = repo.admitted();
+    let candidate = repo.commit("code.txt", "after\n");
+    let result = repo.verify(&repair, &candidate);
+    assert!(matches!(result, Verified::NotRun { .. }), "{result:?}");
+
+    repo.pass(true);
+
+    assert_eq!(repo.remote_head(WORKER_BRANCH), head);
+    repo.assert_watch(&parent, WatchState::Stopped, "Cloud repair failed");
+    repo.assert_outcome(&parent, &candidate, "failed");
+}
+
+#[test]
+fn a_verified_repair_cannot_publish_if_the_forge_head_moves_after_the_first_read() {
+    let repo = RepairRepository::new();
+    let head = repo.commit("code.txt", "before\n");
+    let parent = repo.parent(&head, &head, WHITESPACE_CHECK);
+    repo.pass(true);
+    let repair = repo.admitted();
+    let candidate = repo.commit("code.txt", "after\n");
+    repo.verify_passed(&repair, &candidate);
+    let l = &repo.landing;
+    l.github.move_head_after_next_view(&l.repo, NUMBER, &sha('f'));
+
+    repo.pass(true);
+
+    assert_eq!(repo.remote_head(WORKER_BRANCH), head);
+    repo.assert_watch(&parent, WatchState::Stopped, "no longer matches");
+    repo.assert_outcome(&parent, &candidate, "stale");
+}
+
+#[test]
+fn unavailable_repair_access_holds_admission_then_retries_the_same_message() {
+    let repo = RepairRepository::new();
+    let head = repo.commit("code.txt", "before\n");
+    let parent = repo.parent(&head, &head, WHITESPACE_CHECK);
+    let store = &repo.landing.api.store;
+    let pending = store.cloud_pr_repair_messages(0, 4).unwrap();
+
+    repo.pass(false);
+
+    assert!(store.open_cloud_pr_repairs("", 4).unwrap().is_empty());
+    assert_eq!(store.cloud_pr_repair_messages(0, 4).unwrap(), pending);
+    repo.assert_watch(
+        &parent,
+        WatchState::Active,
+        "waiting for GitHub repair access",
+    );
+
+    repo.pass(true);
+
+    assert_eq!(repo.admitted().message_id, pending[0].message_id);
+    let watch = store.pull_request_watch(&parent).unwrap().unwrap();
+    assert_eq!(watch.stopped_reason, None);
+}
+
+#[test]
+fn a_changed_pull_request_target_stops_admission_instead_of_holding_it() {
+    let repo = RepairRepository::new();
+    let head = repo.commit("code.txt", "before\n");
+    let parent = repo.parent(&head, &head, WHITESPACE_CHECK);
+    let l = &repo.landing;
+    l.github.set_pull_request(
+        &l.repo,
+        PullRequestView {
+            head_sha: head,
+            base_branch: "release".into(),
+            ..view(NUMBER, WORKER_BRANCH)
+        },
+    );
+
+    repo.pass(true);
+
+    assert!(l.api.store.open_cloud_pr_repairs("", 4).unwrap().is_empty());
+    repo.assert_watch(&parent, WatchState::Stopped, "pull request target changed");
+}
+
+#[test]
+fn a_conflict_repair_uses_the_base_pinned_at_admission_and_refuses_an_advanced_base() {
+    for advance_base in [false, true] {
+        let repo = RepairRepository::new();
+        let root = repo.commit("conflict.txt", "common\n");
+        let base = repo.commit("conflict.txt", "base\n");
+        repo.git(&["checkout", "--detach", &root]);
+        let head = repo.commit("conflict.txt", "head\n");
+        let parent = repo.parent(&head, &base, WHITESPACE_CHECK);
+        set_head(&repo.landing, &head, Some(false));
+
+        repo.pass(true);
+
+        let repair = repo.admitted();
+        assert_eq!(repair.merge_from_sha.as_deref(), Some(base.as_str()));
+        repo.commit("conflict.txt", "resolved\n");
+        let tree = repo.git(&["write-tree"]);
+        let candidate = repo.git(&[
+            "commit-tree",
+            &tree,
+            "-p",
+            &head,
+            "-p",
+            &base,
+            "-m",
+            "Resolve the pinned conflict",
+        ]);
+        repo.verify_passed(&repair, &candidate);
+        if advance_base {
+            repo.git(&["checkout", "--detach", &base]);
+            let newer_base = repo.commit("upstream.txt", "new base\n");
+            repo.put(&newer_base, "main");
+        }
+
+        repo.pass(true);
+
+        if advance_base {
+            assert_eq!(repo.remote_head(WORKER_BRANCH), head);
+            repo.assert_watch(&parent, WatchState::Stopped, "no longer matches");
+            repo.assert_outcome(&parent, &candidate, "stale");
+        } else {
+            assert_eq!(repo.remote_head(WORKER_BRANCH), candidate);
+            repo.assert_outcome(&parent, &candidate, "published");
+        }
+    }
 }
 
 #[test]

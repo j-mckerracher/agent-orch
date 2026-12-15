@@ -3,13 +3,15 @@
 //!
 //! The create-only push carries `--force-with-lease` with an empty expectation, which git accepts
 //! only while the remote branch does not exist, so a branch that appears before the push is refused
-//! too. The publish is a fast-forward push to the one branch its worktree has checked out, and it
-//! never forces. Hooks are off for both pushes, and follow-tags and submodule recursion are too, so
-//! each write stays on the approved ref. Every remote call has a deadline, and the remote head is
-//! read back after each push.
+//! too. Both publication paths are fast-forward only. Fenced publication also checks the old commit
+//! advertised to the push itself. Workspace hooks, follow-tags and submodule recursion are off, so
+//! each write stays on the approved ref. Each remote call has a deadline and each push is read back.
 
-use std::path::Path;
+use std::fs;
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use crate::git::{slot_git, slot_git_command};
@@ -43,13 +45,24 @@ fn git_bounded(
     args: &[&str],
     timeout: Duration,
 ) -> Result<String, Error> {
+    run_git_bounded(step, remote_command(dir).args(args), timeout)
+}
+
+fn remote_command(dir: &Path) -> Command {
     let mut command = Command::new("git");
     command
         .current_dir(dir)
         .env("GIT_TERMINAL_PROMPT", "0")
-        .args(["-c", "core.longpaths=true"])
-        .args(args);
-    match run_bounded(&mut command, timeout, MAX_OUTPUT) {
+        .args(["-c", "core.longpaths=true"]);
+    command
+}
+
+fn run_git_bounded(
+    step: &'static str,
+    command: &mut Command,
+    timeout: Duration,
+) -> Result<String, Error> {
+    match run_bounded(command, timeout, MAX_OUTPUT) {
         Ok(output) if output.status.success() => {
             Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
         }
@@ -90,10 +103,14 @@ pub fn remote_ref(
         &["ls-remote", remote, refname],
         READ_TIMEOUT,
     )?;
-    Ok(listing.lines().find_map(|line| {
+    Ok(advertised_head(&listing, refname).map(str::to_owned))
+}
+
+fn advertised_head<'a>(listing: &'a str, refname: &str) -> Option<&'a str> {
+    listing.lines().find_map(|line| {
         let (sha, name) = line.split_once('\t')?;
-        (name == refname).then(|| sha.to_owned())
-    }))
+        (name == refname).then_some(sha)
+    })
 }
 
 /// Fetches `branch` from `remote_url`, the endpoint the push is pinned to, and returns the commit it fetched. The tip is
@@ -397,12 +414,12 @@ fn push_if_absent(
     .map(|_| ())
 }
 
-/// What [`publish_branch`] did.
+/// The result of publishing a commit and reading the branch back.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Publication {
-    /// The remote branch already holds the local commit, so nothing was pushed.
+    /// The branch holds the requested commit without a newly confirmed write.
     Unchanged,
-    /// The local commit was pushed and read back from the remote.
+    /// The requested commit was pushed and read back from the remote.
     Published,
 }
 
@@ -461,6 +478,228 @@ pub fn publish_branch(
         _ => Err(Error::PublishUnconfirmed {
             branch: branch.to_owned(),
         }),
+    }
+}
+
+const EXPECTED_HEAD_HOOK: &str = "\
+#!/bin/sh
+if [ \"$#\" -eq 0 ]; then
+    : > \"$MOTIF_PUSH_HOOKS/pre-push-ready\"
+    exit
+fi
+while IFS=' ' read -r source new_oid ref old_oid; do
+    if [ \"$ref\" != \"$MOTIF_PUSH_REF\" ] ||
+       [ \"$old_oid\" != \"$MOTIF_PUSH_EXPECTED\" ] ||
+       [ \"$new_oid\" != \"$MOTIF_PUSH_CANDIDATE\" ]; then
+        printf '%s\\n' 'push does not match the approved branch and commits' >&2
+        exit 1
+    fi
+done
+";
+
+/// What the exact-head publisher knows about a failed publication.
+#[derive(Debug, thiserror::Error)]
+pub enum ExpectedPushError {
+    /// Local validation or setup failed, or the push process could not start.
+    #[error("publication stopped before pushing: {0}")]
+    BeforePush(#[from] Error),
+    /// Git reported failure and the branch was read back at a different commit.
+    #[error("git reported a failed push: {0}")]
+    PushFailed(#[source] Error),
+    /// The push or the final readback did not establish the outcome.
+    #[error("publication could not be confirmed: {0}")]
+    Unconfirmed(#[source] Error),
+}
+
+/// Publishes a commit by full lowercase object ID to an existing branch at a pinned endpoint.
+/// Git must advertise `expected_head` to the push itself, and `candidate` must descend from it.
+/// The branch must read back at `candidate` even on an idempotent retry. This uses system and
+/// user Git configuration for authentication, not the workspace's Git configuration.
+pub fn publish_expected_commit(
+    repository: &Repository,
+    remote_url: &str,
+    branch: &str,
+    expected_head: &str,
+    candidate: &str,
+) -> Result<Publication, ExpectedPushError> {
+    let object_format = match (expected_head.len(), candidate.len()) {
+        (40, 40) => Some("--object-format=sha1"),
+        (64, 64) => Some("--object-format=sha256"),
+        _ => None,
+    };
+    let object_format = object_format
+        .filter(|_| {
+            [expected_head, candidate]
+                .iter()
+                .flat_map(|oid| oid.bytes())
+                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+        })
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "expected full commit IDs"))
+        .map_err(Error::from)?;
+    let scratch = PublicationScratch::new().map_err(Error::from)?;
+    let git_dir = crate::git_path::for_git(&scratch.0);
+    let objects = crate::git_path::for_git(&repository.git_common_dir().join("objects"));
+    let refname = format!("refs/heads/{branch}");
+    let git = || {
+        let mut command = remote_command(repository.path());
+        // The workspace config can register hooks independently of core.hooksPath.
+        command
+            .env("GIT_DIR", &git_dir)
+            .env_remove("GIT_COMMON_DIR")
+            .env_remove("GIT_WORK_TREE")
+            .env_remove("GIT_OBJECT_DIRECTORY")
+            .env_remove("GIT_ALTERNATE_OBJECT_DIRECTORIES")
+            .env_remove("GIT_SHALLOW_FILE")
+            .env_remove("GIT_NAMESPACE")
+            .env("MOTIF_PUSH_HOOKS", &git_dir)
+            .args([
+                "--no-replace-objects",
+                "--config-env=core.hooksPath=MOTIF_PUSH_HOOKS",
+                "-c",
+                "hook.pre-push.enabled=true",
+                "-c",
+                "core.fsmonitor=false",
+            ]);
+        command
+    };
+    run_git_bounded(
+        "init_publication",
+        git().args(["init", "--bare", "--template=", object_format]),
+        READ_TIMEOUT,
+    )?;
+    run_git_bounded(
+        "validate_publication_ref",
+        git().args(["check-ref-format", &refname]),
+        READ_TIMEOUT,
+    )?;
+
+    let with_objects = || {
+        let mut command = git();
+        command.env("GIT_OBJECT_DIRECTORY", &objects);
+        command
+    };
+    for oid in [expected_head, candidate] {
+        let kind = run_git_bounded(
+            "validate_publication_commit",
+            with_objects().args(["cat-file", "-t", oid]),
+            READ_TIMEOUT,
+        )?;
+        if kind != "commit" {
+            return Err(Error::Io(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "expected a commit object",
+            ))
+            .into());
+        }
+    }
+    match run_git_bounded(
+        "check_publication_ancestry",
+        with_objects().args(["merge-base", "--is-ancestor", expected_head, candidate]),
+        READ_TIMEOUT,
+    ) {
+        Err(Error::Git { status, .. }) if status.code() == Some(1) => {
+            return Err(Error::NotFastForward {
+                branch: branch.to_owned(),
+            }
+            .into());
+        }
+        result => result?,
+    };
+
+    let mut hook = fs::OpenOptions::new();
+    hook.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut hook, 0o700);
+    hook.open(scratch.0.join("pre-push"))
+        .and_then(|mut file| file.write_all(EXPECTED_HEAD_HOOK.as_bytes()))
+        .map_err(Error::from)?;
+    // A push can silently skip a non-executable hook; require Git to run it first.
+    run_git_bounded(
+        "check_publication_hook",
+        git().args(["hook", "run", "pre-push"]),
+        READ_TIMEOUT,
+    )?;
+    fs::metadata(scratch.0.join("pre-push-ready")).map_err(Error::from)?;
+
+    // Receive-pack compares the very same advertised old OID before updating the ref.
+    let refspec = format!("{candidate}:{refname}");
+    let pushed = match run_git_bounded(
+        "publish_expected_commit",
+        with_objects()
+            .env("MOTIF_PUSH_REF", &refname)
+            .env("MOTIF_PUSH_EXPECTED", expected_head)
+            .env("MOTIF_PUSH_CANDIDATE", candidate)
+            .args([
+                "-c",
+                "push.followTags=false",
+                "-c",
+                "push.recurseSubmodules=no",
+                "push",
+                "--porcelain",
+                "--no-force",
+                "--no-mirror",
+                "--",
+                remote_url,
+                &refspec,
+            ]),
+        PUSH_TIMEOUT,
+    ) {
+        Err(error @ Error::GitSpawn { .. }) => return Err(ExpectedPushError::BeforePush(error)),
+        result => result,
+    };
+    let listing = run_git_bounded(
+        "read_publication_ref",
+        git().args(["ls-remote", "--", remote_url, &refname]),
+        READ_TIMEOUT,
+    )
+    .map_err(ExpectedPushError::Unconfirmed)?;
+    match (pushed, advertised_head(&listing, &refname)) {
+        (result, Some(head)) if head == candidate => {
+            let written =
+                result.is_ok_and(|status| status.lines().any(|line| line.starts_with(" \t")));
+            Ok(if written {
+                Publication::Published
+            } else {
+                Publication::Unchanged
+            })
+        }
+        (Err(_), None) => Err(ExpectedPushError::Unconfirmed(Error::RemoteBranchMissing {
+            branch: branch.to_owned(),
+        })),
+        (Err(error @ Error::Git { status, .. }), Some(_)) if status.code().is_some() => {
+            Err(ExpectedPushError::PushFailed(error))
+        }
+        (Err(error), Some(_)) => Err(ExpectedPushError::Unconfirmed(error)),
+        (Ok(_), _) => Err(ExpectedPushError::Unconfirmed(Error::PublishUnconfirmed {
+            branch: branch.to_owned(),
+        })),
+    }
+}
+
+struct PublicationScratch(PathBuf);
+
+impl PublicationScratch {
+    fn new() -> io::Result<Self> {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let path = std::path::absolute(std::env::temp_dir())?.join(format!(
+            "motif-push-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed),
+        ));
+        let mut builder = fs::DirBuilder::new();
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+        builder.create(&path)?;
+        let scratch = Self(path);
+        #[cfg(windows)]
+        orchestrator_private_fs::restrict_to_owner(&scratch.0)?;
+        Ok(scratch)
+    }
+}
+
+impl Drop for PublicationScratch {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
     }
 }
 
@@ -761,6 +1000,140 @@ mod tests {
         commit(repo.path(), "feature.txt", "feature");
         run_git(repo.path(), &["push", "-q", "origin", "feature"]);
         repo
+    }
+
+    #[test]
+    fn expected_publication_pushes_only_the_named_commit_and_ignores_workspace_hooks() {
+        let root = tempfile::tempdir().unwrap();
+        let repo = pull_request_clone(root.path());
+        let origin = root.path().join("origin.git");
+        let url = origin.to_str().unwrap();
+        let main = remote_head(&repo, url, "main").unwrap();
+        let expected = head_commit(repo.path()).unwrap();
+        let candidate = commit(repo.path(), "fix.txt", "fix");
+        commit(repo.path(), "unapproved.txt", "do not publish");
+        let hooks = repo.git_common_dir().join("hooks");
+        fs::create_dir_all(&hooks).unwrap();
+        let workspace_hook = hooks.join("pre-push");
+        fs::write(&workspace_hook, "#!/bin/sh\nexit 1\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&workspace_hook, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        run_git(
+            repo.path(),
+            &["config", "hook.workspace-deny.event", "pre-push"],
+        );
+        run_git(
+            repo.path(),
+            &["config", "hook.workspace-deny.command", "exit 1"],
+        );
+
+        assert_eq!(
+            publish_expected_commit(&repo, url, "feature", &expected, &candidate).unwrap(),
+            Publication::Published
+        );
+        assert_eq!(remote_head(&repo, url, "feature").unwrap(), Some(candidate));
+        assert_eq!(remote_head(&repo, url, "main").unwrap(), main);
+    }
+
+    #[test]
+    fn expected_publication_does_not_recreate_a_deleted_branch() {
+        let root = tempfile::tempdir().unwrap();
+        let repo = pull_request_clone(root.path());
+        let origin = root.path().join("origin.git");
+        let url = origin.to_str().unwrap();
+        let expected = head_commit(repo.path()).unwrap();
+        let candidate = commit(repo.path(), "fix.txt", "fix");
+        run_git(&origin, &["update-ref", "-d", "refs/heads/feature"]);
+
+        assert!(matches!(
+            publish_expected_commit(&repo, url, "feature", &expected, &candidate),
+            Err(ExpectedPushError::Unconfirmed(
+                Error::RemoteBranchMissing { .. }
+            ))
+        ));
+        assert_eq!(remote_head(&repo, url, "feature").unwrap(), None);
+    }
+
+    #[test]
+    fn expected_publication_cannot_advance_a_competing_head_even_by_fast_forward() {
+        let root = tempfile::tempdir().unwrap();
+        let repo = pull_request_clone(root.path());
+        let origin = root.path().join("origin.git");
+        let url = origin.to_str().unwrap();
+        let expected = head_commit(repo.path()).unwrap();
+        let competing = commit(repo.path(), "competing.txt", "competing");
+        run_git(repo.path(), &["push", "-q", "origin", "feature"]);
+        let candidate = commit(repo.path(), "fix.txt", "fix");
+
+        assert!(publish_expected_commit(&repo, url, "feature", &expected, &candidate).is_err());
+        assert_eq!(remote_head(&repo, url, "feature").unwrap(), Some(competing));
+    }
+
+    #[test]
+    fn expected_publication_refuses_a_divergent_commit_even_if_already_at_the_remote() {
+        let root = tempfile::tempdir().unwrap();
+        let repo = pull_request_clone(root.path());
+        let origin = root.path().join("origin.git");
+        let url = origin.to_str().unwrap();
+        let expected = head_commit(repo.path()).unwrap();
+        run_git(repo.path(), &["checkout", "-q", "main"]);
+        let divergent = commit(repo.path(), "divergent.txt", "divergent");
+
+        assert!(matches!(
+            publish_expected_commit(&repo, url, "feature", &expected, &divergent),
+            Err(ExpectedPushError::BeforePush(Error::NotFastForward { .. }))
+        ));
+        assert_eq!(
+            remote_head(&repo, url, "feature").unwrap().as_deref(),
+            Some(expected.as_str())
+        );
+        push_new_branch(&repo, url, &divergent, "other").unwrap();
+        assert!(matches!(
+            publish_expected_commit(&repo, url, "other", &expected, &divergent),
+            Err(ExpectedPushError::BeforePush(Error::NotFastForward { .. }))
+        ));
+    }
+
+    #[test]
+    fn expected_publication_distinguishes_invalid_refs_from_failed_readback() {
+        let root = tempfile::tempdir().unwrap();
+        let repo = pull_request_clone(root.path());
+        let missing = root.path().join("missing.git");
+        let url = missing.to_str().unwrap();
+        let expected = head_commit(repo.path()).unwrap();
+        let candidate = commit(repo.path(), "fix.txt", "fix");
+
+        assert!(matches!(
+            publish_expected_commit(&repo, url, "invalid..branch", &expected, &candidate),
+            Err(ExpectedPushError::BeforePush(_))
+        ));
+        assert!(matches!(
+            publish_expected_commit(&repo, url, "feature", &expected, &candidate),
+            Err(ExpectedPushError::Unconfirmed(_))
+        ));
+    }
+
+    #[test]
+    fn expected_publication_reads_back_an_idempotent_retry() {
+        let root = tempfile::tempdir().unwrap();
+        let repo = pull_request_clone(root.path());
+        let origin = root.path().join("origin.git");
+        let url = origin.to_str().unwrap();
+        let expected = head_commit(repo.path()).unwrap();
+        let candidate = commit(repo.path(), "fix.txt", "fix");
+
+        assert_eq!(
+            publish_expected_commit(&repo, url, "feature", &expected, &candidate).unwrap(),
+            Publication::Published
+        );
+        assert_eq!(
+            publish_expected_commit(&repo, url, "feature", &expected, &candidate).unwrap(),
+            Publication::Unchanged
+        );
+        assert_eq!(remote_head(&repo, url, "feature").unwrap(), Some(candidate));
     }
 
     #[test]

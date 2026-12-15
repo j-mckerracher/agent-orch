@@ -1221,6 +1221,58 @@ impl SqliteStore {
         })
     }
 
+    /// Pins the repository used to submit a GitHub-sourced task. Replaying the same GitHub name
+    /// succeeds without changing the pin; a different repository or missing task returns `false`.
+    pub fn record_delivery_repository(
+        &self,
+        task_id: &str,
+        repository: &str,
+    ) -> Result<bool, StoreError> {
+        validate_task_id(task_id)?;
+        let valid = repository.split_once('/').is_some_and(|(owner, name)| {
+            (1..=39).contains(&owner.len())
+                && owner.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                && (1..=100).contains(&name.len())
+                && name
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-'))
+                && !matches!(name, "." | "..")
+        });
+        if !valid {
+            return Err(StoreError::InvalidPlacement {
+                field: "delivery_repository",
+                reason: "must be a GitHub owner/name",
+            });
+        }
+        let (task_id, repository) = (task_id.to_owned(), repository.to_owned());
+        self.call(move |pool| async move {
+            let pinned = sqlx::query(
+                "UPDATE tasks SET delivery_repository = COALESCE(delivery_repository, ?1) \
+                 WHERE id = ?2 AND (delivery_repository IS NULL OR delivery_repository = ?1 COLLATE NOCASE)",
+            )
+            .bind(repository)
+            .bind(task_id)
+            .execute(&pool)
+            .await?;
+            Ok(pinned.rows_affected() == 1)
+        })
+    }
+
+    /// The first repository a GitHub-sourced task was submitted against, if recorded.
+    pub fn delivery_repository(&self, task_id: &str) -> Result<Option<String>, StoreError> {
+        validate_task_id(task_id)?;
+        let task_id = task_id.to_owned();
+        self.call_read(move |pool| async move {
+            Ok(sqlx::query_scalar::<_, Option<String>>(
+                "SELECT delivery_repository FROM tasks WHERE id = ?",
+            )
+            .bind(task_id)
+            .fetch_optional(&pool)
+            .await?
+            .flatten())
+        })
+    }
+
     /// Records the commit a finished run's result says it pushed, and starts its check as `pending` (DPES-1292). Returns
     /// false when no task has `task_id`.
     pub fn record_delivery_claim(
@@ -1238,13 +1290,20 @@ impl SqliteStore {
         let task_id = task_id.to_owned();
         let claim = claim.clone();
         self.call(move |pool| async move {
+            let opened = claim.opened_pr.as_ref();
             let recorded = sqlx::query(
                 "UPDATE tasks SET delivery_branch = ?, delivery_pushed_sha = ?, delivery_check = 'pending', \
-                 delivery_check_attempts = 0 WHERE id = ?",
+                 delivery_check_attempts = 0, delivery_pr_number = CASE \
+                   WHEN delivery_repository = ? COLLATE NOCASE THEN ? END WHERE id = ? \
+                 AND (delivery_repository IS NULL OR ? IS NULL OR delivery_repository = ? COLLATE NOCASE)",
             )
             .bind(&claim.branch)
             .bind(&claim.pushed_sha)
+            .bind(opened.map(|(repository, _)| repository.as_str()))
+            .bind(opened.and_then(|(_, number)| i64::try_from(*number).ok()))
             .bind(&task_id)
+            .bind(opened.map(|(repository, _)| repository.as_str()))
+            .bind(opened.map(|(repository, _)| repository.as_str()))
             .execute(&pool)
             .await?;
             Ok(recorded.rows_affected() == 1)
@@ -1311,18 +1370,19 @@ impl SqliteStore {
         validate_task_id(task_id)?;
         let task_id = task_id.to_owned();
         self.call(move |pool| async move {
-            let row: Option<(Option<String>, Option<String>, Option<String>)> = sqlx::query_as(
-                "SELECT delivery_branch, delivery_pushed_sha, delivery_check FROM tasks WHERE id = ?",
+            let row: Option<(Option<String>, Option<String>, Option<String>, Option<i64>)> = sqlx::query_as(
+                "SELECT delivery_branch, delivery_pushed_sha, delivery_check, delivery_pr_number FROM tasks WHERE id = ?",
             )
             .bind(&task_id)
             .fetch_optional(&pool)
             .await?;
             Ok(match row {
-                Some((Some(branch), Some(pushed_sha), Some(check))) => {
+                Some((Some(branch), Some(pushed_sha), Some(check), pr_number)) => {
                     DeliveryCheck::parse(&check).map(|check| DeliveryRecord {
                         branch,
                         pushed_sha,
                         check,
+                        pr_number: pr_number.and_then(|number| u64::try_from(number).ok()),
                     })
                 }
                 _ => None,
@@ -1337,6 +1397,7 @@ impl SqliteStore {
 pub struct DeliveryClaim {
     pub branch: String,
     pub pushed_sha: String,
+    pub opened_pr: Option<(String, u64)>,
 }
 
 /// What a delivery check found (DPES-1292). `NotFound` is a branch that is missing or does not hold the commit.
@@ -1388,9 +1449,10 @@ pub struct DeliveryRecord {
     pub branch: String,
     pub pushed_sha: String,
     pub check: DeliveryCheck,
+    pub pr_number: Option<u64>,
 }
 
-fn is_valid_sha(sha: &str) -> bool {
+pub(crate) fn is_valid_sha(sha: &str) -> bool {
     sha.len() == 40 && sha.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 

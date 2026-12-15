@@ -93,6 +93,7 @@ fn a_connected_grant_answers_its_login_and_expiry_and_no_account_id() {
         login: "octo".to_owned(),
         github_user_id: 295986266,
         refresh_expires_at: "2027-06-07T00:00:00+00:00".to_owned(),
+        candidate_repairs: false,
     };
     assert_eq!(
         status_answer(&GrantStatus::Connected(grant)).expect("the answer is built"),

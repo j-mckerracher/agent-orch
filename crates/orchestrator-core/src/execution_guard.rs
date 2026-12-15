@@ -67,6 +67,10 @@ pub enum CloudRefusal {
     GithubSourceOff,
     /// GitHub or the controller could not answer the source check. Retryable.
     GithubUnreachable,
+    /// The connected GitHub source does not advertise the qualified PR repair backend.
+    RepairBackendUnavailable,
+    /// The operator disabled Cloud First or autonomous actions while this repair was queued.
+    RepairPaused,
     /// The owner's gcloud sign-in is missing or expired, so the controller cannot be reached as the owner. Retryable
     /// once the owner signs in.
     SignInRequired,
@@ -81,6 +85,8 @@ impl CloudRefusal {
                 | Self::ConcurrencyFull { .. }
                 | Self::UploadInFlight
                 | Self::GithubUnreachable
+                | Self::RepairBackendUnavailable
+                | Self::RepairPaused
                 | Self::SignInRequired
         )
     }

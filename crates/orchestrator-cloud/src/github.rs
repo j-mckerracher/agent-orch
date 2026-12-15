@@ -57,6 +57,7 @@ pub struct Grant {
     pub login: String,
     pub github_user_id: u64,
     pub refresh_expires_at: String,
+    pub candidate_repairs: bool,
 }
 
 /// The disconnect answer. `revoked_at_github` is absent when no grant existed to revoke.
@@ -77,6 +78,8 @@ struct StatusWire {
     github_user_id: Option<u64>,
     #[serde(default)]
     refresh_expires_at: Option<String>,
+    #[serde(default)]
+    candidate_repairs: bool,
 }
 
 impl GrantStatus {
@@ -90,6 +93,7 @@ impl GrantStatus {
                     login,
                     github_user_id,
                     refresh_expires_at,
+                    candidate_repairs: wire.candidate_repairs,
                 }))
             }
             _ => Err(unexpected()),

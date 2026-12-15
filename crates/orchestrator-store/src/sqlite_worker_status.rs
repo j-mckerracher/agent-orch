@@ -113,6 +113,14 @@ impl MessageAuthor {
     }
 }
 
+macro_rules! local_replies_only {
+    () => {
+        " AND NOT (m.author = 'pull_request' AND (\
+            EXISTS (SELECT 1 FROM cloud_first_delivered_pull_requests p WHERE p.task_id = m.task_id) \
+            OR EXISTS (SELECT 1 FROM cloud_pr_repairs r WHERE r.parent_id = m.task_id AND r.message_id = m.id)))"
+    };
+}
+
 macro_rules! pending_reply_rows {
     () => {
         "FROM task_messages m LEFT JOIN decision_holds q ON q.id = m.question_id \
@@ -168,6 +176,7 @@ async fn check_delivery_replies(
     let pending: Vec<(i64, Option<i64>)> = sqlx::query_as(concat!(
         "SELECT m.id, a.id ",
         pending_reply_rows!(),
+        local_replies_only!(),
         " AND (NOT ? OR NOT (m.author = 'pull_request' AND EXISTS (SELECT 1 \
              FROM pull_request_watch w WHERE w.task_id = m.task_id AND w.watch_state <> 'active'))) \
           ORDER BY m.id",
@@ -935,6 +944,7 @@ impl SqliteStore {
                 &key,
                 &text,
                 author,
+                None,
             )
             .await?;
             insert_images(&mut transaction, message_id, &images).await?;
@@ -1030,18 +1040,19 @@ impl SqliteStore {
     pub fn tasks_ready_to_resume(&self) -> Result<BTreeSet<String>, StoreError> {
         let waiting = encode(&TaskState::Waiting)?;
         self.call(move |pool| async move {
-            let ids: Vec<String> = sqlx::query_scalar(
+            let ids: Vec<String> = sqlx::query_scalar(concat!(
                 "SELECT t.id FROM tasks t WHERE t.state = ? \
              AND EXISTS (SELECT 1 FROM task_messages m \
                  WHERE m.task_id = t.id AND m.delivered_session_id IS NULL \
                  AND NOT (m.author = 'pull_request' AND EXISTS (SELECT 1 FROM pull_request_watch w \
-                     WHERE w.task_id = m.task_id AND w.watch_state <> 'active'))) \
-             AND NOT EXISTS (SELECT 1 FROM decision_holds q \
+                     WHERE w.task_id = m.task_id AND w.watch_state <> 'active'))",
+                local_replies_only!(),
+                ") AND NOT EXISTS (SELECT 1 FROM decision_holds q \
                  WHERE q.subject_kind = 'question' AND q.state = 'active' \
                  AND q.subject_id = t.id) \
              AND NOT EXISTS (SELECT 1 FROM pull_request_watch w \
                  WHERE w.task_id = t.id AND w.watch_state = 'capped')",
-            )
+            ))
             .bind(&waiting)
             .fetch_all(&pool)
             .await?;
@@ -1059,7 +1070,7 @@ impl SqliteStore {
             encode(&SessionState::Running)?,
         );
         self.call(move |pool| async move {
-            let ids: Vec<String> = sqlx::query_scalar(
+            let ids: Vec<String> = sqlx::query_scalar(concat!(
                 "SELECT t.id FROM tasks t \
                  WHERE t.state = ? AND t.archived_at IS NULL \
                  AND t.id NOT IN (SELECT task_id FROM task_discards) \
@@ -1067,14 +1078,15 @@ impl SqliteStore {
                  AND EXISTS (SELECT 1 FROM task_messages m WHERE m.task_id = t.id \
                      AND m.author = 'pull_request' AND m.delivered_session_id IS NULL \
                      AND NOT EXISTS (SELECT 1 FROM pull_request_watch w \
-                         WHERE w.task_id = m.task_id AND w.watch_state <> 'active')) \
-                 AND NOT EXISTS (SELECT 1 FROM decision_holds q \
+                         WHERE w.task_id = m.task_id AND w.watch_state <> 'active')",
+                local_replies_only!(),
+                ") AND NOT EXISTS (SELECT 1 FROM decision_holds q \
                      WHERE q.subject_kind = 'question' AND q.state = 'active' AND q.subject_id = t.id) \
                  AND NOT EXISTS (SELECT 1 FROM pull_request_watch w \
                      WHERE w.task_id = t.id AND w.watch_state = 'capped') \
                  AND NOT EXISTS (SELECT 1 FROM sessions s \
                      WHERE s.task_id = t.id AND s.state IN (?, ?))",
-            )
+            ))
             .bind(&succeeded)
             .bind(&starting)
             .bind(&running)
@@ -1121,7 +1133,7 @@ impl SqliteStore {
         })
     }
 
-    /// The undelivered replies of a task, oldest first, with the text the worker reads.
+    /// The undelivered replies for a local worker, oldest first. Cloud-owned PR events have their own queue.
     pub fn pending_replies(&self, task_id: &str) -> Result<Vec<PendingReply>, StoreError> {
         let task_id = task_id.to_owned();
         self.call(move |pool| async move {
@@ -1134,6 +1146,7 @@ impl SqliteStore {
                        OR EXISTS (SELECT 1 FROM task_messages old WHERE old.question_id = m.question_id \
                          AND old.delivered_session_id IS NOT NULL) AS answer_changed ",
                 pending_reply_rows!(),
+                local_replies_only!(),
                 " ORDER BY m.id",
             ))
             .bind(&task_id)
@@ -1207,14 +1220,15 @@ impl SqliteStore {
             if pr_capped {
                 return Err(WaitError::NotWaiting.into());
             }
-            // A pull request message of a watch that is no longer active resumes nothing. The resume is
-            // refused when every undelivered reply is one of them.
-            let only_held: bool = sqlx::query_scalar(
+            // Inactive watches and cloud-owned pull request events cannot resume a local worker.
+            let only_held: bool = sqlx::query_scalar(concat!(
                 "SELECT EXISTS (SELECT 1 FROM task_messages WHERE task_id = ? AND delivered_session_id IS NULL) \
                  AND NOT EXISTS (SELECT 1 FROM task_messages m WHERE m.task_id = ? AND m.delivered_session_id IS NULL \
                      AND NOT (m.author = 'pull_request' AND EXISTS (SELECT 1 FROM pull_request_watch w \
-                         WHERE w.task_id = m.task_id AND w.watch_state <> 'active')))",
-            )
+                         WHERE w.task_id = m.task_id AND w.watch_state <> 'active'))",
+                local_replies_only!(),
+                ")",
+            ))
             .bind(&task_id)
             .bind(&task_id)
             .fetch_one(&mut *transaction)
@@ -1284,7 +1298,8 @@ impl SqliteStore {
             // A stop, a settled pull request, or a question can land after the scheduler read eligibility, so the
             // babysit's eligibility is checked again here, in the same transaction (DPES-1295).
             let open_pull_request: bool = sqlx::query_scalar(
-                "SELECT EXISTS (SELECT 1 FROM pull_requests WHERE task_id = ? AND state = 'open')",
+                "SELECT EXISTS (SELECT 1 FROM pull_requests p WHERE p.task_id = ? AND p.state = 'open' \
+                 AND NOT EXISTS (SELECT 1 FROM cloud_first_delivered_pull_requests owned WHERE owned.task_id = p.task_id))",
             )
             .bind(&task_id)
             .fetch_one(&mut *transaction)
@@ -1305,10 +1320,11 @@ impl SqliteStore {
             if !open_pull_request || !watch_active || questioned {
                 return Err(WaitError::NotWaiting.into());
             }
-            let undelivered: BTreeSet<i64> = sqlx::query_scalar::<_, i64>(
-                "SELECT id FROM task_messages WHERE task_id = ? AND author = 'pull_request' \
-                 AND delivered_session_id IS NULL",
-            )
+            let undelivered: BTreeSet<i64> = sqlx::query_scalar::<_, i64>(concat!(
+                "SELECT m.id FROM task_messages m WHERE m.task_id = ? AND m.author = 'pull_request' \
+                 AND m.delivered_session_id IS NULL",
+                local_replies_only!(),
+            ))
             .bind(&task_id)
             .fetch_all(&mut *transaction)
             .await?
@@ -1556,16 +1572,18 @@ pub(crate) async fn insert_message(
     key: &str,
     text: &str,
     author: MessageAuthor,
+    pull_request_head_sha: Option<&str>,
 ) -> Result<i64, StoreError> {
     let result = sqlx::query(
-        "INSERT INTO task_messages (task_id, attempt_id, kind, text, message_key, author) \
-         VALUES (?, ?, 'message', ?, ?, ?)",
+        "INSERT INTO task_messages (task_id, attempt_id, kind, text, message_key, author, pull_request_head_sha) \
+         VALUES (?, ?, 'message', ?, ?, ?, ?)",
     )
     .bind(task_id)
     .bind(attempt_id)
     .bind(text)
     .bind(key)
     .bind(author.as_str())
+    .bind(pull_request_head_sha)
     .execute(&mut **transaction)
     .await?;
     Ok(result.last_insert_rowid())

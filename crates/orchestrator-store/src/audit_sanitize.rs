@@ -2,12 +2,15 @@
 //! every payload through [`durable_payload`] before the row is written, so the
 //! local audit store never holds prompts, tool output, contact details or
 //! credentials. Only keys in [`KEPT_KEYS`] keep their values. Any other string
-//! becomes its byte length, and any other value is dropped. Only the text in
-//! [`REDACTED_TEXT_KEYS`] is run through `orchestrator_diagnostics::redact`. Ids,
-//! hashes and commits are never redacted: the audit hash chain needs them verbatim.
+//! becomes its byte length, and any other value is dropped. Cloud PR repair receipts
+//! also keep the bound repository and branch, replacing a credential-shaped name
+//! with its digest. Only explicitly named text fields run through the redactor.
 
 use orchestrator_diagnostics::redact;
 use serde_json::{Map, Value};
+use sha2::{Digest, Sha256};
+
+use crate::sqlite_cloud_pr_repairs::repair_audit_outcome;
 
 /// Ids, kinds, states, flags, counts and hashes, plus the text in
 /// [`REDACTED_TEXT_KEYS`], kept with credentials masked.
@@ -74,18 +77,44 @@ pub(crate) fn durable_payload(payload: &Value) -> Value {
     sanitize(payload)
 }
 
+pub(crate) fn durable_event_payload(kind: &str, payload: &Value) -> Value {
+    match payload {
+        Value::Object(fields) => Value::Object(sanitize_fields(
+            fields,
+            repair_audit_outcome(kind).is_some(),
+        )),
+        other => sanitize(other),
+    }
+}
+
 fn sanitize(value: &Value) -> Value {
     match value {
-        Value::Object(fields) => Value::Object(sanitize_fields(fields)),
+        Value::Object(fields) => Value::Object(sanitize_fields(fields, false)),
         Value::Array(items) => Value::Array(items.iter().map(sanitize).collect()),
         other => other.clone(),
     }
 }
 
-fn sanitize_fields(fields: &Map<String, Value>) -> Map<String, Value> {
+fn sanitize_fields(fields: &Map<String, Value>, repair_delivery: bool) -> Map<String, Value> {
     let mut kept = Map::new();
     for (key, value) in fields {
-        if KEPT_KEYS.contains(&key.as_str()) {
+        if repair_delivery && key == "repair_task_id" {
+            if let Some(id) = value.as_str() {
+                kept.insert(key.clone(), Value::String(id.to_owned()));
+            }
+        } else if repair_delivery && matches!(key.as_str(), "repository" | "target_ref") {
+            if let Some(text) = value.as_str() {
+                if redact(text) == text {
+                    kept.insert(key.clone(), value.clone());
+                } else {
+                    // Keep the exact identity bound without storing a credential-bearing name.
+                    kept.insert(
+                        format!("{key}_digest"),
+                        Value::String(format!("sha256:{:x}", Sha256::digest(text.as_bytes()))),
+                    );
+                }
+            }
+        } else if KEPT_KEYS.contains(&key.as_str()) {
             let value = match value {
                 Value::String(text) if REDACTED_TEXT_KEYS.contains(&key.as_str()) => {
                     Value::String(redact(text))
@@ -103,14 +132,39 @@ fn sanitize_fields(fields: &Map<String, Value>) -> Map<String, Value> {
 #[cfg(test)]
 mod tests {
     use serde_json::json;
+    use sha2::{Digest, Sha256};
 
-    use super::durable_payload;
+    use super::{durable_event_payload, durable_payload};
 
     /// Shaped like a GitHub token, but short enough that TruffleHog's PAT detector ignores it.
     const CREDENTIAL: &str = "ghp_0123456789abcdefghijABCDEFGHIJ";
     const PROMPT: &str = "write the migration for the audit table";
     const TOOL_OUTPUT: &str = "cat ~/.ssh/id_rsa returned key material";
     const EMAIL: &str = "reviewer@example.test";
+
+    #[test]
+    fn repair_receipt_binds_a_sensitive_ref_without_storing_its_text() {
+        let target = format!("refs/heads/feat/{CREDENTIAL}");
+        let payload = json!({
+            "target_ref": target,
+            "repository": "acme/widgets",
+            "feedback": "private review text",
+        });
+
+        let receipt = durable_event_payload("delivery.cloud_pr_repair_claimed", &payload);
+        assert!(receipt.get("target_ref").is_none());
+        assert_eq!(
+            receipt["target_ref_digest"],
+            format!("sha256:{:x}", Sha256::digest(target.as_bytes()))
+        );
+        assert_eq!(receipt["repository"], "acme/widgets");
+        assert!(receipt.get("feedback").is_none());
+        assert!(
+            durable_event_payload("task.created", &payload)
+                .get("repository")
+                .is_none()
+        );
+    }
 
     #[test]
     fn prompt_and_tool_payloads_are_dropped_and_only_their_size_is_kept() {

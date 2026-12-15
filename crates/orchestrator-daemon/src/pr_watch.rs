@@ -658,9 +658,10 @@ pub(crate) fn watch_view(store: &SqliteStore, task_id: &str) -> Result<WatchView
 impl DaemonApi {
     /// `pr.stop_watch`: stops the watch of `task_id`'s open pull request at the user's request, and asks
     /// the agent session that babysits it to stop. The task keeps its state: nothing fails or cancels
-    /// it, and no later watch pass reads or resumes it. A watch already stopped succeeds again. Refused
-    /// when `pr_number` is not the task's open pull request, or when that pull request already merged
-    /// or closed, since its watch has ended.
+    /// it, and no later watch pass reads or resumes it. A cloud publication already claimed can finish;
+    /// no new publication can claim the stopped watch. A watch already stopped succeeds again.
+    /// Refused when `pr_number` is not the task's open pull request, or when that pull request
+    /// already merged or closed, since its watch has ended.
     pub(crate) fn stop_pr_watch_for_user(
         &self,
         task_id: &str,
@@ -686,8 +687,11 @@ impl DaemonApi {
             ));
         }
         let now = i64::try_from(now_ms).unwrap_or(i64::MAX);
-        self.store
-            .stop_pull_request_watch_by_user(task_id, USER_STOPPED, now)?;
+        {
+            let _pause = lock(&self.config.work_pause_gate);
+            self.store
+                .stop_pull_request_watch_by_user(task_id, USER_STOPPED, now)?;
+        }
         // The watch is stopped before its session is asked to stop, so the session's exit cannot queue
         // a resume. The session is asked even when the watch was stopped before, so a session that
         // outlived an earlier stop still ends.
@@ -919,11 +923,14 @@ impl DaemonApi {
                 .as_ref()
                 .and_then(|w| w.conflict_reported_sha.as_deref()),
         });
-        let cap = cap_reached(row.number, caps, watch.as_ref(), &checks, &plan.events);
-        let message = match cap {
-            Some(_) => None,
-            None => build_message(task, &view.head_sha, &plan.events)
-                .map(|message| counting_failures(message, &checks)),
+        let message = build_message(task, &view.head_sha, &plan.events);
+        let cap = message
+            .as_ref()
+            .and_then(|_| cap_reached(row.number, caps, watch.as_ref(), &checks, &plan.events));
+        let message = if cap.is_some() {
+            None
+        } else {
+            message.map(|message| counting_failures(message, &checks))
         };
         let Some(_serving) = crate::executor::serving(&self.stop_gate) else {
             return Ok(());

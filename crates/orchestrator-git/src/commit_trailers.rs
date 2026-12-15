@@ -164,7 +164,7 @@ impl CandidateTrailers<'_> {
     }
 
     /// One line per trailer, in the order they are written.
-    fn lines(&self) -> [String; 3] {
+    pub fn lines(&self) -> [String; 3] {
         [
             format!("{TASK}: {}", self.task_id),
             format!("{REQUESTER}: {}", self.requester),

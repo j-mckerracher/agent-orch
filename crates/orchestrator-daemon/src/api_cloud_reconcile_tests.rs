@@ -130,6 +130,7 @@ impl RunPort for FakeRuns {
         _run_id: &str,
         repo: &Path,
         stamp: &dyn ReviewStamp,
+        _candidate_only: bool,
     ) -> Result<(ReviewRef, Option<orchestrator_store::DeliveryClaim>), ImportError> {
         self.imported.borrow_mut().push(repo.to_path_buf());
         let answer = self
@@ -1219,6 +1220,7 @@ fn a_repeated_import_of_the_same_result_names_the_same_stamped_commit() {
         attempt_id: &attempt,
         requester: "requester",
         expected_base: &c.base,
+        merge_from: None,
     };
     let again = orchestrator_cloud::import::create_review_ref(&c.repo, &fetched, &stamper).unwrap();
     assert_eq!(again.sha, stamped);
@@ -1333,6 +1335,36 @@ mod placed_cancel {
     }
 }
 
+#[test]
+fn repair_import_refuses_raw_publication_outcomes_even_with_malformed_receipts() {
+    for report in [
+        json!({"outcome": "pr_opened", "branch": "wrong"}),
+        json!({"outcome": "pushed_pr_failed"}),
+        json!({"outcome": "not_attempted", "reason": "candidate_only", "branch": "unexpected"}),
+        Value::Null,
+    ] {
+        assert!(matches!(delivery_for_import(RUN_ID, &json!({"delivery": report}), true), Err(ImportError::Fail(_))));
+    }
+    assert!(delivery_for_import(RUN_ID, &json!({
+        "delivery": {"outcome": "not_attempted", "reason": "candidate_only"}
+    }), true).unwrap().is_none());
+}
+
+#[test]
+fn a_bad_pr_url_does_not_discard_a_valid_pushed_commit() {
+    for (url, expected) in [
+        ("https://github.com/acme/widgets/pull/7", Some(("acme/widgets".to_owned(), 7))),
+        ("https://example.test/acme/widgets/pull/7", None),
+    ] {
+        let claim = delivery_claim(RUN_ID, &json!({"delivery": {
+            "outcome": "pr_opened", "branch": format!("chore/mcao-{RUN_ID}"),
+            "pushed_sha": BASE, "pr_url": url
+        }})).unwrap();
+        assert_eq!(claim.pushed_sha, BASE);
+        assert_eq!(claim.opened_pr, expected);
+    }
+}
+
 /// A remote whose branch heads are scripted: a branch the map omits has no head, and an `Err` is a read that failed.
 struct ScriptedHeads(std::collections::BTreeMap<String, Result<Option<String>, String>>);
 
@@ -1348,6 +1380,7 @@ fn delivered(store: &SqliteStore, id: &str, run: &str, pushed: &str) {
     let claim = orchestrator_store::DeliveryClaim {
         branch: format!("chore/mcao-{run}"),
         pushed_sha: pushed.to_owned(),
+        opened_pr: None,
     };
     assert!(store.record_delivery_claim(id, &claim).unwrap());
 }

@@ -285,6 +285,90 @@ pub(super) fn landing() -> Landing {
     }
 }
 
+fn cloud_delivery_landing(opened: Option<u64>) -> (Landing, String) {
+    let l = landing();
+    let store = &l.api.store;
+    let mut defaults = store.project_defaults(&l.project).unwrap().unwrap();
+    defaults.cloud_execution = true;
+    defaults.base_branch = Some("main".to_owned());
+    store.set_project_defaults(&defaults).unwrap();
+    store
+        .update_orchestrator_settings(&orchestrator_store::SettingsPatch {
+            cloud_first: Some(true),
+            ..Default::default()
+        })
+        .unwrap();
+    let mut contract = store.get(&l.task).unwrap().contract;
+    contract.id = "cloud-pr".into();
+    let assignment = crate::base_resolver::test_assignment(&contract);
+    store
+        .create_from_orchestrator(&contract, &assignment)
+        .unwrap();
+    store.transition(&contract.id, TaskEvent::Admit).unwrap();
+    assert!(
+        store
+            .place_on_cloud(
+                &contract.id,
+                &orchestrator_store::CloudPlacement::cloud_first(HEAD.into())
+            )
+            .unwrap()
+    );
+    store
+        .ensure_cloud_request(&contract.id, "cloud-request")
+        .unwrap();
+    assert!(
+        store
+            .record_delivery_repository(&contract.id, "acme/widgets")
+            .unwrap()
+    );
+    store.start_cloud_run(&contract.id, "run-cloud").unwrap();
+    store
+        .record_delivery_claim(
+            &contract.id,
+            &orchestrator_store::DeliveryClaim {
+                branch: "chore/mcao-run-cloud".into(),
+                pushed_sha: HEAD.into(),
+                opened_pr: opened.map(|number| ("acme/widgets".to_owned(), number)),
+            },
+        )
+        .unwrap();
+    store
+        .settle_delivery_check(&contract.id, orchestrator_store::DeliveryCheck::Verified, 0)
+        .unwrap();
+    (l, contract.id)
+}
+
+#[test]
+fn a_cloud_first_delivery_watches_its_pr_even_with_another_base_target() {
+    for opened in [Some(8), None] {
+        let (l, task_id) = cloud_delivery_landing(opened);
+        l.github.set_pull_request(&l.repo, view(8, "chore/mcao-run-cloud"));
+        let mut other_target = view(9, "chore/mcao-run-cloud");
+        other_target.base_branch = "release".to_owned();
+        l.github.set_pull_request(&l.repo, other_target);
+
+        l.tick(now());
+
+        let watched = l.api.store.pull_request(&task_id).unwrap().unwrap();
+        assert_eq!((watched.number, watched.branch.as_str()), (8, "chore/mcao-run-cloud"));
+    }
+}
+
+#[test]
+fn an_unverified_advanced_cloud_pr_is_visible_but_does_not_resume() {
+    let (l, task_id) = cloud_delivery_landing(Some(8));
+    let mut pr = view(8, "chore/mcao-run-cloud");
+    pr.head_sha = OTHER.into();
+    l.github.set_pull_request(&l.repo, pr);
+
+    l.tick(now());
+
+    let watched = l.api.store.pull_request(&task_id).unwrap().unwrap();
+    assert_eq!((watched.number, watched.head_sha.as_str()), (8, OTHER));
+    assert!(l.api.store.tasks_with_open_questions().unwrap().contains(&task_id));
+    assert!(!l.api.store.tasks_ready_to_babysit().unwrap().contains(&task_id));
+}
+
 impl Landing {
     pub(super) fn tick(&self, at: u64) -> PollReport {
         self.api.landing_tick(at)

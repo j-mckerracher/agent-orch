@@ -48,6 +48,7 @@ pub(super) trait RunPort {
         run_id: &str,
         repo: &Path,
         stamp: &dyn ReviewStamp,
+        candidate_only: bool,
     ) -> Result<(ReviewRef, Option<orchestrator_store::DeliveryClaim>), ImportError>;
 }
 
@@ -61,10 +62,11 @@ impl RunPort for Client {
         run_id: &str,
         repo: &Path,
         stamp: &dyn ReviewStamp,
+        candidate_only: bool,
     ) -> Result<(ReviewRef, Option<orchestrator_store::DeliveryClaim>), ImportError> {
         with_scratch(|scratch| {
             let fetched = import::fetch(self, run_id, scratch)?;
-            let delivery = delivery_claim(run_id, &fetched.result);
+            let delivery = delivery_for_import(run_id, &fetched.result, candidate_only)?;
             // Verifying and stamping write objects and records, never a ref, so they run outside the review checkout lock.
             let prepared = import::prepare_review_ref(repo, &fetched, stamp)?;
             // Only the ref writes run under the review checkout lock: their revalidation and rollback go with them.
@@ -415,6 +417,7 @@ pub(super) fn import_candidate<P: RunPort>(
         .iter()
         .find(|attempt| attempt.state == AttemptState::Running)
         .ok_or_else(|| ImportError::Fail("the running task has no running attempt".to_owned()))?;
+    let repair = store.cloud_pr_repair(task_id).map_err(fail)?;
     let stamper = CandidateStamper {
         store,
         diag,
@@ -422,10 +425,17 @@ pub(super) fn import_candidate<P: RunPort>(
         attempt_id: &attempt.id,
         requester,
         expected_base: &base,
+        merge_from: repair
+            .as_ref()
+            .and_then(|repair| repair.merge_from_sha.as_deref()),
     };
-    let (review, delivery) = port.import(run_id, Path::new(&task.contract.project_id), &stamper)?;
+    let (review, delivery) = port.import(
+        run_id, Path::new(&task.contract.project_id), &stamper, repair.is_some(),
+    )?;
     if let Some(claim) = &delivery {
-        store.record_delivery_claim(task_id, claim).map_err(fail)?;
+        if !store.record_delivery_claim(task_id, claim).map_err(fail)? {
+            return Err(ImportError::Fail("the cloud delivery does not match its admitted repository".to_owned()));
+        }
     }
     if review.base_sha != base {
         return Err(ImportError::Fail(format!(
@@ -450,6 +460,7 @@ struct CandidateStamper<'a> {
     attempt_id: &'a str,
     requester: &'a str,
     expected_base: &'a str,
+    merge_from: Option<&'a str>,
 }
 
 impl ReviewStamp for CandidateStamper<'_> {
@@ -476,7 +487,7 @@ impl ReviewStamp for CandidateStamper<'_> {
             requester: self.requester,
             correlation_id: &correlation_id,
         };
-        stamp_review_chain(
+        let stamped = stamp_review_chain(
             self.store,
             repo,
             base,
@@ -492,7 +503,24 @@ impl ReviewStamp for CandidateStamper<'_> {
                 &[("task_id", self.task_id), ("error", &error.to_string())],
             );
             stamp_reason(&error).to_owned()
-        })
+        })?;
+        let Some(merge_from) = self.merge_from else {
+            return Ok(stamped);
+        };
+        let merge =
+            super::cloud_pr_repair::merge_candidate(repo, base, merge_from, &stamped, &trailers)
+                .map_err(str::to_owned)?;
+        self.store
+            .record_stamped_commits(
+                self.task_id,
+                &[orchestrator_store::StampedCommit {
+                    commit: merge.clone(),
+                    requester: self.requester.to_owned(),
+                    correlation_id,
+                }],
+            )
+            .map_err(|_| STAMP_STORE_REASON.to_owned())?;
+        Ok(merge)
     }
 
     fn revalidate(&self, repo: &Path, base: &str, head: &str, branch: &str) -> Result<(), String> {
@@ -768,15 +796,46 @@ pub(super) fn settle_import(
     }
 }
 
+fn delivery_for_import(
+    run_id: &str,
+    result: &Value,
+    candidate_only: bool,
+) -> Result<Option<orchestrator_store::DeliveryClaim>, ImportError> {
+    if candidate_only {
+        let lawful = result.get("delivery").is_some_and(|report| {
+            report["outcome"] == "not_attempted"
+                && report["reason"] == "candidate_only"
+                && ["branch", "pushed_sha", "pr_url", "remote_message"].iter().all(|key| report[*key].is_null())
+        });
+        return if lawful {
+            Ok(None)
+        } else {
+            Err(ImportError::Fail("the cloud repair did not report a candidate-only return".to_owned()))
+        };
+    }
+    Ok(delivery_claim(run_id, result))
+}
+
+fn opened_pr(url: &str) -> Option<(String, u64)> {
+    let url = url.strip_prefix("https://github.com/")?;
+    let (repository, number) = url.split_once("/pull/")?;
+    let (owner, name) = repository.split_once('/')?;
+    let repository = orchestrator_git::github::RepoRef::parse(owner, name)?;
+    let id = number.parse::<u64>().ok()?;
+    ((1..=999_999).contains(&id) && number.bytes().all(|byte| byte.is_ascii_digit()))
+        .then(|| (repository.to_string(), id))
+}
+
 /// The commit a finished run's result says it pushed to its branch, or `None` when the result names no push
 /// (DPES-1292). Only the exact `chore/mcao-{run_id}` branch (within the store's 200-char bound) and a full
 /// commit id are taken. Anything else is left unchecked.
 fn delivery_claim(run_id: &str, result: &Value) -> Option<orchestrator_store::DeliveryClaim> {
     let delivery = result.get("delivery")?;
-    let pushed = matches!(
-        delivery.get("outcome")?.as_str()?,
-        "pr_opened" | "pushed_pr_failed"
-    );
+    let opened_pr = match delivery.get("outcome")?.as_str()? {
+        "pushed_pr_failed" => None,
+        "pr_opened" => delivery["pr_url"].as_str().and_then(opened_pr),
+        _ => return None,
+    };
     let branch = delivery.get("branch")?.as_str()?;
     let expected = format!("chore/mcao-{run_id}");
     let sha = delivery.get("pushed_sha")?.as_str()?;
@@ -784,10 +843,11 @@ fn delivery_claim(run_id: &str, result: &Value) -> Option<orchestrator_store::De
         && sha
             .bytes()
             .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'));
-    (pushed && branch == expected && branch.len() <= 200 && full_sha).then(|| {
+    (branch == expected && branch.len() <= 200 && full_sha).then(|| {
         orchestrator_store::DeliveryClaim {
             branch: branch.to_owned(),
             pushed_sha: sha.to_owned(),
+            opened_pr,
         }
     })
 }

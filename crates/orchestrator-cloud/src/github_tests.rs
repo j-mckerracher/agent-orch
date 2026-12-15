@@ -129,8 +129,23 @@ fn status_of_a_connected_grant_carries_its_login_and_expiry() {
             login: "octo".to_owned(),
             github_user_id: 295986266,
             refresh_expires_at: "2027-06-07T00:00:00+00:00".to_owned(),
+            candidate_repairs: false,
         })
     );
+}
+
+#[test]
+fn only_an_explicitly_advertised_cloud_repair_capability_is_enabled() {
+    let identity = identity_server();
+    let control = fake::serve(|_| Response::json(200, json!({
+        "connected": true,
+        "login": "octo",
+        "github_user_id": 295986266,
+        "refresh_expires_at": "2027-06-07T00:00:00+00:00",
+        "candidate_repairs": true,
+    })));
+    let grant = client_for(&identity, &control).github_status().unwrap();
+    assert!(matches!(grant, GrantStatus::Connected(grant) if grant.candidate_repairs));
 }
 
 #[test]

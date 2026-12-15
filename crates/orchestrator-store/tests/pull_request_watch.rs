@@ -8,7 +8,7 @@ use std::path::Path;
 use orchestrator_core::Project;
 use orchestrator_core::assignment_profile::{AssignmentProfile, TaskAssignment};
 use orchestrator_core::contract::{
-    AutonomyPolicy, DeliveryPolicy, TaskContract, TaskKind, VerificationPolicy,
+    AutonomyPolicy, DeliveryPolicy, ExecutionTarget, TaskContract, TaskKind, VerificationPolicy,
 };
 use orchestrator_core::landing::PrState;
 use orchestrator_core::question::MAX_PULL_REQUEST_TEXT_BYTES;
@@ -16,15 +16,22 @@ use orchestrator_core::task::{
     Attempt, AttemptState, Session, SessionState, TaskEvent, TaskState, WaitReason,
 };
 use orchestrator_core::worker_status::PullRequestReport;
+use orchestrator_core::workstream::Workstream;
+use orchestrator_store::audit_envelope::{
+    ActorType, AgentRole, IdentitySource, ResolvedIdentity, TrustedContext, WriterFields,
+    is_activity_row, project_activity,
+};
 use orchestrator_store::{
-    PullRequestClaim, PullRequestMessage, PullRequestSeen, ReplyKind, SqliteStore, Store,
-    WatchState, WorkerQuestion,
+    CloudPlacement, CloudPrRepair, DeliveryCheck, DeliveryClaim, ProjectDefaultsRow,
+    PullRequestClaim, PullRequestMessage, PullRequestSeen, ReplyKind, SettingsPatch, SqliteStore,
+    Store, TaskRecord, WatchState, WorkerQuestion,
 };
 use sqlx::Connection;
 use sqlx::migrate::Migrator;
 use sqlx::sqlite::SqliteConnectOptions;
 
 const HEAD: &str = "0123456789abcdef0123456789abcdef01234567";
+const MOVED_HEAD: &str = "abcdef0123456789abcdef0123456789abcdef01";
 
 fn assignment_for(contract: &TaskContract) -> TaskAssignment {
     TaskAssignment::provisional(AssignmentProfile::Standard, contract, HEAD)
@@ -793,6 +800,504 @@ fn awaiting_events_includes_succeeded_non_adopted_open_prs() {
     assert_eq!(watched[0].task_id, "t1");
     assert!(!watched[0].adopted);
     assert_eq!(store.get("t1").unwrap().state, TaskState::Succeeded);
+}
+
+fn delivered_cloud_first_task(store: &SqliteStore) -> TaskRecord {
+    let original = TaskContract {
+        id: "t1".into(),
+        project_id: "p".into(),
+        parent_id: None,
+        objective: "Add the retry budget".into(),
+        kind: TaskKind::Implement,
+        agent: "pi".into(),
+        dependencies: Vec::new(),
+        verification: VerificationPolicy::None,
+        delivery: DeliveryPolicy::PullRequest,
+        autonomy: AutonomyPolicy::WorkspaceWrites,
+        max_retries: 0,
+        max_repairs: 0,
+        model_selection: None,
+        work_item: None,
+        permission: Default::default(),
+        execution_target: Some(ExecutionTarget::Local),
+        title: None,
+        cloud_overflow: None,
+    };
+    let mut defaults = ProjectDefaultsRow::local("p");
+    defaults.mode = "direct-pr".into();
+    defaults.cloud_execution = true;
+    store.set_project_defaults(&defaults).unwrap();
+    store
+        .update_orchestrator_settings(&SettingsPatch {
+            cloud_first: Some(true),
+            ..Default::default()
+        })
+        .unwrap();
+    store
+        .create_from_orchestrator(&original, &assignment_for(&original))
+        .unwrap();
+    store.transition("t1", TaskEvent::Admit).unwrap();
+    assert!(
+        store
+            .place_on_cloud("t1", &CloudPlacement::cloud_first(HEAD.into()))
+            .unwrap()
+    );
+    assert!(store.record_delivery_repository("t1", "acme/widgets").unwrap());
+    assert!(store.record_delivery_repository("t1", "Acme/Widgets").unwrap());
+    assert!(!store.record_delivery_repository("t1", "elsewhere/widgets").unwrap());
+    assert_eq!(
+        store.delivery_repository("t1").unwrap().as_deref(),
+        Some("acme/widgets")
+    );
+    store.ensure_cloud_request("t1", "run-request").unwrap();
+    store.start_cloud_run("t1", "cloud-run").unwrap();
+    store
+        .record_delivery_claim(
+            "t1",
+            &DeliveryClaim {
+                opened_pr: None,
+                branch: "feat/x".into(),
+                pushed_sha: HEAD.into(),
+            },
+        )
+        .unwrap();
+    store
+        .settle_delivery_check("t1", DeliveryCheck::Verified, 0)
+        .unwrap();
+    store.record_cloud_candidate("t1", "cloud-run", HEAD).unwrap();
+    store.transition("t1", TaskEvent::VerificationNotRun).unwrap();
+    store.observe_pull_request(&observed(7), 2_000).unwrap();
+    store.bind_pull_request_repo("t1", "acme", "widgets").unwrap();
+    store
+        .create_workstream(&Workstream::new("ws", "Release", "").unwrap(), "user")
+        .unwrap();
+    store.link_task("ws", "t1", None).unwrap();
+    store.get("t1").unwrap()
+}
+
+#[test]
+fn cloud_pr_repair_claim_survives_restart_without_a_local_babysitter() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = open(directory.path());
+    let original = delivered_cloud_first_task(&store);
+    let first = message("pr:t1:ci", "CI failed on the head.", &[]);
+    let next = message("pr:t1:review", "A reviewer requested changes.", &[]);
+    assert!(
+        store
+            .record_pull_request_pass("t1", HEAD, &set(&[]), &set(&[]), Some(&first))
+            .unwrap()
+    );
+    store
+        .update_orchestrator_settings(&SettingsPatch {
+            cloud_first: Some(false),
+            ..Default::default()
+        })
+        .unwrap();
+    assert!(!store.tasks_ready_to_babysit().unwrap().contains("t1"));
+    assert!(store.cloud_pr_repair_messages(0, 10).unwrap().is_empty());
+    store
+        .update_orchestrator_settings(&SettingsPatch {
+            cloud_first: Some(true),
+            ..Default::default()
+        })
+        .unwrap();
+    let messages = store.cloud_pr_repair_messages(0, 10).unwrap();
+    assert_eq!(messages.len(), 1);
+    let pending = &messages[0];
+    assert_eq!(pending.parent_id, "t1");
+    assert_eq!(pending.text, "CI failed on the head.");
+    assert_eq!(pending.head_sha, HEAD);
+    let repair = CloudPrRepair {
+        task_id: "repair-1".into(),
+        parent_id: pending.parent_id.clone(),
+        message_id: pending.message_id,
+        repository: "acme/widgets".into(),
+        number: 7,
+        branch: "feat/x".into(),
+        head_sha: HEAD.into(),
+        base_branch: "main".into(),
+        merge_from_sha: None,
+    };
+    let contract = TaskContract {
+        id: repair.task_id.clone(),
+        parent_id: Some(repair.parent_id.clone()),
+        agent: "deepagents".into(),
+        execution_target: Some(ExecutionTarget::Cloud),
+        delivery: DeliveryPolicy::ReportOnly,
+        ..original.contract
+    };
+    let assignment = assignment_for(&contract);
+    let moved = PullRequestSeen {
+        head_sha: MOVED_HEAD.into(),
+        ..observed(7)
+    };
+    store.observe_pull_request(&moved, 3_000).unwrap();
+    assert_eq!(store.cloud_pr_repair_messages(0, 10).unwrap(), messages);
+    let retargeted = CloudPrRepair {
+        head_sha: MOVED_HEAD.into(),
+        ..repair.clone()
+    };
+    let retargeted_assignment =
+        TaskAssignment::provisional(AssignmentProfile::Standard, &contract, MOVED_HEAD).unwrap();
+    assert!(
+        !store
+            .queue_cloud_pr_repair(&retargeted, &contract, &retargeted_assignment, 2)
+            .unwrap()
+    );
+    store.observe_pull_request(&observed(7), 4_000).unwrap();
+    let hold_reason = "Cloud repair queue is full";
+    store
+        .set_cloud_pr_repair_admission_hold("t1", Some(hold_reason))
+        .unwrap();
+    let held_version = store.get("t1").unwrap().version;
+    assert!(
+        !store
+            .queue_cloud_pr_repair(&repair, &contract, &assignment, 0)
+            .unwrap()
+    );
+    let watch = store.pull_request_watch("t1").unwrap().unwrap();
+    assert_eq!(watch.stopped_reason.as_deref(), Some(hold_reason));
+    assert_eq!(store.get("t1").unwrap().version, held_version);
+    let other = SqliteStore::new(&directory.path().join("store.sqlite")).unwrap();
+    let (one, two) = std::thread::scope(|scope| {
+        let one = scope.spawn(|| store.queue_cloud_pr_repair(&repair, &contract, &assignment, 2));
+        let two = scope.spawn(|| other.queue_cloud_pr_repair(&repair, &contract, &assignment, 2));
+        (one.join().unwrap().unwrap(), two.join().unwrap().unwrap())
+    });
+    assert_ne!(one, two);
+    drop(other);
+    drop(store);
+
+    let store = SqliteStore::new(&directory.path().join("store.sqlite")).unwrap();
+    let watch = store.pull_request_watch("t1").unwrap().unwrap();
+    assert_eq!(watch.watch_state, WatchState::Active);
+    assert_eq!(watch.stopped_reason, None);
+    assert_eq!(store.get("t1").unwrap().version, held_version + 1);
+    assert_eq!(store.open_cloud_pr_repairs("", 10).unwrap(), [repair.clone()]);
+    assert_eq!(
+        store.cloud_pr_repair("repair-1").unwrap(),
+        Some(repair.clone())
+    );
+    assert_eq!(
+        store
+            .workstream_task_link("repair-1")
+            .unwrap()
+            .unwrap()
+            .workstream_id,
+        "ws"
+    );
+    assert_eq!(store.get("repair-1").unwrap().state, TaskState::Queued);
+    assert!(store.cloud_pr_repair_authorized(&repair).unwrap());
+    assert!(store.cloud_pr_repair_messages(0, 10).unwrap().is_empty());
+    assert!(
+        !store
+            .record_pull_request_pass("t1", HEAD, &set(&[]), &set(&[]), Some(&next))
+            .unwrap()
+    );
+
+    store
+        .update_orchestrator_settings(&SettingsPatch {
+            cloud_first: Some(false),
+            ..Default::default()
+        })
+        .unwrap();
+    assert!(!store.cloud_pr_repair_authorized(&repair).unwrap());
+    assert_eq!(
+        store.cloud_pr_repair_dispatch(&repair).unwrap(),
+        orchestrator_store::CloudPrRepairDispatch::Paused,
+    );
+    assert!(!store.tasks_ready_to_babysit().unwrap().contains("t1"));
+    assert!(store.pending_replies("t1").unwrap().is_empty());
+    let session = Session {
+        id: "local-babysit".into(),
+        attempt_id: store.get("t1").unwrap().attempts[0].id.clone(),
+        adapter: "pi".into(),
+        state: SessionState::Spawning,
+    };
+    assert!(
+        store
+            .begin_babysit("t1", &session, &[repair.message_id])
+            .is_err()
+    );
+    store
+        .update_orchestrator_settings(&SettingsPatch {
+            cloud_first: Some(true),
+            ..Default::default()
+        })
+        .unwrap();
+    store.update_orchestrator_settings(&SettingsPatch {
+        autonomous_actions: Some(false),
+        ..Default::default()
+    }).unwrap();
+    assert_eq!(
+        store.cloud_pr_repair_dispatch(&repair).unwrap(),
+        orchestrator_store::CloudPrRepairDispatch::Paused,
+    );
+    store.update_orchestrator_settings(&SettingsPatch {
+        autonomous_actions: Some(true),
+        ..Default::default()
+    }).unwrap();
+    assert_eq!(
+        store.cloud_pr_repair_dispatch(&repair).unwrap(),
+        orchestrator_store::CloudPrRepairDispatch::Ready,
+    );
+    store
+        .ensure_cloud_request("repair-1", "repair-request")
+        .unwrap();
+    store.start_cloud_run("repair-1", "repair-run").unwrap();
+    store
+        .record_cloud_candidate("repair-1", "repair-run", MOVED_HEAD)
+        .unwrap();
+    store.observe_pull_request(&moved, 5_000).unwrap();
+    assert_eq!(
+        store.cloud_pr_repair_dispatch(&repair).unwrap(),
+        orchestrator_store::CloudPrRepairDispatch::TargetChanged,
+    );
+    assert_eq!(store.open_cloud_pr_repairs("", 10).unwrap(), [repair.clone()]);
+    assert!(store.settle_cloud_pr_repair("repair-1", "stale").unwrap());
+    assert!(!store.settle_cloud_pr_repair("repair-1", "published").unwrap());
+    let receipt = store
+        .task_events_after("t1", 0, 100)
+        .unwrap()
+        .into_iter()
+        .find(|event| event.kind == "delivery.cloud_pr_repair_stale")
+        .unwrap();
+    assert_eq!(receipt.payload["outcome"], "stale");
+    assert_eq!(receipt.payload["candidate_commit"], MOVED_HEAD);
+    assert!(store.open_cloud_pr_repairs("", 10).unwrap().is_empty());
+    store.observe_pull_request(&observed(7), 6_000).unwrap();
+    let duplicate = CloudPrRepair {
+        task_id: "repair-duplicate".into(),
+        ..repair.clone()
+    };
+    let duplicate_contract = TaskContract {
+        id: duplicate.task_id.clone(),
+        ..contract
+    };
+    let duplicate_assignment = assignment_for(&duplicate_contract);
+    assert!(
+        !store
+            .queue_cloud_pr_repair(&duplicate, &duplicate_contract, &duplicate_assignment, 10)
+            .unwrap()
+    );
+    store.observe_pull_request(&moved, 7_000).unwrap();
+    assert!(
+        store
+            .record_pull_request_pass("t1", MOVED_HEAD, &set(&[]), &set(&[]), Some(&next))
+            .unwrap()
+    );
+    let messages = store.cloud_pr_repair_messages(0, 10).unwrap();
+    assert_eq!(messages.len(), 1);
+    assert_ne!(messages[0].message_id, repair.message_id);
+    assert_eq!(messages[0].text, "A reviewer requested changes.");
+    assert_eq!(messages[0].head_sha, MOVED_HEAD);
+}
+
+#[test]
+fn cloud_pr_repair_publication_is_atomic_with_its_exportable_receipts() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = open(directory.path());
+    let original = delivered_cloud_first_task(&store);
+    let feedback = message("pr:t1:audit", "Private reviewer feedback", &[]);
+    assert!(
+        store
+            .record_pull_request_pass("t1", HEAD, &set(&[]), &set(&[]), Some(&feedback))
+            .unwrap()
+    );
+    let pending = store.cloud_pr_repair_messages(0, 10).unwrap().remove(0);
+    let repair = CloudPrRepair {
+        task_id: "repair-audit".into(),
+        parent_id: pending.parent_id,
+        message_id: pending.message_id,
+        repository: "acme/widgets".into(),
+        number: 7,
+        branch: "feat/x".into(),
+        head_sha: HEAD.into(),
+        base_branch: "main".into(),
+        merge_from_sha: None,
+    };
+    let contract = TaskContract {
+        id: repair.task_id.clone(),
+        parent_id: Some(repair.parent_id.clone()),
+        execution_target: Some(ExecutionTarget::Cloud),
+        delivery: DeliveryPolicy::LocalReview,
+        ..original.contract.clone()
+    };
+    assert!(
+        store
+            .queue_cloud_pr_repair(&repair, &contract, &assignment_for(&contract), 2)
+            .unwrap()
+    );
+    store
+        .ensure_cloud_request(&repair.task_id, "repair-request")
+        .unwrap();
+    store
+        .start_cloud_run(&repair.task_id, "repair-run")
+        .unwrap();
+    store
+        .record_cloud_candidate(&repair.task_id, "repair-run", MOVED_HEAD)
+        .unwrap();
+    store
+        .transition(&repair.task_id, TaskEvent::VerificationNotRun)
+        .unwrap();
+    store
+        .update_orchestrator_settings(&SettingsPatch {
+            auto_create_pull_requests: Some(true),
+            work_paused: Some(true),
+            ..Default::default()
+        })
+        .unwrap();
+    let after = store.verify_audit_chain().unwrap().head_sequence;
+    assert!(
+        !store
+            .claim_cloud_pr_repair_publication(&repair, MOVED_HEAD)
+            .unwrap()
+    );
+    assert!(
+        store
+            .task_events_after("t1", after, 100)
+            .unwrap()
+            .is_empty()
+    );
+    store
+        .update_orchestrator_settings(&SettingsPatch {
+            work_paused: Some(false),
+            ..Default::default()
+        })
+        .unwrap();
+
+    let change_journal_block = |sql: &'static str| {
+        runtime().block_on(async {
+            let options =
+                SqliteConnectOptions::new().filename(directory.path().join("store.sqlite"));
+            let mut connection = sqlx::SqliteConnection::connect_with(&options)
+                .await
+                .unwrap();
+            sqlx::query(sql).execute(&mut connection).await.unwrap();
+        });
+    };
+    let block = "CREATE TRIGGER refuse_repair_audit BEFORE INSERT ON durable_events \
+                 BEGIN SELECT RAISE(ABORT, 'repair audit unavailable'); END";
+    let unblock = "DROP TRIGGER refuse_repair_audit";
+    change_journal_block(block);
+    assert!(
+        store
+            .claim_cloud_pr_repair_publication(&repair, MOVED_HEAD)
+            .is_err()
+    );
+    assert_eq!(
+        store
+            .cloud_pr_repair_publication_claim(&repair.task_id)
+            .unwrap(),
+        None
+    );
+    change_journal_block(unblock);
+    assert!(
+        store
+            .claim_cloud_pr_repair_publication(&repair, MOVED_HEAD)
+            .unwrap()
+    );
+    assert!(
+        !store
+            .claim_cloud_pr_repair_publication(&repair, MOVED_HEAD)
+            .unwrap()
+    );
+
+    change_journal_block(block);
+    assert!(
+        store
+            .settle_cloud_pr_repair(&repair.task_id, "published")
+            .is_err()
+    );
+    assert_eq!(
+        store
+            .cloud_pr_repair_publication_claim(&repair.task_id)
+            .unwrap()
+            .as_deref(),
+        Some(MOVED_HEAD)
+    );
+    change_journal_block(unblock);
+    assert!(
+        store
+            .settle_cloud_pr_repair(&repair.task_id, "published")
+            .unwrap()
+    );
+    assert!(
+        !store
+            .settle_cloud_pr_repair(&repair.task_id, "failed")
+            .unwrap()
+    );
+    assert!(store.open_cloud_pr_repairs("", 10).unwrap().is_empty());
+
+    let receipts = store.task_events_after("t1", after, 100).unwrap();
+    assert_eq!(receipts.len(), 2);
+    assert_eq!(
+        store.verify_audit_chain().unwrap().head_sequence,
+        receipts[1].sequence
+    );
+    let schema: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../docs/audit-envelope/fixtures/aec-v2.0.0/schemas/v2/event.schema.json"
+    ))
+    .unwrap();
+    let validator = jsonschema::options()
+        .with_draft(jsonschema::Draft::Draft202012)
+        .should_validate_formats(true)
+        .build(&schema)
+        .unwrap();
+    let context = TrustedContext {
+        home_id: "6f1c2a4e-9b3d-4c5e-8f60-718293a4b5c6".into(),
+        identity: Some(ResolvedIdentity {
+            user_id: format!("hmac-sha256:{}", "a".repeat(64)),
+            source: IdentitySource::LocalAccount,
+        }),
+        timezone: "UTC".into(),
+        role: AgentRole::Ship,
+    };
+    let writer = WriterFields {
+        event_id: "0190a6f0-7c1d-7e2a-9b3c-0a1b2c3d4e5f".into(),
+        seq: 0,
+        prev_hash: None,
+        ts: "2026-01-03T04:05:06.789Z".into(),
+        actor_type: ActorType::System,
+        actor_id: "daemon".into(),
+    };
+    for (receipt, (kind, outcome, projected_outcome)) in receipts.iter().zip([
+        (
+            "delivery.cloud_pr_repair_claimed",
+            "claimed",
+            "not_applicable",
+        ),
+        ("delivery.cloud_pr_repair_published", "published", "success"),
+    ]) {
+        assert_eq!(receipt.kind, kind);
+        assert_eq!(
+            receipt.payload,
+            serde_json::json!({
+                "repair_task_id": "repair-audit",
+                "repository": "acme/widgets",
+                "pr_number": 7,
+                "target_ref": "refs/heads/feat/x",
+                "base_commit": HEAD,
+                "candidate_commit": MOVED_HEAD,
+                "outcome": outcome,
+            })
+        );
+        assert!(is_activity_row(receipt));
+        let exported = serde_json::to_value(
+            project_activity(receipt, &original.contract, &context, &writer).unwrap(),
+        )
+        .unwrap();
+        assert!(validator.is_valid(&exported), "{exported}");
+        assert_eq!(exported["schema"], "mcao.siem.event/v2");
+        assert_eq!(exported["data"]["scope"], "task");
+        assert_eq!(exported["data"]["category"], "delivery");
+        assert_eq!(exported["data"]["task_id"], "t1");
+        assert_eq!(exported["data"]["event"], kind);
+        assert_eq!(exported["data"]["outcome"], projected_outcome);
+        assert_eq!(exported["data"]["repo"], "acme/widgets");
+        assert_eq!(exported["data"]["pr"], URL);
+        assert_eq!(exported["data"]["commit"], MOVED_HEAD);
+    }
 }
 
 #[test]

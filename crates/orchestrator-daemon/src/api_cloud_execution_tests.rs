@@ -768,6 +768,7 @@ impl Uploader for Recorder {
                 login: "octocat".to_owned(),
                 github_user_id: 1,
                 refresh_expires_at: "2027-01-01T00:00:00Z".to_owned(),
+                candidate_repairs: false,
             })
         } else {
             orchestrator_cloud::github::GrantStatus::Disconnected
@@ -810,6 +811,25 @@ fn bundle(request: &submit::SubmitRequest) -> &SourceExport {
         submit::SubmitSource::Bundle(export) => export,
         submit::SubmitSource::Reference { .. } => panic!("expected a bundled source"),
     }
+}
+
+#[test]
+fn a_cloud_repair_hold_reports_its_reason_without_holding_ordinary_dispatch() {
+    let hold = crate::executor::CloudDispatchHold::default();
+    hold.record_repair("cloud_repair_backend_unavailable");
+    assert_eq!(hold.code(), Some("cloud_repair_backend_unavailable"));
+    assert!(hold.repair_is_backing_off());
+    assert!(!hold.is_backing_off());
+
+    hold.record("cloud_sign_in_required");
+    assert_eq!(hold.code(), Some("cloud_sign_in_required"));
+    assert!(hold.is_backing_off());
+
+    hold.clear();
+    assert_eq!(hold.code(), Some("cloud_repair_backend_unavailable"));
+    hold.clear_repair();
+    assert_eq!(hold.code(), None);
+    assert!(!hold.repair_is_backing_off());
 }
 
 fn http(code: &str) -> CloudError {

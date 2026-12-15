@@ -73,6 +73,10 @@ struct Signal {
 /// In-memory schedule: a restart empties it, which only makes the next pass read sooner.
 #[derive(Default)]
 pub(super) struct Schedule {
+    pub(super) cloud_repair_next_ms: u64,
+    pub(super) cloud_repair_in_flight: bool,
+    pub(super) cloud_repair_cursor: String,
+    pub(super) cloud_repair_message_cursor: i64,
     /// No poll before this time.
     pub(super) next_poll_ms: u64,
     /// No poll at all before this time (a `RateLimited` answer).
@@ -162,6 +166,12 @@ pub(super) struct Watched {
     pub(super) number: Option<u64>,
 }
 
+enum CloudFirstBranch {
+    Local,
+    Unverified,
+    Verified(orchestrator_store::DeliveryRecord),
+}
+
 pub(super) fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|error| error.into_inner())
 }
@@ -197,6 +207,7 @@ impl DaemonApi {
                         api.feedback_tick(now_ms);
                         api.revert_tick(now_ms);
                         api.pr_watch_tick(now_ms);
+                        api.cloud_pr_repair_tick(now_ms);
                     }));
                     if passed.is_err() {
                         api.config
@@ -452,12 +463,18 @@ impl DaemonApi {
             }
             let branch = match row {
                 Some(row) => row.branch.clone(),
-                None => match self.store.workspaces_for_task(&task.contract.id) {
-                    Ok(spaces) => match spaces.last() {
-                        Some(space) if !space.is_in_place() => space.branch.clone(),
-                        _ => continue,
-                    },
-                    Err(_) => continue,
+                None => match self.cloud_first_branch(&task.contract.id).map_err(|_| ())? {
+                    CloudFirstBranch::Verified(delivery) => delivery.branch,
+                    CloudFirstBranch::Unverified => continue,
+                    CloudFirstBranch::Local => {
+                        match self.store.workspaces_for_task(&task.contract.id) {
+                            Ok(spaces) => match spaces.last() {
+                                Some(space) if !space.is_in_place() => space.branch.clone(),
+                                _ => continue,
+                            },
+                            Err(_) => continue,
+                        }
+                    }
                 },
             };
             watched.push((
@@ -530,18 +547,72 @@ impl DaemonApi {
         repo: &RepoRef,
         calls: &mut usize,
     ) -> Result<Option<(u64, PullRequestView)>, GitHubError> {
-        let number = match task.number {
-            Some(number) => number,
-            None => {
-                *calls += 1;
-                match self.github.find_by_branch(repo, &task.branch)? {
-                    Some(number) => number,
-                    None => return Ok(None),
+        let initial_cloud = if task.number.is_none() {
+            match self.cloud_first_branch(&task.task_id)? {
+                CloudFirstBranch::Local => None,
+                CloudFirstBranch::Unverified => return Ok(None),
+                CloudFirstBranch::Verified(delivery) => {
+                    let Some(base) = crate::executor::worker_environment::pull_request_base_for(
+                        &self.store, &task.project_id,
+                    ) else {
+                        return Ok(None);
+                    };
+                    if !self.store.delivery_repository(&task.task_id)
+                        .map_err(|_| GitHubError::Failed("store"))?
+                        .is_some_and(|origin| origin.eq_ignore_ascii_case(&repo.to_string()))
+                    {
+                        return Ok(None);
+                    }
+                    Some((delivery, base))
                 }
+            }
+        } else {
+            None
+        };
+        let number = match (task.number, initial_cloud.as_ref()) {
+            (Some(number), _) => number,
+            (None, Some((delivery, base))) => match delivery.pr_number {
+                Some(number) => number,
+                None => {
+                    *calls += 1;
+                    let Some(number) = self.github.find_by_branch_at_base(repo, &delivery.branch, base)? else {
+                        return Ok(None);
+                    };
+                    number
+                }
+            },
+            (None, None) => {
+                *calls += 1;
+                let Some(number) = self.github.find_by_branch(repo, &task.branch)? else {
+                    return Ok(None);
+                };
+                number
             }
         };
         *calls += 1;
-        Ok(Some((number, self.github.view(repo, number)?)))
+        let view = self.github.view(repo, number)?;
+        if initial_cloud.is_some_and(|(delivery, base)| {
+            !view.same_repository || view.number != number || view.base_branch != base
+                || view.head_branch != delivery.branch
+        }) {
+            return Ok(None);
+        }
+        Ok(Some((number, view)))
+    }
+
+    fn cloud_first_branch(&self, task_id: &str) -> Result<CloudFirstBranch, GitHubError> {
+        let store_error = |_| GitHubError::Failed("store");
+        let placement = self.store.cloud_placement(task_id).map_err(store_error)?;
+        if !placement.is_some_and(|placement| placement.is_cloud_first()) {
+            return Ok(CloudFirstBranch::Local);
+        }
+        let delivery = self.store.delivery_record(task_id).map_err(store_error)?;
+        Ok(match delivery {
+            Some(delivery) if delivery.check == orchestrator_store::DeliveryCheck::Verified => {
+                CloudFirstBranch::Verified(delivery)
+            }
+            _ => CloudFirstBranch::Unverified,
+        })
     }
 
     /// Stores what a read found, ends the watch of a pull request that merged or closed, and supersedes
@@ -568,6 +639,29 @@ impl DaemonApi {
                     || !name.eq_ignore_ascii_case(repo.name())
                 {
                     return Err(GitHubError::Failed("remote_mismatch"));
+                }
+            }
+        }
+        if previous.is_none() && view.state == PrState::Open {
+            if let CloudFirstBranch::Verified(delivery) = self.cloud_first_branch(&task.task_id)? {
+                if delivery.pushed_sha != view.head_sha
+                    && !orchestrator_git::branch_push::is_ancestor(
+                        Path::new(&task.project_id), &delivery.pushed_sha, &view.head_sha,
+                    ).unwrap_or(false)
+                {
+                    let question_id = super::idempotency::stable_id(
+                        "cloud-pr-advanced", &format!("{}:{}", task.task_id, view.head_sha),
+                    );
+                    self.ask_inner(
+                        &question_id,
+                        Some(&task.task_id),
+                        None,
+                        None,
+                        &format!("PR #{number} moved before the cloud delivery could be verified. Check the new head before allowing repairs."),
+                        &[orchestrator_core::question::QuestionOption::from("Keep watching".to_owned())],
+                        None,
+                        Some("pr-rewritten"),
+                    ).map_err(|_| GitHubError::Failed("store"))?;
                 }
             }
         }

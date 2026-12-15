@@ -334,6 +334,15 @@ pub trait GitHub: Send + Sync {
     /// The open pull request whose head branch is `branch`, else the most recent one.
     fn find_by_branch(&self, repo: &RepoRef, branch: &str) -> Result<Option<u64>, GitHubError>;
 
+    fn find_by_branch_at_base(
+        &self, repo: &RepoRef, branch: &str, base: &str,
+    ) -> Result<Option<u64>, GitHubError> {
+        let Some(number) = self.find_by_branch(repo, branch)? else {
+            return Ok(None);
+        };
+        Ok((self.view(repo, number)?.base_branch == base).then_some(number))
+    }
+
     /// The open pull request from `repo`, not a fork, whose head commit is `sha` and whose base
     /// branch is `base`, whatever its head branch. A worker opens its own pull request, so this
     /// finds one MCAO did not create.
@@ -1032,6 +1041,21 @@ impl GitHub for GhCli {
 
     fn find_by_branch(&self, repo: &RepoRef, branch: &str) -> Result<Option<u64>, GitHubError> {
         let done = self.run_gh(&find_args(repo, branch)?, self.view_timeout)?;
+        if !done.success {
+            return Err(wire::classify(&done.stderr));
+        }
+        parse_found(&done.stdout, repo)
+    }
+
+    fn find_by_branch_at_base(
+        &self, repo: &RepoRef, branch: &str, base: &str,
+    ) -> Result<Option<u64>, GitHubError> {
+        if !is_safe_branch_name(base) {
+            return Err(GitHubError::Failed("bad_argument"));
+        }
+        let mut args = find_args(repo, branch)?;
+        args.extend(["--base".to_owned(), base.to_owned()]);
+        let done = self.run_gh(&args, self.view_timeout)?;
         if !done.success {
             return Err(wire::classify(&done.stderr));
         }

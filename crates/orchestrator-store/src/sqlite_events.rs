@@ -11,7 +11,7 @@ use sha2::{Digest, Sha256};
 use sqlx::Row;
 
 use crate::audit_chain::{link_record, ChainedRecord};
-use crate::audit_sanitize::durable_payload;
+use crate::audit_sanitize::durable_event_payload;
 use crate::sqlite_ops::validate_task_id;
 use crate::{SqliteStore, StoreError};
 
@@ -544,7 +544,7 @@ pub(crate) async fn append_durable_event(
     kind: &str,
     payload: &Value,
 ) -> Result<(), StoreError> {
-    let stored = serde_json::to_string(&durable_payload(payload))?;
+    let stored = serde_json::to_string(&durable_event_payload(kind, payload))?;
     let event_id = uuid::Uuid::now_v7().hyphenated().to_string();
     let observed_at = crate::instant::observed_now();
     let (sequence, created_at): (i64, String) = sqlx::query_as(

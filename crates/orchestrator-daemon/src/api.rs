@@ -4461,6 +4461,8 @@ mod host;
 mod intake;
 #[path = "api_knowledge.rs"]
 mod knowledge;
+#[path = "cloud_pr_repair.rs"]
+mod cloud_pr_repair;
 #[path = "landing.rs"]
 mod landing;
 #[path = "api_landing.rs"]

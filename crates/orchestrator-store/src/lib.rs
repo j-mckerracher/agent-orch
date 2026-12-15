@@ -61,6 +61,7 @@ mod sqlite_authority;
 mod sqlite_brief;
 mod sqlite_cli_permissions;
 mod sqlite_cloud;
+mod sqlite_cloud_pr_repairs;
 mod sqlite_conversation_usage;
 mod sqlite_conversations;
 mod sqlite_coordinators;
@@ -119,6 +120,7 @@ pub use sqlite_cloud::{
     CloudPlacement, DeliveryCheck, DeliveryClaim, DeliveryRecord, PendingDelivery, PlacedTask,
     PlacementRevert, TaskCloudRun,
 };
+pub use sqlite_cloud_pr_repairs::{CloudPrRepair, CloudPrRepairDispatch, CloudPrRepairMessage};
 pub use sqlite_conversation_usage::{ConversationUsageReceipt, TurnTrigger};
 pub use sqlite_conversations::{
     BegunTurn, ComposerSelectionRow, ConversationEntry, ConversationError, ConversationPage,

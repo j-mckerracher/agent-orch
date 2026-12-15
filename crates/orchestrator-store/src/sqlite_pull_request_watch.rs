@@ -42,7 +42,7 @@ pub struct PullRequestWatch {
     /// For each check, the resumes in a row in which it was failing. A check that passes on a
     /// later head starts over.
     pub check_streaks: BTreeMap<String, u32>,
-    /// Why the watch stopped queueing resumes, until the user answers its question.
+    /// Why the watch stopped queueing resumes, or why an active cloud repair admission waits.
     pub stopped_reason: Option<String>,
     /// Where the watch stands. It is independent of the task's state and of `pull_requests.adopted`.
     pub watch_state: WatchState,
@@ -307,6 +307,7 @@ impl SqliteStore {
                 &message.key,
                 &message.text,
                 MessageAuthor::PullRequest,
+                Some(&head_sha),
             )
             .await?;
             for key in &message.items {
@@ -352,7 +353,8 @@ impl SqliteStore {
 
     /// Records the cap that stopped the watch from queueing resumes, for the question that asks the
     /// user. The reason is a short stable word, such as `per_check_cap`. Returns `false`, and writes
-    /// nothing, when the task no longer waits for its pull request, or its watch is stopped or ended.
+    /// nothing, when the task no longer waits for its pull request, its watch is stopped or ended,
+    /// or a Cloud First watch has an earlier batch or an open question.
     pub fn stop_pull_request_watch(
         &self,
         task_id: &str,
@@ -367,6 +369,25 @@ impl SqliteStore {
                 transaction.commit().await?;
                 return Ok(false);
             };
+            if sqlx::query_scalar(
+                "SELECT EXISTS (SELECT 1 FROM cloud_pr_repairs r \
+                     WHERE r.parent_id = ? AND r.outcome IS NULL) \
+                 OR EXISTS (SELECT 1 FROM cloud_first_delivered_pull_requests p \
+                     WHERE p.task_id = ? AND ( \
+                        EXISTS (SELECT 1 FROM task_messages m WHERE m.task_id = p.task_id \
+                            AND m.author = 'pull_request' AND m.delivered_session_id IS NULL \
+                            AND NOT EXISTS (SELECT 1 FROM cloud_pr_repairs r \
+                                WHERE r.parent_id = p.task_id AND r.message_id = m.id)) \
+                        OR EXISTS (SELECT 1 FROM decision_holds h WHERE h.subject_id = p.task_id \
+                            AND h.subject_kind = 'question' AND h.state = 'active')))",
+            )
+            .bind(&task_id)
+            .bind(&task_id)
+            .fetch_one(&mut *transaction)
+            .await?
+            {
+                return Ok(false);
+            }
             let written = sqlx::query(
                 "INSERT INTO pull_request_watch (task_id, attempt_id, stopped_reason, watch_state, updated_ms) \
                  VALUES (?, ?, ?, 'capped', ?) \
@@ -396,6 +417,33 @@ impl SqliteStore {
         now_ms: i64,
     ) -> Result<bool, StoreError> {
         self.stop_open_pull_request_watch(task_id, reason, now_ms)
+    }
+
+    /// Shows why a Cloud First watch is waiting without blocking later repair admission.
+    pub fn set_cloud_pr_repair_admission_hold(
+        &self,
+        task_id: &str,
+        reason: Option<&str>,
+    ) -> Result<(), StoreError> {
+        validate_task_id(task_id)?;
+        let (task_id, reason) = (task_id.to_owned(), reason.map(str::to_owned));
+        self.call(move |pool| async move {
+            let mut transaction = pool.begin_with("BEGIN IMMEDIATE").await?;
+            let changed = sqlx::query(
+                "UPDATE pull_request_watch SET stopped_reason = ? \
+                 WHERE task_id = ? AND watch_state = 'active' AND stopped_reason IS NOT ?",
+            )
+            .bind(reason.as_deref())
+            .bind(&task_id)
+            .bind(reason.as_deref())
+            .execute(&mut *transaction)
+            .await?;
+            if changed.rows_affected() != 0 {
+                bump_task_version(&mut transaction, &task_id).await?;
+            }
+            transaction.commit().await?;
+            Ok(())
+        })
     }
 
     /// Stops the watch of the task's open pull request because the daemon cannot prepare its babysit (DPES-1295).
@@ -666,9 +714,13 @@ async fn may_queue(
     let blocked: bool = sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM decision_holds WHERE subject_kind = 'question' \
              AND state = 'active' AND subject_id = ?) \
-         OR EXISTS (SELECT 1 FROM task_messages WHERE task_id = ? AND author = 'pull_request' \
-             AND delivered_session_id IS NULL)",
+         OR EXISTS (SELECT 1 FROM task_messages m WHERE m.task_id = ? AND m.author = 'pull_request' \
+             AND m.delivered_session_id IS NULL \
+             AND NOT EXISTS (SELECT 1 FROM cloud_pr_repairs r WHERE r.parent_id = m.task_id \
+                 AND r.message_id = m.id AND r.outcome IS NOT NULL)) \
+         OR EXISTS (SELECT 1 FROM cloud_pr_repairs r WHERE r.parent_id = ? AND r.outcome IS NULL)",
     )
+    .bind(task_id)
     .bind(task_id)
     .bind(task_id)
     .fetch_one(&mut **transaction)

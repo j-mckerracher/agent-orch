@@ -83,6 +83,14 @@ While a task waits for its pull request, MCAO resumes the agent when CI fails, a
 
 Each is a whole number from 1 to 50. When a resume would pass a cap, MCAO queues nothing and asks you under Needs your decision. [Tasks](tasks.md) describes the three answers. The desktop app has no control for the caps yet, so set them through `settings.set` on the daemon.
 
+### Cloud First pull requests
+
+When Cloud First and autonomous actions are on, the desktop daemon watches pull requests on verified Cloud First delivery branches. For each batch of new review feedback, settled failing checks, or a merge conflict, it queues a short cloud repair. No cloud worker stays alive waiting on GitHub. The original task still owns the pull request.
+
+The repair uses GitHub source access and an artifact-only cloud worker. It never uploads repository history as a fallback or starts a local coding agent. The daemon uses the original task's verification policy and the existing candidate approval. It updates only the existing pull request branch after verification and a fresh head check. If the daemon cannot show that the repair left verification inputs intact, it keeps the candidate in Local Review instead of pushing. Repository publishing settings still apply. Motif never merges the pull request for you.
+
+The daemon needs to be running to notice changes and publish a repair. It waits if the connected cloud service does not offer audited repairs. A moved head, a failed repair, or an unsupported merge conflict can stop the watch rather than send stale work. Stopping a watch prevents new pushes. A push already authorized may finish. The caps above also apply to cloud repairs.
+
 ## Standing approvals
 
 A standing approval lets the orchestrator run chosen kinds of action without asking each time. It applies only inside the repository or workstream, time, count, and token limits you set. Nothing is on until you create one, and you can revoke it at any time. Standing approvals are under **Settings > Agent Permissions**.
