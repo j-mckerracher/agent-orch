@@ -75,6 +75,44 @@ test("firstmate cutover: review queue renders fixture decision items and PR heal
   expect(overflow).toBeLessThanOrEqual(1);
 });
 
+test("review explains a cloud candidate check and shows its pinned changes", async ({ page }) => {
+  await page.setViewportSize({ width: 760, height: 820 });
+  await page.goto("/?fixture=1&evidence=candidate-check#/review");
+  const approval = page.getByRole("listitem").filter({ hasText: "Cloud candidate check" });
+  await expect(approval).toContainText("Waiting for permission to run local checks");
+  const details = approval.locator("summary").filter({ hasText: "Review details" });
+  await details.focus();
+  await details.press("Enter");
+  await expect(approval).toContainText("This does not publish or merge the changes.");
+  await expect(approval).toContainText("Verification commands can execute code from the candidate.");
+  await expect(approval).toContainText("Keep the greeting polite");
+  await expect(approval).toContainText("cargo test --locked");
+  await expect(approval).toContainText("1111111111111111111111111111111111111111");
+  await expect(approval).toContainText("2222222222222222222222222222222222222222");
+  await expect(approval.getByText("src/lib.rs", { exact: true })).toBeVisible();
+  const diff = approval.locator("summary").filter({ hasText: "Show diff" });
+  await diff.focus();
+  await diff.press("Enter");
+  await expect(approval.getByLabel("Candidate diff")).toContainText('+    "hello, review"');
+  const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+  expect(overflow).toBeLessThanOrEqual(1);
+});
+
+test("review lets keyboard users scroll a long changed-file list", async ({ page }) => {
+  await page.goto("/?fixture=1&evidence=candidate-check-many-files#/review");
+  const approval = page.getByRole("listitem").filter({ hasText: "Cloud candidate check" });
+  const details = approval.locator("summary").filter({ hasText: "Review details" });
+  await details.press("Enter");
+  const list = approval.getByRole("region", { name: "Changed files" }).getByRole("list");
+  await expect(list).toContainText("src/generated-59.ts");
+  await expect(approval).toContainText("The diff is too large to show here.");
+  await page.keyboard.press("Tab");
+  await expect(list).toBeFocused();
+  await expect(list).toHaveAccessibleName("Changed file paths");
+  await page.keyboard.press("PageDown");
+  await expect.poll(() => list.evaluate((element) => element.scrollTop)).toBeGreaterThan(0);
+});
+
 test("firstmate cutover: workstreams and agents views render fixture items without overflow", async ({
   page,
 }) => {

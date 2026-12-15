@@ -653,6 +653,13 @@ export interface ReviewEvidenceWire {
     diff_bytes: number;
   } | null;
   change_request: ChangeRequestRecord | null;
+  candidate_check?: {
+    objective: string;
+    branch: string;
+    run_id: string;
+    base_commit: string;
+    verification: VerificationPolicy;
+  } | null;
   attempts?: ReviewAttemptWire[];
   /** The verification record a delivery would cite, with its PR-body Markdown; absent on an older daemon. */
   test_evidence?: ReviewTestEvidenceWire | null;

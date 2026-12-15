@@ -136,6 +136,8 @@ A task that Succeeded, Failed, VerificationFailed, or Canceled can be archived. 
 
 Open the task to see attempts, sessions, and the timeline. Click Review candidate when the task has a pending approval. A Failed or VerificationFailed task can be retried from its page.
 
+For a **Cloud candidate check**, open **Review details** in the Review queue. It shows the task objective, cloud run, pinned base and candidate, changed files, and diff when available. The configured commands are not test results. The request is for permission to run local checks against that commit, not to publish or merge it. Opening the details runs no checks and does not decide the request.
+
 ## Conversation
 
 Open a task in Agents and it lands on the Chat tab, the first of Chat, Output, Attempts and Event feed, every time. Chat shows the agent's conversation like the Orchestrator Workspace: the session's live activity, its retained output as plain text, and the messages and answers you send from the page. Type in the box at the bottom and press Enter to send, or Shift+Enter for a new line. A draft you have not sent is kept for the task. The box is on unless the agent is working or being verified; when it is off, the reason shows under it. A running task cannot be steered, but its thread stays readable. A finished task is reopened by a message and continues its earlier session, or refuses the message if it has no session the agent can resume. A task that has not started yet gets the message as its first instructions.

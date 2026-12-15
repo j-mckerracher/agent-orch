@@ -1,6 +1,6 @@
 // The S6 view of the daemon: a narrow port over the shared M5-03 connection
 // (ConnectionManager + DaemonApi). There is one daemon client layer; this adapter
-// only restricts it to the six methods the review screen uses. The "fixture"
+// restricts it to the methods the review screens use. The "fixture"
 // provenance is served by fixtureDaemon.ts and never reaches a daemon.
 import type { ConnectionManager, ConnectionSnapshot, ConnectionStatus } from "../daemon/connection";
 import { DaemonError, type DaemonErrorKind } from "../daemon/errors";
@@ -57,6 +57,8 @@ export function createReviewClient(manager: ConnectionManager): ReviewClient {
           return (await api.tasksGet(str(params.task_id))) as T;
         case "workspaces.diff":
           return (await api.workspacesDiff(params as unknown as WorkspaceDiffRequest)) as T;
+        case "review.evidence":
+          return (await api.reviewEvidence(str(params.task_id), str(params.approval_id))) as T;
         case "approvals.resolve":
           return (await api.approvalsResolve(
             str(params.approval_id),

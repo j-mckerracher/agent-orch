@@ -61,8 +61,8 @@ export function ReviewDecisionsView({
   const holds = useHolds();
   const workstreamOf = useWorkstreamOf();
   const client = useMemo(
-    () => clientOverride ?? (fixtureMode ? createFixtureDaemonClient() : createReviewClient(connection)),
-    [clientOverride, fixtureMode, connection],
+    () => clientOverride ?? (fixtureMode ? createFixtureDaemonClient(evidenceScenario) : createReviewClient(connection)),
+    [clientOverride, fixtureMode, evidenceScenario, connection],
   );
   // The fixture client is rebuilt on every mount (its approvals come back pending), so its session is private too.
   const sessionOwner = clientOverride ?? (fixtureMode ? null : connection);

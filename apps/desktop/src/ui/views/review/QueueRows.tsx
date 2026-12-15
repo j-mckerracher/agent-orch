@@ -1,6 +1,7 @@
 // The rows of the Review queue. A row says what the item is (the type chip), what it is about, and offers the one
 // thing to do next: a proposed action or a question is decided in the row; a candidate opens its own page.
 import { useId, useMemo, useRef, useState, type ReactNode } from "react";
+import type { ReviewClient } from "../../../review/client";
 import type { ActionProposal, ConversationTarget, UndeclaredRepository } from "../../../sources/surfaces/types";
 import { asDaemonError } from "../../../daemon/errors";
 import { basename } from "../../format";
@@ -27,6 +28,7 @@ import {
   type WorkstreamNames,
 } from "../workspace/actionCardModel";
 import { checkLine, checksSummary, mergeableText, mergeStateText, plainRemote, prStateText, prStateTone, shortSha, agoText } from "./pullsModel";
+import { CandidateCheckDetails } from "./CandidateCheckDetails";
 import { HOLD_REASON_ID, HoldControl } from "./HoldControl";
 import { MAX_HOLD_DAYS, heldUntilText, holdRange } from "./holdDates";
 import { KIND_LABEL, REMOVED_COORDINATOR_LABEL, STATE_LABEL, TYPE_LABEL, approvalKind, questionTarget, type QueueItem } from "./queue";
@@ -39,6 +41,7 @@ import type { PullsModel } from "./usePulls";
 /** What every row reads from the view: the models that carry its actions, and where a row goes next. */
 export interface RowEnv {
   fixture: boolean;
+  client: ReviewClient;
   names: WorkstreamNames;
   /** The parent's id by the id of each sub-workstream, so a row can name where in the tree it came from. */
   parents: ReadonlyMap<string, string>;
@@ -586,19 +589,25 @@ function CandidateRow({ item, env }: { item: Extract<QueueItem, { type: "candida
 function OtherApprovalRow({ item, env }: { item: Extract<QueueItem, { source: "daemon" }>; env: RowEnv }) {
   const { approval } = item;
   const taskId = approval.action.task_id;
+  const candidateCheck = approval.action.kind.type === "candidate_check";
+  const taskTitle = candidateCheck ? env.taskTitle(taskId) : null;
   return (
     <Row
       item={item}
       env={env}
-      title={`${KIND_LABEL[approvalKind(approval)] ?? approvalKind(approval)} for task ${taskId}`}
-      sub={[projectName(item.projectId), "Cannot be decided in this app"].filter(Boolean).join(" · ")}
+      title={candidateCheck
+        ? `Cloud candidate check${taskTitle === null ? "" : `: ${taskTitle}`}`
+        : `${KIND_LABEL[approvalKind(approval)] ?? approvalKind(approval)} for task ${taskId}`}
+      sub={[projectName(item.projectId), candidateCheck ? "Waiting for permission to run local checks" : "Cannot be decided in this app"].filter(Boolean).join(" · ")}
       actions={
         <>
           {item.hold === null && env.holds.supported && <HoldControl taskId={taskId} holds={env.holds} onStart={() => env.start(item.key)} />}
           <Release item={item} env={env} label={`task ${taskId}`} />
         </>
       }
-    />
+    >
+      {candidateCheck && <CandidateCheckDetails approval={approval} client={env.client} />}
+    </Row>
   );
 }
 

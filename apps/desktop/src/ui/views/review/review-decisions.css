@@ -192,6 +192,29 @@
   padding-left: 1.25rem;
 }
 
+.rq-check-details {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.rq-check-details p {
+  margin: 0;
+}
+
+.rq-check-details pre,
+.rq-check-files {
+  max-block-size: 20rem;
+  overflow: auto;
+}
+
+.rq-check-details pre {
+  margin: 0;
+  padding: 8px;
+  background: var(--soft);
+}
+
 /* Technical details of a candidate */
 .rd-fact-list {
   display: grid;

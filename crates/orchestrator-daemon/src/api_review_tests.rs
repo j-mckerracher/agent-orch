@@ -182,6 +182,73 @@ fn assert_path_free(fixture: &Fixture, value: &Value) {
 }
 
 #[test]
+fn cloud_check_evidence_reads_the_bound_commit_before_checkout() {
+    let fixture = fixture();
+    let task_id = "cloud-task";
+    let mut task = contract(task_id, "project-1", DeliveryPolicy::LocalReview);
+    task.verification = VerificationPolicy::Commands {
+        commands: vec![vec!["cargo".into(), "test".into()]],
+    };
+    let api = &fixture.api;
+    api.store
+        .create(&task, &crate::base_resolver::test_assignment(&task))
+        .unwrap();
+    let branch = "cloud-review/run-1-a1";
+    git(
+        &fixture.repository_path,
+        &["branch", branch, &fixture.base_sha],
+    );
+    let action = orchestrator_core::authorization::candidate_check(
+        task_id,
+        "run-1",
+        "attempt-1",
+        &fixture.base_sha,
+        branch,
+        &fixture.candidate_sha,
+    );
+    let digest = Sha256::digest(serde_json::to_vec(&action).unwrap()).into();
+    let approval = ApprovalAction::new(
+        ApprovalActionKind::CandidateCheck,
+        ParameterDigest::from_sha256(digest),
+        &fixture.candidate_sha,
+        task_id,
+    )
+    .unwrap();
+    api.store
+        .request_approval_with_parameters(
+            "check-1",
+            &approval,
+            &api.approval_actor,
+            &api.approval_allowlist,
+            &serde_json::to_value(&action).unwrap(),
+        )
+        .unwrap();
+    let reply = api
+        .dispatch(
+            "review.evidence",
+            json!({"task_id": task_id, "approval_id": "check-1"}),
+        )
+        .unwrap();
+    assert_eq!(reply["approval"]["state"], "requested");
+    assert_eq!(reply["decision_ready"], false);
+    assert_eq!(reply["workspace"], Value::Null);
+    assert_eq!(reply["candidate_check"]["base_commit"], fixture.base_sha);
+    assert_eq!(reply["candidate_check"]["branch"], branch);
+    assert_eq!(reply["candidate_check"]["run_id"], "run-1");
+    assert_eq!(
+        reply["candidate_check"]["verification"],
+        json!({"Commands": {"commands": [["cargo", "test"]]}})
+    );
+    assert_eq!(reply["snapshot"]["candidate_commit"], fixture.candidate_sha);
+    assert_eq!(reply["snapshot"]["files"], json!(["candidate.txt"]));
+    assert!(reply["snapshot"]["diff"]
+        .as_str()
+        .unwrap()
+        .contains("+candidate"));
+    assert_path_free(&fixture, &reply);
+}
+
+#[test]
 fn new_methods_reject_malformed_parameters() {
     let fixture = fixture();
     let invalid = [

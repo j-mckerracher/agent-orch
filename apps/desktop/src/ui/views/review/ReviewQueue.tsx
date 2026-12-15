@@ -164,6 +164,7 @@ export function ReviewQueue({ client, session, projectId }: { client: ReviewClie
 
   const env: RowEnv = {
     fixture: client.provenance === "fixture",
+    client,
     names: directory.names,
     parents: directory.parents,
     parentOf: (proposal) => proposalItems.find((other) => other.proposal.id === proposal.dependsOn)?.proposal ?? null,

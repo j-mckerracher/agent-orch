@@ -6,6 +6,7 @@
 //! omit repository, worktree, log, and artifact paths.
 
 use orchestrator_core::approval::{ApprovalState, CandidateCommit};
+use orchestrator_core::authorization::{Action, Destination};
 use orchestrator_core::verification_selection::status_admits_delivery;
 use orchestrator_store::ReviewError;
 
@@ -286,14 +287,37 @@ impl DaemonApi {
             (None, None) => (None, "none"),
         };
 
-        let snapshot = match (&workspace, &repositories, &candidate) {
-            (Some(workspace), Some((_, worktree)), Some(candidate)) => Some(snapshot_json(
-                worktree,
-                &workspace.base_commit,
-                candidate,
-                path.as_deref(),
-            )?),
-            _ => None,
+        let check_action = approval
+            .as_ref()
+            .zip(stored.as_ref())
+            .and_then(|(approval, stored)| candidate_check_action(approval, stored));
+        let check = check_action.as_ref().and_then(|action| {
+            let Destination::LocalBranch { branch } = &action.destination else {
+                return None;
+            };
+            Some((
+                branch,
+                action.parameters.get("run_id")?,
+                action.parameters.get("base_sha")?,
+                action.candidate_commit.as_str(),
+            ))
+        });
+        let snapshot = if let Some((_, _, base, commit)) = check {
+            // The import puts the objects in the registered repository before a check worktree exists.
+            match Repository::new(Path::new(&project.root_path)) {
+                Ok(repository) => Some(snapshot_json(&repository, base, commit, path.as_deref())?),
+                Err(_) => None,
+            }
+        } else {
+            match (&workspace, &repositories, &candidate) {
+                (Some(workspace), Some((_, worktree)), Some(candidate)) => Some(snapshot_json(
+                    worktree,
+                    &workspace.base_commit,
+                    candidate,
+                    path.as_deref(),
+                )?),
+                _ => None,
+            }
         };
 
         let runs = self
@@ -438,6 +462,13 @@ impl DaemonApi {
             "test_evidence": test_evidence,
             "artifacts": artifacts,
             "snapshot": snapshot,
+            "candidate_check": check.map(|(branch, run_id, base, _)| json!({
+                "objective": task.contract.objective,
+                "branch": branch,
+                "run_id": run_id,
+                "base_commit": base,
+                "verification": task.contract.verification,
+            })),
             "change_request": change_request.as_ref().map(change_json),
             "attempts": attempts,
         }))
@@ -540,6 +571,20 @@ fn attempts_json(
             })
         })
         .collect()
+}
+
+fn candidate_check_action(approval: &Approval, stored: &Value) -> Option<Action> {
+    if approval.action.kind() != ApprovalActionKind::CandidateCheck {
+        return None;
+    }
+    let action = Action::deserialize(stored).ok()?;
+    let encoded = serde_json::to_vec(&action).ok()?;
+    let digest = ParameterDigest::from_sha256(Sha256::digest(encoded).into());
+    (action.kind == ActionKind::CandidateCheck
+        && action.task_id == approval.action.task_id()
+        && action.candidate_commit == approval.action.candidate_commit().as_str()
+        && &digest == approval.action.parameter_digest())
+    .then_some(action)
 }
 
 /// Compare the approval digest with its readable parameters and the current
