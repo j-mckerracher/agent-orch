@@ -10,7 +10,7 @@ import { Button } from "../../theme";
 import { WsTabs } from "../workstreams/WsTabs";
 import { cloudFailureText } from "./cloudFailure";
 import { cloudStateText, type VisibleCloudRow } from "./model";
-import { isTerminalRunState, readCloudView, type ReadCloudStatus, type RemoteCloudRun } from "./useCloudStatus";
+import { cloudHeartbeatDelayed, isTerminalRunState, readCloudView, type ReadCloudStatus, type RemoteCloudRun } from "./useCloudStatus";
 
 const UNAVAILABLE = "Unavailable";
 
@@ -98,9 +98,8 @@ export function CloudRunDetail({ row, now, readStatus, acceptStatus }: {
     void status.run("Reading status…", async () => {
       const result = await readStatus(runId);
       if (!result.ok) return { kind: "failed", text: cloudFailureText("Read status", result.error) };
-      const { freshness, state } = result.value;
-      return { kind: "saved", text: freshness === "stale" || freshness === "clock_anomaly"
-        ? "The cloud service could not confirm a current state." : `State: ${state}.` };
+      return { kind: "saved", text: cloudHeartbeatDelayed(result.value)
+        ? "The cloud service could not confirm a current state." : `State: ${result.value.state}.` };
     });
   };
 
@@ -109,10 +108,13 @@ export function CloudRunDetail({ row, now, readStatus, acceptStatus }: {
     await cancel.run("Cancelling…", async () => {
       const result = await data.cancelCloudRun(runId);
       if (!result.ok) return { kind: "failed", text: cloudFailureText("Cancel run", result.error) };
-      const cancelled = readCloudView(result.value, runId);
-      if (!cancelled) return { kind: "saved", text: "Cancel sent. Cloud state unavailable." };
-      acceptStatus(runId, cancelled);
-      return { kind: "saved", text: `Cancel sent. State: ${cancelled.state}.` };
+      const view = readCloudView(result.value, runId);
+      if (!view) return { kind: "saved", text: "Cancel sent. Cloud state unavailable." };
+      acceptStatus(runId, view);
+      if (view.state !== "cancelled" && isTerminalRunState(view.state)) {
+        return { kind: "saved", text: `Run already finished. State: ${cloudStateText(view.state)}.` };
+      }
+      return { kind: "saved", text: `Cancel sent. State: ${view.state}.` };
     });
     setCancelAsked(false);
   };

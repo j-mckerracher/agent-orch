@@ -9,7 +9,7 @@ import { CloudSubmitForm } from "./CloudSubmitForm";
 import { CloudWorkPanel } from "./CloudWorkPanel";
 import { cloudFailureText } from "./cloudFailure";
 import { cloudInventory, cloudRows, cloudStateText, taskLabels, type CloudGroup, type VisibleCloudRow } from "./model";
-import { useCloudStatus, type ReadCloudStatus } from "./useCloudStatus";
+import { cloudHeartbeatDelayed, useCloudStatus, type ReadCloudStatus } from "./useCloudStatus";
 import "../workstreams/workstreams.css";
 import "./cloud.css";
 
@@ -182,7 +182,7 @@ function OpenRunById({ readStatus, onOpen }: { readStatus: ReadCloudStatus; onOp
     void open.run("Opening run…", async () => {
       const result = await readStatus(runId);
       if (!result.ok) return { kind: "failed", text: cloudFailureText("Read status", result.error) };
-      cloudRuns.record(runId, result.value.freshness === "stale" || result.value.freshness === "clock_anomaly" ? null : result.value.state);
+      cloudRuns.record(runId, cloudHeartbeatDelayed(result.value) ? null : result.value.state);
       onOpen(runId);
       return { kind: "saved", text: `Opened ${runId}.` };
     });

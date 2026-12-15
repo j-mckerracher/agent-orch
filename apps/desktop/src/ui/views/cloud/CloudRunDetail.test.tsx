@@ -149,15 +149,15 @@ describe("cloud run detail", () => {
 
   it("keeps the cancel result on screen after CLEAR_MS", async () => {
     const fake = statusFake();
-    fake.stub("cloud.cancel", { run_id: RUN, state: "cancelled", failure: null });
+    fake.stub("cloud.cancel", { run_id: RUN, state: "succeeded", failure: null });
     await mountRun(fake);
 
     confirmCancel();
     await settle(MIN_PENDING_MS * 2);
-    expect(screen.getByText("Cancel sent. State: cancelled.")).toBeInTheDocument();
+    expect(screen.getByText("Run already finished. State: Succeeded.")).toBeInTheDocument();
 
     await settle(CLEAR_MS * 2);
-    expect(screen.getByText("Cancel sent. State: cancelled.")).toBeInTheDocument();
+    expect(screen.getByText("Run already finished. State: Succeeded.")).toBeInTheDocument();
   });
 
   it("a refused cancel shows its reason with Retry, and Retry cancels again", async () => {

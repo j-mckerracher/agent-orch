@@ -114,8 +114,11 @@ export function taskLabels(row: VisibleCloudRow): { task: string; verification: 
       if (event === "ExecutionStarted" || event === "RetryScheduled") break;
     }
   }
+  const remoteFinished = row.state !== null && isTerminalRunState(row.state);
   return {
-    task: approval ? "Awaiting approval" : task.state === "Running" ? "In progress" : taskStateLabel(task.state, task.waiting_on),
+    task: approval ? "Awaiting approval" : task.state === "Running"
+      ? (remoteFinished ? "Waiting for local update" : "In progress")
+      : taskStateLabel(task.state, task.waiting_on),
     verification,
   };
 }

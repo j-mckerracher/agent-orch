@@ -48,8 +48,12 @@ export function readCloudView(value: unknown, runId: string): RemoteCloudRun | n
   return { state: run.state, attempt, lastSeenAt, freshness, verification, failure, resultAvailable };
 }
 
+export function cloudHeartbeatDelayed(view: RemoteCloudRun): boolean {
+  return !isTerminalRunState(view.state) && (view.freshness === "stale" || view.freshness === "clock_anomaly");
+}
+
 export function statusDelayed(observation: CloudObservation | undefined): boolean {
-  return observation?.failed === true || observation?.view?.freshness === "stale" || observation?.view?.freshness === "clock_anomaly";
+  return observation?.failed === true || (observation?.view != null && cloudHeartbeatDelayed(observation.view));
 }
 
 export function useCloudStatus(rows: readonly CloudRow[], enabled: boolean) {
@@ -64,11 +68,12 @@ export function useCloudStatus(rows: readonly CloudRow[], enabled: boolean) {
   for (const row of rows) if (row.runId !== null) runCount += 1;
 
   const acceptStatus = useCallback((runId: string, view: RemoteCloudRun) => {
+    const observation = { view, checkedAt: Date.now(), failed: false };
     const next = new Map(current.current);
-    next.set(runId, { view, checkedAt: Date.now(), failed: false });
+    next.set(runId, observation);
     current.current = next;
     setObservations(next);
-    if (view.freshness !== "stale" && view.freshness !== "clock_anomaly"
+    if (!statusDelayed(observation)
       && cloudRuns.getSnapshot().runs.some((entry) => entry.runId === runId)) cloudRuns.record(runId, view.state);
   }, [cloudRuns]);
 

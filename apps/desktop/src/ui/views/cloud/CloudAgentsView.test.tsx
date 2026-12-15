@@ -242,6 +242,20 @@ describe("Cloud Agents", () => {
     await user.click(screen.getByRole("tab", { name: "Evidence" }));
     expect(screen.getByText("The cloud service reports a result. This does not verify it.")).toBeInTheDocument();
     expect(screen.getByText("Verification evidence unavailable.")).toBeInTheDocument();
+
+    await user.click(details.getByRole("tab", { name: "Activity" }));
+    await user.click(details.getByRole("button", { name: "Refresh status" }));
+    expect(await details.findByText("The cloud service could not confirm a current state.")).toBeInTheDocument();
+
+    fake.stub("cloud.status", {
+      run: { run_id: RUN, state: "succeeded", attempt: 3, last_seen_at: lastSeen, freshness: "stale" },
+      result_available: true,
+    });
+    await user.click(details.getByRole("button", { name: "Refresh status" }));
+    expect(await details.findByText("State: succeeded.")).toBeInTheDocument();
+    expect(within(table).getByText("Succeeded")).toBeInTheDocument();
+    expect(within(table).getByText("Waiting for local update")).toBeInTheDocument();
+    expect(details.queryByRole("button", { name: "Cancel run" })).not.toBeInTheDocument();
   });
 
   it("combines managed and opened runs, searches by repository or run id, and hands approval to Inbox", async () => {

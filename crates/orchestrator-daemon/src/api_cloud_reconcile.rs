@@ -33,6 +33,7 @@ use orchestrator_git::commit_trailers::{CandidateTrailers, TrailerError, Writer}
 use orchestrator_git::Error as GitError;
 use orchestrator_ipc::RpcError;
 use orchestrator_store::{SqliteStore, Store, TaskRecord};
+use serde::Deserialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
@@ -139,6 +140,12 @@ enum Verdict {
     Cancel(String),
 }
 
+#[derive(Deserialize)]
+struct RunStatus<'a> {
+    run_id: &'a str,
+    state: &'a str,
+}
+
 fn judge<P: RunPort>(store: &SqliteStore, diag: &Diagnostics, port: &P, task_id: &str) -> Verdict {
     let run_id = match store.cloud_run_id(task_id) {
         Ok(Some(run_id)) => run_id,
@@ -153,25 +160,32 @@ fn judge<P: RunPort>(store: &SqliteStore, diag: &Diagnostics, port: &P, task_id:
         }
     };
     match port.status(&run_id) {
-        Ok(status) => match status["state"].as_str() {
-            Some("succeeded") => Verdict::Import(run_id),
-            Some("cancelled") => match store.cloud_cancel_requested(task_id) {
-                Ok(true) => Verdict::Cancel(run_id),
-                Ok(false) => Verdict::Fail(run_failure(&run_id, "cancelled", &status)),
-                Err(error) => {
-                    diag.error(
-                        "cloud",
-                        "cloud_run_unreadable",
-                        &[("task_id", task_id), ("error", &error.to_string())],
-                    );
-                    Verdict::Keep
-                }
-            },
-            Some(state @ ("failed" | "timed_out")) => {
-                Verdict::Fail(run_failure(&run_id, state, &status))
+        Ok(status) => {
+            let status = status.get("run").unwrap_or(&status);
+            let Ok(run) = RunStatus::deserialize(status) else {
+                return Verdict::Keep;
+            };
+            if run.run_id != run_id {
+                return Verdict::Keep;
             }
-            _ => Verdict::Keep,
-        },
+            match run.state {
+                "succeeded" => Verdict::Import(run_id),
+                "cancelled" => match store.cloud_cancel_requested(task_id) {
+                    Ok(true) => Verdict::Cancel(run_id),
+                    Ok(false) => Verdict::Fail(run.failure_reason(&status["failure"])),
+                    Err(error) => {
+                        diag.error(
+                            "cloud",
+                            "cloud_run_unreadable",
+                            &[("task_id", task_id), ("error", &error.to_string())],
+                        );
+                        Verdict::Keep
+                    }
+                },
+                "failed" | "timed_out" => Verdict::Fail(run.failure_reason(&status["failure"])),
+                _ => Verdict::Keep,
+            }
+        }
         Err(error) if transient(&error) => {
             diag.warn(
                 "cloud",
@@ -196,17 +210,14 @@ fn judge<P: RunPort>(store: &SqliteStore, diag: &Diagnostics, port: &P, task_id:
     }
 }
 
-/// The reason a run that ended without a candidate fails its task: the run, how it ended, and its
-/// failure.
-fn run_failure(run_id: &str, state: &str, status: &Value) -> String {
-    let detail = match status["failure"]["code"].as_str() {
-        Some(code) => format!(
-            "{code}: {}",
-            status["failure"]["message"].as_str().unwrap_or_default()
-        ),
-        None => "no failure detail".to_owned(),
-    };
-    format!("cloud run {run_id} ended {state}: {detail}")
+impl RunStatus<'_> {
+    fn failure_reason(&self, failure: &Value) -> String {
+        let detail = match failure["code"].as_str() {
+            Some(code) => format!("{code}: {}", failure["message"].as_str().unwrap_or_default()),
+            None => "no failure detail".to_owned(),
+        };
+        format!("cloud run {} ended {}: {detail}", self.run_id, self.state)
+    }
 }
 
 /// One pass over the running cloud tasks (DPES-882 D3). It reads at most

@@ -47,7 +47,7 @@ enum Reply {
     /// A status in this state, with no failure.
     State(&'static str),
     /// A status that ended in this state, with a failure detail.
-    Ended(&'static str),
+    Ended(&'static str, Value),
     /// No answer: a transient failure.
     NoAnswer,
     /// A credential refresh that failed before any call was sent: a transient failure.
@@ -102,11 +102,9 @@ impl RunPort for FakeRuns {
             .cloned()
             .unwrap_or(Reply::State("running"));
         match reply {
-            Reply::State(state) => Ok(json!({"run_id": run_id, "state": state})),
-            Reply::Ended(state) => Ok(json!({
-                "run_id": run_id,
-                "state": state,
-                "failure": {"code": "checks_failed", "message": "a check failed"},
+            Reply::State(state) => Ok(json!({"run": {"run_id": run_id, "state": state}})),
+            Reply::Ended(state, failure) => Ok(json!({
+                "run": {"run_id": run_id, "state": state, "failure": failure},
             })),
             Reply::NoAnswer => Err(CloudError::NoAnswer),
             Reply::Credentials => Err(CloudError::Credentials("token refresh failed".to_owned())),
@@ -463,26 +461,33 @@ fn failed_timed_out_and_cancelled_runs_fail_their_tasks_with_the_run_and_state_a
     let temp = TempDir::new().unwrap();
     let store = store_for(&temp, temp.path());
     let fake = FakeRuns::default();
-    let ends = [
-        ("task-a", "failed"),
-        ("task-b", "timed_out"),
-        ("task-c", "cancelled"),
+    let details = [
+        (
+            "failed",
+            json!({"code": "checks_failed", "message": "a check failed"}),
+            "checks_failed: a check failed",
+        ),
+        (
+            "timed_out",
+            json!({"message": "deadline reached"}),
+            "no failure detail",
+        ),
+        ("cancelled", json!({"code": 42}), "no failure detail"),
     ];
-    for (id, state) in ends {
-        let run = format!("run-{id}");
-        start_cloud_task(&store, id, &run, BASE);
-        fake.reply(&run, Reply::Ended(state));
+    for (state, failure, _) in &details {
+        let run_id = format!("run-{state}");
+        start_cloud_task(&store, state, &run_id, BASE);
+        fake.reply(&run_id, Reply::Ended(state, failure.clone()));
     }
     assert_eq!(store.count_cloud_tasks(TaskState::Running, 10).unwrap(), 3);
     let mut cursor = 0;
     assert!(pass(&store, &fake, &mut cursor).is_empty());
     assert_eq!(store.count_cloud_tasks(TaskState::Running, 10).unwrap(), 0);
-    for (id, state) in ends {
-        assert_eq!(store.get(id).unwrap().state, TaskState::Failed);
-        let reason = failure_reason(&store, id);
-        assert!(
-            reason.contains(&format!("run-{id}")) && reason.contains(state),
-            "{reason}"
+    for (state, _, expected_detail) in details {
+        assert_eq!(store.get(state).unwrap().state, TaskState::Failed);
+        assert_eq!(
+            failure_reason(&store, state),
+            format!("cloud run run-{state} ended {state}: {expected_detail}")
         );
     }
 }
@@ -1328,7 +1333,13 @@ mod placed_cancel {
         let store = store_for(&temp, temp.path());
         placed_run(&store, "unasked", RUN_ID);
         let fake = FakeRuns::default();
-        fake.reply(RUN_ID, Reply::Ended("cancelled"));
+        fake.reply(
+            RUN_ID,
+            Reply::Ended(
+                "cancelled",
+                json!({"code": "checks_failed", "message": "a check failed"}),
+            ),
+        );
         let mut cursor = 0;
         pass(&store, &fake, &mut cursor);
         assert_eq!(store.get("unasked").unwrap().state, TaskState::Failed);
