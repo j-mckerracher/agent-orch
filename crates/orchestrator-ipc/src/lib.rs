@@ -251,6 +251,10 @@ pub enum RpcError {
     /// Transient cloud capacity refusal: the queue or the run slots are full, and the same request
     /// may succeed later (DPES-882).
     CapacityExhausted,
+    /// The task selection probe is still in progress. Nothing was admitted.
+    TaskCatalogPending,
+    /// The selected adapter's executable was not found. The detail contains no path.
+    TaskAgentUnavailable(String),
     Internal,
 }
 
@@ -281,6 +285,8 @@ impl RpcError {
             Self::SteerUnconfirmed => -32027,
             Self::SteerNotWriter => -32028,
             Self::CapacityExhausted => -32029,
+            Self::TaskCatalogPending => -32031,
+            Self::TaskAgentUnavailable(_) => -32032,
             Self::Internal => -32603,
         }
     }
@@ -323,6 +329,8 @@ impl RpcError {
             Self::SteerUnconfirmed => "the agent did not confirm the steer; delivery is unknown",
             Self::SteerNotWriter => "attach to this session before steering it",
             Self::CapacityExhausted => "cloud capacity is exhausted; retry later",
+            Self::TaskCatalogPending => "the task agent's model list is still loading",
+            Self::TaskAgentUnavailable(detail) => detail.as_str(),
             Self::Internal => "internal operation failed",
         }
     }
@@ -492,6 +500,12 @@ pub enum IpcError {
     GrantInvalid,
     #[error("event subscription is not active")]
     NoSubscription,
+    #[error("the task agent's model list is still loading; retry the submission")]
+    TaskCatalogPending,
+    #[error(
+        "the task agent's executable was not found; install it or remove the invalid override"
+    )]
+    TaskAgentUnavailable,
     #[error("local IPC operation failed")]
     Operation,
 }

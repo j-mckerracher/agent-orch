@@ -3454,6 +3454,62 @@ fn launch_failure_is_reported_without_leaking_the_credential_in_the_program_path
 }
 
 #[test]
+fn a_remote_less_local_review_candidate_can_be_rejected_without_delivery() {
+    let fixture = Fixture::new();
+    let program = fixture.script(
+        "review-codex",
+        &format!("{THREAD_STARTED}printf 'Manual test line.\\n' >> sample.txt\n{TURN_COMPLETED}"),
+    );
+    let api = fixture.api(&program);
+    let mut contract = launch_contract(&fixture, "codex");
+    contract["delivery"] = json!("LocalReview");
+    let submitted = api
+        .dispatch(
+            "tasks.submit",
+            json!({"idempotency_key": "local-review", "contract": contract}),
+        )
+        .unwrap();
+    let id = submitted["contract"]["id"].as_str().unwrap();
+    wait_state(&api, id, "Succeeded");
+    let evidence = api
+        .dispatch("review.evidence", json!({"task_id": id}))
+        .unwrap();
+    assert_eq!(evidence["snapshot"]["files"], json!(["sample.txt"]));
+    assert!(evidence["snapshot"]["diff"]
+        .as_str()
+        .unwrap()
+        .contains("+Manual test line."));
+    assert_eq!(evidence["review_state"], "awaiting_decision");
+    assert_eq!(evidence["decision_ready"], false);
+    let approval_id = evidence["approval"]["id"].as_str().unwrap();
+    assert!(matches!(
+        api.dispatch(
+            "approvals.resolve",
+            json!({"approval_id": approval_id, "decision": "approve", "idempotency_key": "approve"}),
+        ),
+        Err(RpcError::ConflictDetail(_))
+    ));
+    let rejection = api
+        .dispatch(
+            "approvals.resolve",
+            json!({"approval_id": approval_id, "decision": "reject", "idempotency_key": "reject"}),
+        )
+        .unwrap();
+    assert_eq!(rejection["state"]["state"], "rejected");
+    assert_eq!(
+        fs::read_to_string(fixture.repo.join("sample.txt")).unwrap(),
+        "base\n"
+    );
+    let status = Command::new("git")
+        .current_dir(&fixture.repo)
+        .args(["status", "--porcelain"])
+        .output()
+        .unwrap();
+    assert!(status.status.success());
+    assert_eq!(status.stdout, b"");
+}
+
+#[test]
 fn an_empty_repository_is_refused_at_admission_until_it_has_a_commit() {
     let fixture = Fixture::new();
     let empty_repo = fixture.root.path().join("empty-repo");

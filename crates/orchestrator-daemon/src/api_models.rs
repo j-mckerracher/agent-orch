@@ -19,7 +19,9 @@ use std::path::PathBuf;
 use std::sync::{Arc, Condvar};
 use std::time::{Duration, Instant};
 
-use orchestrator_agents::{modes, provider_of, AgentCatalog, SelectionError, OMP_AGENT};
+use orchestrator_agents::{
+    modes, provider_of, AgentCatalog, CatalogState, SelectionError, SelectionReason, OMP_AGENT,
+};
 use orchestrator_core::contract::ModelSelection;
 
 use super::*;
@@ -284,9 +286,8 @@ where
 }
 
 impl CatalogCache {
-    /// Loads any previously persisted definitive catalogs from `data_dir` as
-    /// stale entries so the first request after a daemon restart returns the
-    /// last known list immediately and triggers a background refresh.
+    /// Loads definitive catalogs as stale, except missing executables: the new
+    /// daemon may have inherited a different executable path.
     pub(crate) fn for_data_dir(data_dir: &std::path::Path, ttl: Duration) -> Self {
         let cache_file = data_dir.join(CATALOG_CACHE_FILE);
         let cache = Self {
@@ -296,7 +297,9 @@ impl CatalogCache {
         if let Ok(bytes) = std::fs::read(&cache_file) {
             if let Ok(mut stored) = serde_json::from_slice::<HashMap<String, AgentCatalog>>(&bytes)
             {
-                stored.retain(|_, catalog| catalog.is_definitive());
+                stored.retain(|_, catalog| {
+                    catalog.is_definitive() && catalog.state != CatalogState::Unavailable
+                });
                 for catalog in stored.values_mut() {
                     catalog.modes = modes::groups(&catalog.agent);
                 }
@@ -437,10 +440,9 @@ impl DaemonApi {
 
     /// Reads, before the idempotency gate is taken, the catalog a submitted
     /// selection is checked against. `None` when the submission carries no
-    /// selection (or a malformed one, which the contract check refuses). A
-    /// catalog that is not fully known is `Conflict`, refused here so that
-    /// the transient failure is not stored under the request's idempotency
-    /// key: retry with the same key.
+    /// selection (or a malformed one, which the contract check refuses).
+    /// A probe still running returns `TaskCatalogPending` before idempotency
+    /// records the request, so the caller can retry with the same key.
     pub(super) fn selection_catalog(
         &self,
         agent: &str,
@@ -459,15 +461,18 @@ impl DaemonApi {
                 log_safe(agent),
                 log_safe(&catalog.detail)
             );
-            return Err(RpcError::Conflict);
+            return Err(if catalog.detail == READ_PENDING {
+                RpcError::TaskCatalogPending
+            } else {
+                RpcError::Conflict
+            });
         }
         Ok(Some(catalog))
     }
 
     /// Submit-time gate. A request that can never be satisfied is `InvalidParams`, or
-    /// `InvalidParamsDetail` naming the work class that supplied it. One that fails
-    /// because the adapter's state could not be established (not installed, signed out,
-    /// unreadable) is `Conflict`.
+    /// `InvalidParamsDetail` naming the work class that supplied it. A missing
+    /// executable is distinct from other reasons the selection cannot be checked.
     pub(super) fn check_selection(
         &self,
         class: Option<&str>,
@@ -483,6 +488,9 @@ impl DaemonApi {
                 }),
                 log_safe(&error.to_string())
             );
+            if error.reason == SelectionReason::AgentUnavailable {
+                return RpcError::TaskAgentUnavailable(log_safe(&error.detail));
+            }
             if !error.reason.is_invalid_request() {
                 return RpcError::Conflict;
             }

@@ -2,7 +2,7 @@
  * Daemon and transport failures as one typed error.
  *
  * Codes come from `crates/orchestrator-ipc` (handshake -32001..-32004,
- * -32601, -32600) and `RpcError` (-32602, -32010..-32030, -32603). Messages
+ * -32601, -32600) and `RpcError` (-32602, -32010..-32032, -32603). Messages
  * from the daemon are sanitized and path-free; the UI still never renders a
  * token, which the webview does not hold.
  */
@@ -38,6 +38,8 @@ export type DaemonErrorKind =
   | "steer-not-writer"
   | "steer-unconfirmed"
   | "capacity-exhausted"
+  | "task-catalog-pending"
+  | "task-agent-unavailable"
   | "internal"
   | "timeout"
   | "disconnected"
@@ -73,6 +75,8 @@ const KIND_BY_CODE: Record<number, DaemonErrorKind> = {
   [-32028]: "steer-not-writer",
   [-32029]: "capacity-exhausted",
   [-32030]: "committed-result-too-large",
+  [-32031]: "task-catalog-pending",
+  [-32032]: "task-agent-unavailable",
   [-32603]: "internal",
 };
 
@@ -307,6 +311,14 @@ const PRESENTATION: Record<DaemonErrorKind, ErrorPresentation> = {
     reason: "The connection to the daemon was lost.",
     nextStep: "Actions are paused until the client reconnects.",
   },
+  "task-catalog-pending": {
+    reason: "The task agent's model list is still loading.",
+    nextStep: "Wait a moment, then submit again. No task was created.",
+  },
+  "task-agent-unavailable": {
+    reason: "The requested agent cannot start.",
+    nextStep: "Install the CLI or remove the invalid executable override, then reopen MCAO and try again.",
+  },
   "daemon-unavailable": {
     reason: "The daemon is not running and could not be started.",
     nextStep:
@@ -319,6 +331,13 @@ const PRESENTATION: Record<DaemonErrorKind, ErrorPresentation> = {
 };
 
 export function presentError(error: DaemonError): ErrorPresentation {
+  if (error.kind === "task-agent-unavailable" && error.message) {
+    const detail = error.message;
+    return {
+      ...PRESENTATION[error.kind],
+      reason: `${detail.charAt(0).toUpperCase()}${detail.slice(1).replace(/\.$/, "")}.`,
+    };
+  }
   if (error.kind === "invalid-params" && error.message === CLOUD_SIGN_IN_REQUIRED_CODE) {
     return CLOUD_SIGN_IN_REQUIRED;
   }

@@ -61,6 +61,26 @@ describe("task failure details", () => {
       .toMatchObject({ agent: "codex", parent_id: "not-a-task" });
   });
 
+  it("tells the operator how to recover when Codex cannot be launched", async () => {
+    const fake = new FakeDaemon();
+    fake.projects = [{ id: REPO }];
+    fake.failNext("tasks.submit", { code: -32032, message: "the codex executable was not found" });
+    const { user } = await mount(fake, {
+      route: { name: "project", projectId: REPO },
+      daemonSources: true,
+    });
+
+    await user.click(screen.getByRole("button", { name: "New task" }));
+    await user.type(screen.getByLabelText("Objective"), "Read README.md and change no file.");
+    await user.type(screen.getByLabelText("Agent"), "codex");
+    await user.click(screen.getByRole("button", { name: "Create task" }));
+
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("The codex executable was not found.");
+    expect(alert).toHaveTextContent("Install the CLI or remove the invalid executable override");
+    expect(alert).not.toHaveTextContent("The record is not in a state that allows this action");
+  });
+
   it("shows no failure reason for an attempt that launched", async () => {
     const fake = new FakeDaemon();
     fake.projects = [{ id: REPO }];

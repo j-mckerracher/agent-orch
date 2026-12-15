@@ -565,10 +565,19 @@ export class AppData extends Store<AppDataSnapshot> {
     const scope = `submit:${submission.project_id}`;
     const key = this.tracker.keyFor(scope, JSON.stringify(submission));
     try {
-      const value = await this.connection.api().tasksSubmit(key, { execution_target: "local", ...submission });
-      this.tracker.settle(scope, null);
-      void this.refreshAll();
-      return { ok: true, value };
+      const api = this.connection.api();
+      const contract: TaskSubmission = { execution_target: "local", ...submission };
+      for (let retry = 0; ; retry += 1) {
+        try {
+          const value = await api.tasksSubmit(key, contract);
+          this.tracker.settle(scope, null);
+          void this.refreshAll();
+          return { ok: true, value };
+        } catch (error) {
+          if (asDaemonError(error).kind !== "task-catalog-pending" || retry === 4) throw error;
+          await new Promise<void>((resolve) => setTimeout(resolve, 250 * 2 ** retry));
+        }
+      }
     } catch (error) {
       const failure = asDaemonError(error);
       this.tracker.settle(scope, failure);

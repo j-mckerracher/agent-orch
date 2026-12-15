@@ -152,6 +152,8 @@ export function evidenceBlockers(ctx: ActionContext): string[] {
     && e.testEvidence.admitted && e.testEvidence.ran.length === 0;
   if (outcome !== "passed" && !admittedDocs) {
     problems.push(outcome === "not_run" ? "Verification checks were not run." : "Verification did not pass.");
+  } else if (e.action.kind === "LocalReviewMerge" && !e.action.target) {
+    problems.push("This candidate was queued for review only and has no delivery target.");
   }
   if (diff.status === "ok" || diff.status === "empty") {
     if (e.workspaceId !== diff.workspaceId) problems.push("Evidence workspace does not match the diff's workspace.");

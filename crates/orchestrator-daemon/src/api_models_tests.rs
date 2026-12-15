@@ -792,7 +792,54 @@ fn submit_refuses_a_selection_for_a_signed_out_or_missing_agent() {
     );
 
     assert_eq!(signed_out, Err(RpcError::Conflict));
-    assert_eq!(missing, Err(RpcError::Conflict));
+    assert_eq!(
+        missing,
+        Err(RpcError::TaskAgentUnavailable(
+            "the claude executable was not found".to_owned()
+        ))
+    );
+    assert_eq!(api.dispatch("tasks.list", json!({})).unwrap(), json!([]));
+}
+
+#[test]
+fn missing_codex_refuses_an_investigation_with_a_saved_model_before_admission() {
+    let fixture = Fixture::new();
+    let installed = api_for(&fixture, &agents(&fixture));
+    save_dispatch_defaults(
+        &installed,
+        "codex-model",
+        json!({"default_agent":"codex","providers":{"codex":{"model":"gpt-6-luna"}}}),
+    )
+    .unwrap();
+    installed.shutdown();
+    drop(installed);
+
+    let api = fixture.api(&fixture.marker("no-such-codex"));
+    let result = api.dispatch(
+        "tasks.submit",
+        json!({
+            "idempotency_key": "missing-codex-investigation",
+            "contract": {
+                "execution_target": "local",
+                "project_id": fixture.project_id(),
+                "objective": "Read README.md and change no file.",
+                "kind": "Investigate",
+                "agent": "codex",
+                "delivery": "ReportOnly",
+                "autonomy": "ApprovalRequired",
+                "profile": "standard",
+                "dependencies": [],
+                "max_retries": 0,
+                "max_repairs": 0
+            }
+        }),
+    );
+    assert_eq!(
+        result,
+        Err(RpcError::TaskAgentUnavailable(
+            "the codex executable was not found".to_owned()
+        ))
+    );
     assert_eq!(api.dispatch("tasks.list", json!({})).unwrap(), json!([]));
 }
 
@@ -1110,7 +1157,7 @@ fn a_read_that_outlasts_the_wait_is_refused_with_a_retry_hint_and_the_key_stays_
     let first = submit_with(&fixture, &api, "retry-1", "codex", selection.clone());
     let elapsed = began.elapsed();
 
-    assert_eq!(first, Err(RpcError::Conflict));
+    assert_eq!(first, Err(RpcError::TaskCatalogPending));
     assert!(elapsed < Duration::from_millis(1900), "{elapsed:?}");
     assert_eq!(api.dispatch("tasks.list", json!({})).unwrap(), json!([]));
     let pending = validate(&api, "codex", json!("gpt-6-luna"), Value::Null);
@@ -1124,12 +1171,15 @@ fn a_read_that_outlasts_the_wait_is_refused_with_a_retry_hint_and_the_key_stays_
 
     // The read finishes in the background; the same key then succeeds, so the
     // refusal was not stored under it.
-    let mut retried = Err(RpcError::Conflict);
+    let mut retried = Err(RpcError::TaskCatalogPending);
     wait_until("the background read to make the retry succeed", || {
         retried = submit_with(&fixture, &api, "retry-1", "codex", selection.clone());
-        retried != Err(RpcError::Conflict)
+        retried != Err(RpcError::TaskCatalogPending)
     });
-    assert!(retried.is_ok(), "{retried:?}");
+    let task_id = retried.unwrap()["contract"]["id"].clone();
+    let tasks = api.dispatch("tasks.list", json!({})).unwrap();
+    assert_eq!(tasks.as_array().unwrap().len(), 1);
+    assert_eq!(tasks[0]["contract"]["id"], task_id);
 }
 
 #[test]
@@ -1375,6 +1425,29 @@ fn persisted_catalog_cache_is_served_immediately_after_restart_and_refreshes_in_
         },
     );
     api2.shutdown();
+}
+
+#[test]
+fn restarting_with_codex_installed_does_not_serve_a_persisted_missing_executable() {
+    let fixture = Fixture::new();
+    let data = fixture.data();
+    let missing = fixture.marker("no-such-codex");
+    let api = DaemonApi::with_executor(&data, fixture.config(&data, &missing)).unwrap();
+    let catalog = api.dispatch("agents.catalog", Value::Null).unwrap();
+    assert_eq!(entry(&catalog, "codex")["state"], "unavailable");
+    api.shutdown();
+    drop(api);
+
+    let (codex, _, _) = probing_codex(&fixture, "sleep 1");
+    let mut config = fixture.config(&data, &codex);
+    config.catalog_wait = Duration::from_millis(200);
+    let restarted = DaemonApi::with_executor(&data, config).unwrap();
+    let first = restarted.dispatch("agents.catalog", Value::Null).unwrap();
+    assert_eq!(entry(&first, "codex")["state"], "unknown");
+    wait_until("the new executable to answer its model probe", || {
+        let catalog = restarted.dispatch("agents.catalog", Value::Null).unwrap();
+        entry(&catalog, "codex")["models"]["items"][0]["id"] == "gpt-6-luna"
+    });
 }
 
 #[test]

@@ -386,6 +386,24 @@ describe("AppData", () => {
     expect(keys()[2]).not.toBe(keys()[1]);
   });
 
+  it("retries a pending catalog with the same key but does not retry a record conflict", async () => {
+    const fake = new FakeDaemon();
+    const { connection, data } = setup(fake);
+    connection.start();
+    await until(() => status(connection) === "connected");
+
+    fake.failNext("tasks.submit", { code: -32031, message: "the task agent's model list is still loading" });
+    const result = await data.submitTask(submission);
+    expect(result.ok && result.value.contract.objective).toBe("do it");
+    const [first, second] = fake.callsTo("tasks.submit");
+    expect(second?.params).toEqual(first?.params);
+
+    fake.failNext("tasks.submit", { code: -32011, message: "operation conflicts with current state" });
+    const conflict = await data.submitTask(submission);
+    expect(!conflict.ok && conflict.error.kind).toBe("conflict");
+    expect(fake.callsTo("tasks.submit")).toHaveLength(3);
+  });
+
   it("mints a new key after a definitive failure or when the form changes", async () => {
     const fake = new FakeDaemon();
     const { connection, data } = setup(fake);

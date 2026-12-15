@@ -211,22 +211,6 @@ impl DaemonApi {
             .store
             .get_project(&task.contract.project_id)
             .map_err(map_store_error)?;
-        let mut workspaces: Vec<_> = self
-            .store
-            .workspaces_for_task(&request.task_id)
-            .map_err(map_store_error)?
-            .into_iter()
-            .filter(|workspace| !workspace.is_in_place())
-            .collect();
-        if workspaces.len() > 1 {
-            return Err(RpcError::Conflict);
-        }
-        // Evidence for a task whose slot went back to the pool carries no checkout.
-        let workspace = if self.slot_returned(&request.task_id)? {
-            None
-        } else {
-            workspaces.pop()
-        };
         let receipts = self
             .store
             .usage_receipts_for_task(&request.task_id)
@@ -264,6 +248,15 @@ impl DaemonApi {
                 .approval_parameters(&approval.id)
                 .map_err(map_store_error)?,
             None => None,
+        };
+        let bound_workspace = stored
+            .as_ref()
+            .and_then(|parameters| parameters["workspace_id"].as_str());
+        // Evidence for a task whose slot went back to the pool carries no checkout.
+        let workspace = match self.selected_workspace(&request.task_id, bound_workspace) {
+            Ok(workspace) => Some(workspace),
+            Err(RpcError::NotFound) => None,
+            Err(error) => return Err(error),
         };
         let change_request = match &approval {
             Some(approval) => self
@@ -843,6 +836,10 @@ pub(super) fn map_review_error(error: ReviewError) -> RpcError {
         ReviewError::ChangesRequested { .. }
         | ReviewError::AlreadyRequested { .. }
         | ReviewError::CandidateMismatch => RpcError::Conflict,
+        ReviewError::CandidateNotDeliverable => RpcError::ConflictDetail(
+            "Verification checks did not pass. This candidate can be rejected, not approved."
+                .to_owned(),
+        ),
         ReviewError::InvalidFeedback => RpcError::InvalidParams,
     }
 }

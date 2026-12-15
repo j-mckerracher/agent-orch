@@ -108,7 +108,10 @@ export function toReviewEvidence(
       reason: "Changes were requested for this candidate; evidence for approval is withheld until a new candidate exists.",
     };
   }
-  if (wire.state !== "current") {
+  const reviewOnly = wire.state === "stale" &&
+    wire.reasons.length === 1 && wire.reasons[0] === "verification_tests_not_admitted" &&
+    wire.action?.action === "local_review" && wire.action.target_ref === null;
+  if (wire.state !== "current" && !reviewOnly) {
     const reasons = wire.reasons.length > 0 ? wire.reasons.join(", ") : "no reason reported";
     return {
       state: wire.state === "missing" ? "missing" : "unavailable",

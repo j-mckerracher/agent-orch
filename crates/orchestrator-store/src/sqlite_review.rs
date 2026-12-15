@@ -8,9 +8,10 @@ use std::collections::BTreeMap;
 use std::fmt;
 
 use orchestrator_core::approval::{
-    self, Actor, Approval, ApprovalError, ApprovalEvent, ApprovalState, ApprovalStateKind,
-    ApproverAllowlist, DecisionAuthority,
+    self, Actor, Approval, ApprovalActionKind, ApprovalError, ApprovalEvent, ApprovalState,
+    ApprovalStateKind, ApproverAllowlist, DecisionAuthority,
 };
+use orchestrator_core::authorization::ActionKind;
 use serde_json::Value;
 use sqlx::sqlite::SqliteRow;
 use sqlx::Row;
@@ -61,6 +62,8 @@ pub enum ReviewError {
     ChangesRequested {
         approval_id: String,
     },
+    /// Candidate review is available, but delivery has no admitted verification evidence.
+    CandidateNotDeliverable,
     /// The approval already carries a change request.
     AlreadyRequested {
         approval_id: String,
@@ -85,6 +88,7 @@ impl fmt::Display for ReviewError {
                     "approval {approval_id} already has a change request"
                 )
             }
+            Self::CandidateNotDeliverable => formatter.write_str("candidate cannot be delivered"),
             Self::CandidateMismatch => formatter.write_str("candidate commit does not match"),
             Self::InvalidFeedback => formatter.write_str("feedback is invalid"),
         }
@@ -237,6 +241,21 @@ impl SqliteStore {
                 .await
                 .map_err(persistence)?;
             let current = load_approval(&mut transaction, &id).await?;
+            if current.action.kind() == ApprovalActionKind::Delivery(ActionKind::LocalReviewMerge) {
+                let parameters = sqlx::query_scalar::<_, String>(
+                    "SELECT parameters FROM approval_parameters WHERE approval_id = ?",
+                )
+                .bind(&id)
+                .fetch_optional(&mut *transaction)
+                .await
+                .map_err(persistence)?;
+                if let Some(parameters) = parameters {
+                    let parameters: Value = decode(&parameters)?;
+                    if parameters.get("target_ref").is_some_and(Value::is_null) {
+                        return Err(ReviewError::CandidateNotDeliverable);
+                    }
+                }
+            }
             let open: i64 =
                 sqlx::query_scalar("SELECT COUNT(*) FROM change_requests WHERE approval_id = ?")
                     .bind(&id)

@@ -138,61 +138,10 @@ impl SqliteStore {
                 .begin_with("BEGIN IMMEDIATE")
                 .await
                 .map_err(persistence)?;
-            let active = sqlx::query(
-                "SELECT id, task_id, action, status, granted_by FROM approvals \
-                 WHERE task_id = ? AND status IN ('requested', 'approved') ORDER BY id",
-            )
-            .bind(action.task_id())
-            .fetch_all(&mut *transaction)
-            .await
-            .map_err(persistence)?;
-
-            for row in active {
-                let existing = decode_approval(row)?;
-                if existing.action != action {
-                    let event = ApprovalEvent::Superseded {
-                        by: requested_by.clone(),
-                    };
-                    let next = approval::transition(Some(&existing.state), &event)?;
-                    update_approval(&mut transaction, &existing, &event, &next, None).await?;
-                }
-            }
-
-            let event = ApprovalEvent::Requested { by: requested_by };
-            let state = approval::transition(None, &event)?;
-            sqlx::query(
-                "INSERT INTO approvals (id, task_id, action, status, granted_by) \
-                 VALUES (?, ?, ?, ?, NULL)",
-            )
-            .bind(&id)
-            .bind(action.task_id())
-            .bind(encode(&action)?)
-            .bind(state_status(&state))
-            .execute(&mut *transaction)
-            .await
-            .map_err(persistence)?;
-            if let Some(parameters) = &parameters {
-                sqlx::query(
-                    "INSERT INTO approval_parameters (approval_id, parameters) VALUES (?, ?)",
-                )
-                .bind(&id)
-                .bind(parameters)
-                .execute(&mut *transaction)
-                .await
-                .map_err(persistence)?;
-            }
-            insert_event(
-                &mut transaction,
-                &id,
-                action.task_id(),
-                action.kind(),
-                &event,
-                None,
-            )
-            .await?;
+            let approval =
+                request_approval_in(&mut transaction, id, action, requested_by, parameters).await?;
             transaction.commit().await.map_err(persistence)?;
-
-            Ok(Approval { id, action, state })
+            Ok(approval)
         })
     }
 
@@ -210,7 +159,8 @@ impl SqliteStore {
         self.approve_reviewed_approval(id, actor, allowlist)
             .map_err(|error| match error {
                 crate::ReviewError::Approval(error) => error,
-                crate::ReviewError::ChangesRequested { .. } => ApprovalError::IllegalTransition {
+                crate::ReviewError::ChangesRequested { .. }
+                | crate::ReviewError::CandidateNotDeliverable => ApprovalError::IllegalTransition {
                     from: Some(ApprovalStateKind::Requested),
                     event: ApprovalEventKind::Approved,
                 },
@@ -388,6 +338,58 @@ where
     store
         .call_read(move |pool| async move { Ok(operation(pool).await) })
         .map_err(persistence)?
+}
+
+pub(crate) async fn request_approval_in(
+    transaction: &mut Transaction<'_, Sqlite>,
+    id: String,
+    action: ApprovalAction,
+    requested_by: Actor,
+    parameters: Option<String>,
+) -> Result<Approval, ApprovalError> {
+    let active = sqlx::query(
+        "SELECT id, task_id, action, status, granted_by FROM approvals \
+         WHERE task_id = ? AND status IN ('requested', 'approved') ORDER BY id",
+    )
+    .bind(action.task_id())
+    .fetch_all(&mut **transaction)
+    .await
+    .map_err(persistence)?;
+
+    for row in active {
+        let existing = decode_approval(row)?;
+        if existing.action != action {
+            let event = ApprovalEvent::Superseded {
+                by: requested_by.clone(),
+            };
+            let next = approval::transition(Some(&existing.state), &event)?;
+            update_approval(transaction, &existing, &event, &next, None).await?;
+        }
+    }
+
+    let event = ApprovalEvent::Requested { by: requested_by };
+    let state = approval::transition(None, &event)?;
+    sqlx::query(
+        "INSERT INTO approvals (id, task_id, action, status, granted_by) \
+         VALUES (?, ?, ?, ?, NULL)",
+    )
+    .bind(&id)
+    .bind(action.task_id())
+    .bind(encode(&action)?)
+    .bind(state_status(&state))
+    .execute(&mut **transaction)
+    .await
+    .map_err(persistence)?;
+    if let Some(parameters) = &parameters {
+        sqlx::query("INSERT INTO approval_parameters (approval_id, parameters) VALUES (?, ?)")
+            .bind(&id)
+            .bind(parameters)
+            .execute(&mut **transaction)
+            .await
+            .map_err(persistence)?;
+    }
+    insert_event(transaction, &id, action.task_id(), action.kind(), &event, None).await?;
+    Ok(Approval { id, action, state })
 }
 
 pub(crate) fn validate_approval_id(id: &str) -> Result<(), ApprovalError> {

@@ -145,14 +145,10 @@ export function useReview({ client, evidenceSource, scope, newKey = defaultNewKe
         candidateCommit: target.action.candidate_commit,
         digestHex: digestHex(target.action.parameter_digest),
       };
-      const [taskResult, diffResult, evidenceResult] = await Promise.all([
+      const [taskResult, evidenceResult] = await Promise.all([
         client.call<TaskRecord>("tasks.get", { task_id: taskId }).then(
           (value) => ({ ok: true as const, value }),
           () => ({ ok: false as const }),
-        ),
-        client.call<WorkspaceDiff>("workspaces.diff", { task_id: taskId }).then(
-          (value) => ({ ok: true as const, value }),
-          (error: unknown) => ({ ok: false as const, error: asDaemonError(error) }),
         ),
         evidenceSource.load(request).catch(
           (error: unknown): ReviewEvidenceResult => ({
@@ -162,6 +158,15 @@ export function useReview({ client, evidenceSource, scope, newKey = defaultNewKe
           }),
         ),
       ]);
+      if (seq !== loadSeq.current) return;
+      const workspaceId = evidenceResult.state === "available" ? evidenceResult.evidence.workspaceId : null;
+      const diffResult = await client.call<WorkspaceDiff>("workspaces.diff", {
+        task_id: taskId,
+        ...(workspaceId ? { workspace_id: workspaceId } : {}),
+      }).then(
+        (value) => ({ ok: true as const, value }),
+        (error: unknown) => ({ ok: false as const, error: asDaemonError(error) }),
+      );
       if (seq !== loadSeq.current) return;
       setTask(taskResult.ok ? taskResult.value : null);
       if (diffResult.ok) {
@@ -332,7 +337,9 @@ export function useReview({ client, evidenceSource, scope, newKey = defaultNewKe
       }
       setSelectedPath(path);
       setScoped({ path, state: "loading" });
-      const expectedWorkspace = diff.status === "too_large" ? null : diff.workspaceId;
+      const expectedWorkspace = diff.status === "too_large"
+        ? evidence?.state === "available" ? evidence.evidence.workspaceId : null
+        : diff.workspaceId;
       const seq = loadSeq.current;
       try {
         const result = await client.call<WorkspaceDiff>("workspaces.diff", {
@@ -363,7 +370,7 @@ export function useReview({ client, evidenceSource, scope, newKey = defaultNewKe
         }
       }
     },
-    [approval, client, diff, files],
+    [approval, client, diff, evidence, files],
   );
 
   const ctx: ActionContext = {

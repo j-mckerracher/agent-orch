@@ -92,6 +92,25 @@ describe("toReviewEvidence (D7)", () => {
     });
   });
 
+  it("shows the verification record for a local candidate that can only be rejected", () => {
+    const original = wire();
+    const result = toReviewEvidence(wire({
+      state: "stale",
+      reasons: ["verification_tests_not_admitted"],
+      decision_ready: false,
+      action: original.action && { ...original.action, target_ref: null },
+      verification: [{ ...run({ commands: [] }), status: "not_run" }],
+    }), request);
+    expect(result).toMatchObject({
+      state: "available",
+      evidence: {
+        workspaceId: "ws-1",
+        action: { target: null },
+        verification: { outcome: "not_run", commandsRun: 0 },
+      },
+    });
+  });
+
   it("does not display a candidate when review records disagree about its canonical SHA", () => {
     const result = toReviewEvidence(
       wire({ candidate: { commit: "a".repeat(40), source: "verification", workspace_head: "h".repeat(40) } }),

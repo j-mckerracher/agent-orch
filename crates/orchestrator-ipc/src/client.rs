@@ -1230,6 +1230,8 @@ pub(crate) fn map_remote(code: i32) -> IpcError {
         -32024 => IpcError::GrantNotFound,
         -32025 => IpcError::GrantInvalid,
         -32030 => IpcError::CommittedResultTooLarge,
+        -32031 => IpcError::TaskCatalogPending,
+        -32032 => IpcError::TaskAgentUnavailable,
         _ => IpcError::Operation,
     }
 }

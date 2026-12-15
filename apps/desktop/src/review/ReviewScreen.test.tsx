@@ -84,7 +84,18 @@ describe("S6 identity, diff and navigation", () => {
     expect(within(files).getByRole("button", { name: "src/a.rs" })).toBeTruthy();
     expect(within(files).getByRole("button", { name: "old.txt" })).toBeTruthy();
     expect(screen.getByLabelText("Diff content").textContent).toContain("+added line");
-    expect(client.callsOf("workspaces.diff")[0]).toEqual({ task_id: "task-1" });
+    expect(client.callsOf("workspaces.diff")[0]).toEqual({ task_id: "task-1", workspace_id: "ws-1" });
+  });
+
+  it("renders a candidate when the task has more than one workspace", async () => {
+    const { client } = setup();
+    client.setHandler("workspaces.diff", (p) => {
+      if (p.workspace_id !== "ws-1") fail("conflict");
+      return { task_id: p.task_id, workspace_id: "ws-1", diff: DIFF };
+    });
+    await userEvent.click(await screen.findByRole("button", { name: "Refresh" }));
+    await ready();
+    expect(screen.getByLabelText("Diff content").textContent).toContain("+added line");
   });
 
   it("requests a scoped diff with path and workspace_id for the selected file", async () => {
@@ -228,7 +239,7 @@ describe("S6 states", () => {
     await userEvent.type(screen.getByLabelText("Relative path"), "s");
     await userEvent.click(screen.getByRole("button", { name: "Show file diff" }));
     await waitFor(() => expect(screen.getByLabelText("Diff content").textContent).toContain("+one"));
-    expect(client.callsOf("workspaces.diff").at(-1)).toEqual({ task_id: "task-1", path: "s" });
+    expect(client.callsOf("workspaces.diff").at(-1)).toEqual({ task_id: "task-1", workspace_id: "ws-1", path: "s" });
   });
 
   it("a file diff is pending on its button while it loads", async () => {
