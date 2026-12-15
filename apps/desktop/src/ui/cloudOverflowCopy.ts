@@ -1,5 +1,5 @@
 /**
- * All overflow copy (DPES-1296): the reason lines, the held duration, the data boundary, the settings and
+ * All overflow copy (DPES-1296): the reason lines, the held duration, the settings and
  * project-card labels, the degrade strings, and the cloud agent naming. Views import from here; no overflow
  * text is written inline elsewhere. The CLI keeps the same wording in its own function.
  */
@@ -64,15 +64,6 @@ export function cloudAgentLine(names: { agent: string | null; model: string | nu
   return `${parts.join(", ")}.`;
 }
 
-const BOUNDARY_TAIL = "What is sent: the repository reference, the pushed base commit, the task's objective and identifiers, and the run settings. The requester is named only when cloud attribution is on. No file content and no secrets.";
-
-/** The data boundary the settings and the project card show beside the cloud agent. */
-export function dataBoundarySentence(agent: string | null, model: string | null): string {
-  if (agent === null) return `Overflowed tasks run on a cloud agent the daemon did not name. ${BOUNDARY_TAIL}`;
-  const who = model === null ? agent : `${agent} (${model})`;
-  return `Overflowed tasks run on ${who}. ${BOUNDARY_TAIL}`;
-}
-
 /** The count of cloud runs, shown on its own line in the activity panel only when it is above zero. */
 export function cloudRunningLine(count: number): string {
   return `${count} running in the cloud`;
@@ -80,7 +71,7 @@ export function cloudRunningLine(count: number): string {
 
 export const CLOUD_SECTION_TITLE = "When this machine is over its limits";
 export const CLOUD_SECTION_INTRO =
-  "When CPU, memory, or disk use is over its limit, or this machine is running as many agents as it allows, a waiting task can run in the cloud instead. Tasks held by the project or daemon-wide caps stay here.";
+  "When CPU, memory, or disk use is over its limit, or this machine is running as many agents as it allows, a waiting task can run in the cloud instead. Tasks held by the project or daemon-wide caps stay here. For tasks sent directly to the cloud, set the default cloud model and thinking level under Settings > Agents > Cloud agents.";
 export const CLOUD_SWITCH_LABEL = "Overflow to cloud";
 export const CLOUD_SWITCH_HELP = "Turning this off stops new placements in the cloud. Tasks already placed on the cloud still run.";
 export const CLOUD_SWITCH_SAVED = "Saved. New tasks follow this setting. Tasks already placed on the cloud still run.";

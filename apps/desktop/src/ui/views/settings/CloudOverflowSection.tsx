@@ -1,8 +1,7 @@
 /**
  * Settings > Cloud: when this machine is over its limits (DPES-1296). The daemon-wide switch saves the moment it
  * changes, and turning it off stops new placements. The wait before overflow saves with the page's Save bar, like the
- * other limits. The named agent, model and thinking and the data boundary are read-only. Renders nothing when the
- * daemon does not send the group.
+ * other limits. Renders nothing when the daemon does not send the group.
  */
 import { useEffect, useId, useState } from "react";
 import type { SettingsSnapshot } from "../../../sources/surfaces/types";
@@ -18,8 +17,6 @@ import {
   CLOUD_SWITCH_HELP,
   CLOUD_SWITCH_LABEL,
   CLOUD_SWITCH_SAVED,
-  cloudAgentLine,
-  dataBoundarySentence,
 } from "../../cloudOverflowCopy";
 import { outcomeOf, usePageSave } from "./pageSave";
 import { Field, Section, useLockReason } from "./SupervisionSection";
@@ -93,8 +90,6 @@ function CloudOverflowFields({
         onChange={setTyped}
       />
       {typed !== null && <PendingAfterSave reason={lockReason ?? (parsed === undefined ? INVALID_REASON : null)} run={saveAfter} />}
-      <p className="settings-hint">{cloudAgentLine(overflow)}</p>
-      <p className="settings-hint">{dataBoundarySentence(overflow.agent, overflow.model)}</p>
     </Section>
   );
 }

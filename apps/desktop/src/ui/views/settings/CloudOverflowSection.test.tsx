@@ -66,16 +66,11 @@ const sentOverflow = (fake: FakeDaemon) =>
   fake.callsTo("settings.set").map((call) => (call.params as Record<string, unknown>).cloud_overflow).filter((patch) => patch !== undefined);
 
 describe("Overflow to cloud section", () => {
-  it("names the cloud agent, model and thinking, and says what is sent", async () => {
+  it("shows overflow before the other Cloud settings", async () => {
     const { services } = await connected();
     cloudPage(services);
-    const region = await screen.findByRole("region", { name: SECTION });
-    expect(within(region).getByText("Cloud agent: omp, model gpt-5, thinking high.")).toBeInTheDocument();
-    expect(
-      within(region).getByText(
-        "Overflowed tasks run on omp (gpt-5). What is sent: the repository reference, the pushed base commit, the task's objective and identifiers, and the run settings. The requester is named only when cloud attribution is on. No file content and no secrets.",
-      ),
-    ).toBeInTheDocument();
+    const overflow = await screen.findByRole("region", { name: SECTION });
+    expect(screen.getAllByRole("region")[0]).toBe(overflow);
   });
 
   it("the switch saves the moment it changes and sends the patch", async () => {

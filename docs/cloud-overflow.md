@@ -53,15 +53,7 @@ An overflow sends the origin repository reference, the pushed base commit, and t
 
 ## Which agent runs a moved task
 
-The cloud runs the harness `pi`, with the model `gemini-3.8-flash` and the thinking level `medium`:
-
-| Setting | Value |
-| --- | --- |
-| Agent (`cloud_overflow.agent`) | `pi` |
-| Model (`cloud_overflow.model`) | `gemini-3.8-flash` |
-| Thinking (`cloud_overflow.thinking`) | `medium` |
-
-Settings shows the harness as its raw id, `pi`, beside the model, and `settings get` prints all three values. The three values are read-only. They come from the build: `CLOUD_HARNESSES[0]`, `CLOUD_MODELS[0]`, and the standing thinking level in `CloudOverflowConsent::standing` in `crates/orchestrator-core/src/contract.rs`.
+A moved task uses the agent, model and thinking level recorded in its overflow consent. `orchestrator-cli settings get` prints the standing overflow values under `cloud_overflow`. To set the default model and thinking level for tasks sent directly to the cloud, go to **Settings > Agents > Cloud agents**.
 
 The queue marks each moved task with the agent, model and thinking level that run it.
 
@@ -102,7 +94,7 @@ If the reason is missing or cannot be read, the line reads `Placed on the cloud;
 On the desktop:
 
 - The queue shows each placed task with its reason line. Task rows show its placement.
-- **Settings > Cloud** has a section titled **When this machine is over its limits**. It holds the **Overflow to cloud** switch and the **Wait before overflow (seconds)** field. Above it, **Repositories** holds each repository's **Allow cloud tasks** switch.
+- **Settings > Cloud** starts with **When this machine is over its limits**. It holds the **Overflow to cloud** switch and the **Wait before overflow (seconds)** field. The **Repositories** section holds each repository's **Allow cloud tasks** switch.
 - The repository's Defaults tab holds **Allow cloud tasks** and **Allow overflow to cloud**.
 
 The desktop marks only the tasks that overflow placed. A task you submit directly to the cloud has no desktop badge.

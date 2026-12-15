@@ -53,7 +53,7 @@ export const PAGES: readonly SettingsPageDef[] = [
   { id: "permissions", label: "Agent Permissions", intro: "What the orchestrator may do without asking.", sections: [AutonomySection, CliPermissionsSection, McpServersSection, GrantsSection] },
   { id: "orchestrator", label: "Orchestrator", intro: "Standing instructions every orchestrator follows, and what it remembers.", sections: [RulesSection, PreferencesSection] },
   { id: "repositories", label: "Repositories", intro: "Where tasks run.", sections: [RepositoriesSection, HomeDirectorySection] },
-  { id: "cloud", label: "Cloud", intro: "Where cloud agents run, and the GitHub account they act as.", sections: [GitHubAccount, CloudRepositoriesSection, CloudOverflowSection] },
+  { id: "cloud", label: "Cloud", intro: "Where cloud agents run, and the GitHub account they act as.", sections: [CloudOverflowSection, GitHubAccount, CloudRepositoriesSection] },
   { id: "storage", label: "Storage", intro: "What MCAO keeps on this machine, and for how long.", sections: [StorageSection] },
   { id: "notifications", label: "Notifications", intro: "How you hear about decisions.", sections: [Notifications] },
   { id: "appearance", label: "Appearance", intro: "Theme and background.", sections: [AppearanceSection] },

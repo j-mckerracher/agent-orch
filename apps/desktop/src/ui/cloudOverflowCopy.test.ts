@@ -6,7 +6,6 @@ import {
   UNREPORTED_AGENT,
   cloudAgentLine,
   cloudRunningLine,
-  dataBoundarySentence,
   heldDuration,
   placementReasonLine,
   reasonBody,
@@ -88,26 +87,6 @@ describe("placementReasonLine", () => {
   });
 });
 
-describe("dataBoundarySentence", () => {
-  it("names the agent and model and says what is and is not sent", () => {
-    expect(dataBoundarySentence("omp", "gpt-5")).toBe(
-      "Overflowed tasks run on omp (gpt-5). What is sent: the repository reference, the pushed base commit, the task's objective and identifiers, and the run settings. The requester is named only when cloud attribution is on. No file content and no secrets.",
-    );
-  });
-
-  it("leaves the model out when none is named", () => {
-    expect(dataBoundarySentence("claude-code", null)).toBe(
-      "Overflowed tasks run on claude-code. What is sent: the repository reference, the pushed base commit, the task's objective and identifiers, and the run settings. The requester is named only when cloud attribution is on. No file content and no secrets.",
-    );
-  });
-
-  it("does not invent an agent when none is named", () => {
-    expect(dataBoundarySentence(null, null)).toBe(
-      "Overflowed tasks run on a cloud agent the daemon did not name. What is sent: the repository reference, the pushed base commit, the task's objective and identifiers, and the run settings. The requester is named only when cloud attribution is on. No file content and no secrets.",
-    );
-  });
-});
-
 describe("cloudAgentLine", () => {
   it("names the agent, model and thinking", () => {
     expect(cloudAgentLine({ agent: "claude-code", model: "sonnet", thinking: "high" })).toBe("Cloud agent: claude-code, model sonnet, thinking high.");
@@ -128,7 +107,7 @@ describe("cloudRunningLine", () => {
   });
 
   it("carries no cost or budget wording", () => {
-    for (const text of [cloudRunningLine(1), placementReasonLine(reason({}), "queued"), dataBoundarySentence("omp", "gpt-5")]) {
+    for (const text of [cloudRunningLine(1), placementReasonLine(reason({}), "queued")]) {
       expect(text.toLowerCase()).not.toMatch(/cost|budget|\$/);
     }
   });
