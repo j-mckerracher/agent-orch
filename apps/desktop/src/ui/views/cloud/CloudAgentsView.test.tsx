@@ -21,6 +21,7 @@ function page(lines: string[], next: string | null) {
 function statusFake(): FakeDaemon {
   const fake = new FakeDaemon();
   fake.stub("cloud.status", { run_id: RUN, state: "running", failure: null });
+  fake.stub("cloud.logs", { attempt: 1, entries: [], gaps: [], next_cursor: null, caught_up: true, watermark: 0 });
   return fake;
 }
 
@@ -355,21 +356,22 @@ describe("Cloud Agents", () => {
     expect(await screen.findByText(/Read status failed: .*no cloud configuration/)).toBeInTheDocument();
   });
 
-  it("reads the log one page at a time, from the cursor the last page gave", async () => {
+  it("shows logs in the horizontal pane above run controls and reads pages from the last cursor", async () => {
     const fake = statusFake();
     fake.stub("cloud.logs", (params: Record<string, unknown>) =>
       params.cursor === undefined ? page(["first"], "c1") : page(["second"], null),
     );
     const user = await openAgents(fake);
     await openRun(user);
-    await user.click(await screen.findByRole("tab", { name: "Logs" }));
-    await user.click(screen.getByRole("button", { name: "Read log" }));
-    expect(await screen.findByLabelText("Run log")).toHaveTextContent("first");
-    expect(await screen.findByText("Read 1 log entry.")).toBeInTheDocument();
+    const details = within(screen.getByRole("region", { name: "Run details" }));
+    expect(details.queryByRole("tab", { name: "Logs" })).toBeNull();
+    const logsPane = within(await screen.findByRole("region", { name: "Run logs" }));
+    expect(await logsPane.findByLabelText("Run log")).toHaveTextContent("first");
+    expect(await logsPane.findByText("Read 1 log entry.")).toBeInTheDocument();
 
-    await user.click(screen.getByRole("button", { name: "Load more log" }));
-    expect(await screen.findByText("Caught up with the log.")).toBeInTheDocument();
-    expect(screen.getByLabelText("Run log")).toHaveTextContent("second");
+    await user.click(logsPane.getByRole("button", { name: "Load more log" }));
+    expect(await logsPane.findByText("Caught up with the log.")).toBeInTheDocument();
+    expect(logsPane.getByLabelText("Run log")).toHaveTextContent("second");
     expect(fake.callsTo("cloud.logs").map((call) => call.params)).toEqual([
       { run_id: RUN, limit: 100 },
       { run_id: RUN, cursor: "c1", limit: 100 },

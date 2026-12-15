@@ -1,7 +1,6 @@
 import { useEffect, useState } from "react";
 import { asDaemonError, isMissingFeature } from "../../../daemon/errors";
 import type { RecentTaskEventWire, ReviewEvidenceWire } from "../../../daemon/types";
-import { EMPTY_LOG_WINDOW, LOG_PAGE_LIMIT, appendLogPage } from "../../cloudRuns";
 import { ActionStatus, useAction } from "../../action";
 import { useLastingAction } from "../../lastingAction";
 import { Dialog } from "../../Dialog";
@@ -27,10 +26,7 @@ export function CloudRunDetail({ row, now, readStatus, acceptStatus }: {
   const canReadActivity = gate.can("tasks");
   const canReadEvidence = gate.can("review");
   const status = useAction();
-  const logs = useAction();
   const cancel = useLastingAction();
-  const [log, setLog] = useState(EMPTY_LOG_WINDOW);
-  const [logAttempt, setLogAttempt] = useState<number | null>(null);
   const [cancelAsked, setCancelAsked] = useState(false);
   const [activity, setActivity] = useState<{ key: string; events: RecentTaskEventWire[] } | null>(null);
   const [evidence, setEvidence] = useState<{ key: string; value: ReviewEvidenceWire | null } | null>(null);
@@ -45,7 +41,7 @@ export function CloudRunDetail({ row, now, readStatus, acceptStatus }: {
   const view = observation?.view;
   const started = task?.cloud_run?.started_at ?? null;
   const startedAt = started !== null && Number.isFinite(Date.parse(started)) ? started : null;
-  const remoteAttempt = view?.attempt ?? logAttempt;
+  const remoteAttempt = view?.attempt ?? null;
   let taskAttempt = 0;
   for (const attempt of task?.attempts ?? []) taskAttempt = Math.max(taskAttempt, attempt.attempt_number);
   const evidenceWire = canReadEvidence && evidence?.key === key ? evidence.value : null;
@@ -108,19 +104,6 @@ export function CloudRunDetail({ row, now, readStatus, acceptStatus }: {
     });
   };
 
-  const readLog = () => {
-    if (runId === null) return;
-    void logs.run("Reading log…", async () => {
-      const result = await data.cloudRunLogs(runId, log.cursor ?? undefined, LOG_PAGE_LIMIT);
-      if (!result.ok) return { kind: "failed", text: cloudFailureText("Read log", result.error) };
-      const { attempt, entries } = result.value;
-      const base = logAttempt !== null && logAttempt !== attempt ? EMPTY_LOG_WINDOW : log;
-      setLog(appendLogPage(base, result.value));
-      setLogAttempt(attempt > 0 ? attempt : null);
-      return { kind: "saved", text: `Read ${entries.length} log ${entries.length === 1 ? "entry" : "entries"}.` };
-    });
-  };
-
   const cancelRun = async () => {
     if (runId === null) return;
     await cancel.run("Cancelling…", async () => {
@@ -144,7 +127,6 @@ export function CloudRunDetail({ row, now, readStatus, acceptStatus }: {
   }
   const elapsedMs = row.state === "running" && startedAt !== null ? now - Date.parse(startedAt) : null;
   const ageSeconds = elapsedMs === null || elapsedMs < 0 ? null : Math.floor(elapsedMs / 1_000);
-  const logButton = log.cursor === null ? "Read log" : log.caughtUp ? "Check for new lines" : "Load more log";
   const showCancel = runId !== null && (row.state === null || !isTerminalRunState(row.state));
 
   return (
@@ -194,18 +176,6 @@ export function CloudRunDetail({ row, now, readStatus, acceptStatus }: {
             </div>
             <ActionStatus action={status} />
             <ActionStatus action={cancel} />
-          </>,
-        },
-        {
-          id: "logs", label: "Logs", content: runId === null ? <p className="cloud-muted">Logs unavailable without a run ID.</p> : <>
-            <Button pending={logs.pending} onClick={readLog}>{logButton}</Button>
-            <ActionStatus action={logs} />
-            {log.dropped > 0 && <p className="cloud-muted">{log.dropped} earlier lines are not kept in this window.</p>}
-            {log.gaps > 0 && <p className="cloud-muted">The service reports {log.gaps} gap(s) in this log.</p>}
-            {log.cursor !== null && log.caughtUp && <p className="cloud-muted">Caught up with the log.</p>}
-            {log.lines.length === 0 ? <p className="cloud-muted">No log lines available.</p> : (
-              <pre className="cloud-log" aria-label="Run log" tabIndex={0}>{log.lines.join("\n")}</pre>
-            )}
           </>,
         },
         {

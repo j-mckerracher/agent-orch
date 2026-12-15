@@ -4,6 +4,7 @@ import { useGate, useServices, useStore } from "../../services";
 import { Button, Disclosure } from "../../theme";
 import { formatAge } from "../../shell/ResourceStrip";
 import { CloudRunDetail } from "./CloudRunDetail";
+import { CloudRunLogs } from "./CloudRunLogs";
 import { CloudSubmitForm } from "./CloudSubmitForm";
 import { CloudWorkPanel } from "./CloudWorkPanel";
 import { cloudFailureText } from "./cloudFailure";
@@ -149,6 +150,7 @@ export function CloudAgentsView() {
           <section className="cloud-detail" aria-label="Run details"><p>Select a cloud run to see its details.</p></section>
         )}
       </div>
+      {selected && <CloudRunLogs key={`${selected.key}:${selected.runId ?? ""}`} row={selected} enabled={canReadCloud} />}
       <div className="cloud-tools" aria-label="Cloud run controls">
         <Disclosure summary="Submit a cloud run">
           <CloudSubmitForm onSubmitted={(runId) => {
