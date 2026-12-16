@@ -1714,7 +1714,7 @@ fn force_stop_of_a_task_that_is_not_running_conflicts_and_journals_nothing() {
     let (_directory, api) = new_api();
     register_project(&api);
     let queued = api
-        .dispatch("tasks.submit", submit_params("force-stop-queued", "Queued"))
+        .dispatch("tasks.submit", submit_params("submit-queued", "Queued"))
         .unwrap()["contract"]["id"]
         .as_str()
         .unwrap()

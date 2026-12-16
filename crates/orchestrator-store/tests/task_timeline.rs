@@ -555,14 +555,18 @@ fn timeline_keeps_the_force_stop_intent_and_its_closed_outcome() {
     let kinds: Vec<&str> = timeline.iter().map(|entry| entry.kind.as_str()).collect();
     assert_eq!(
         kinds,
-        ["task.force_stop_requested", "task.force_stop_unconfirmed"]
+        [
+            "task.created",
+            "task.force_stop_requested",
+            "task.force_stop_unconfirmed",
+        ]
     );
     assert_eq!(
-        timeline[1].detail.get("reason"),
+        timeline[2].detail.get("reason"),
         Some(&json!("cloud_stop_pending"))
     );
     assert_eq!(
-        timeline[1].detail.get("state"),
+        timeline[2].detail.get("state"),
         Some(&json!("cancel_requested"))
     );
 }

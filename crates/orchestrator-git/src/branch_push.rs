@@ -50,6 +50,8 @@ fn git_bounded(
 
 fn remote_command(dir: &Path) -> Command {
     let mut command = Command::new("git");
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(&mut command, 0x0800_0000);
     command
         .current_dir(dir)
         .env("GIT_TERMINAL_PROMPT", "0")
