@@ -248,13 +248,13 @@ fn holder_to_signal(
 }
 
 /// Pid 0 and 1 name a process group and init, and this process is never a daemon.
-fn is_other_process(pid: u32) -> bool {
+pub(crate) fn is_other_process(pid: u32) -> bool {
     pid > 1 && pid != std::process::id()
 }
 
 /// The daemon is recognised by its executable, the one `launch` starts. The lock
 /// proves a live holder, not which program it runs.
-fn is_daemon_process(pid: u32, daemon: &Path) -> bool {
+pub(crate) fn is_daemon_process(pid: u32, daemon: &Path) -> bool {
     let Ok(daemon) = fs::canonicalize(daemon) else {
         return false;
     };
@@ -567,7 +567,9 @@ mod terminate_hook {
         let Some(app) = APP.get() else {
             return NSApplicationTerminateReply::TerminateNow.0;
         };
-        if confirmed(app) {
+        if crate::reset::active(app) {
+            NSApplicationTerminateReply::TerminateCancel.0
+        } else if confirmed(app) {
             NSApplicationTerminateReply::TerminateNow.0
         } else if begin(app) {
             NSApplicationTerminateReply::TerminateLater.0

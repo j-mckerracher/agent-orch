@@ -25,6 +25,52 @@ Set `AGENT_ORCH_DATA_DIR` for the desktop app. Pass `--data-dir` to the [command
 
 The daemon's socket path, `<data directory>/ipc/daemon.sock`, must be at most 107 bytes on Linux and 103 bytes on macOS and other Unix systems. The daemon checks the path when it starts, and the desktop app checks it before it connects. A data directory that makes the path longer is refused with a message that names the cause. The message gives the length and the limit in bytes, and it does not print the path.
 
+### Factory reset
+
+Use [Factory reset in Settings](settings.md#factory-reset) to clear both desktop
+preferences and the default daemon profile. For a custom data directory, the
+sidecar command below resets only the daemon profile. It does not clear native
+desktop or WebView preferences.
+
+Quit MCAO and stop its daemon and command-line runs before using the sidecar.
+Run it as your usual account, not with administrator privileges or `sudo`:
+
+```sh
+orchestrator-daemon --factory-reset --data-dir /absolute/path/to/agent-orch
+```
+
+Reset removes local MCAO settings, records and working files. It refuses when a
+task or its owner may still be active, a cloud run has not settled, or an MCAO
+worktree cannot be proven safe to remove. If MCAO reports a verification or
+conversation recovery record, open MCAO normally so the daemon can reconcile
+the processes. Then quit and retry. Only Treehouse can remove an app-pool
+worktree, and only when it is idle, clean and merged.
+
+Reset also refuses a profile with SIEM export enabled, outstanding audit
+delivery, or a previously allocated SIEM sequence. Draining and disabling an
+existing SIEM chain does not make it safe to restart its sequence at zero.
+
+Reset does not remove repositories, manual Treehouse pools, provider sign-ins,
+signing keys configured for SIEM, or anything in the cloud. Check standalone
+Cloud Work runs in Cloud before resetting. Local receipts cannot tell whether
+those runs are still active. The reset profile does not automatically register
+projects from your manual Treehouse pools. Register them again if needed.
+
+The IPC directory stays in place for the daemon to manage. Reset removes known
+Treehouse state files from the app's pool once Treehouse has removed all of its
+worktrees. Unrecognized files and directories are not deleted. Reset does not
+erase copies held elsewhere, such as operating-system backups.
+
+When there was a store to archive, the command prints the path to an owner-only
+`mcao-audit-reset-<unique>/audit.sqlite` next to the data directory. The archive
+preserves audit evidence. It is not a backup of settings, tasks, conversations or worktrees and
+cannot restore the app. Copy anything else you need before resetting. If reset
+is interrupted during cleanup, retry the same command or start MCAO to finish
+the confirmed cleanup. The daemon will not start if that cleanup
+is still blocked. A completed reset starts with the usual first-run defaults.
+Recovery handles interrupted processes. It does not guarantee recovery after
+power loss or disk failure.
+
 ## Record retention
 
 Record retention sets how long conversations, agent activity, decisions and finished tasks are kept, and how large the database may grow. The settings are stored in the database with the other settings, not in environment variables, and you change them on the Storage page of [Settings](settings.md). The `retention` group replaces every field, so a client must send all eleven. A `null` means Forever, Never or Off, depending on the field.

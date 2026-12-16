@@ -18,6 +18,7 @@ mod launch;
 mod notifications;
 mod open_url;
 mod quit;
+mod reset;
 mod updates;
 mod window_geometry;
 
@@ -26,12 +27,19 @@ use notifications::{
     decision_notifications_get, decision_notifications_notice, decision_notifications_session,
     decision_notifications_set, Service,
 };
+use open_url::open_external_url;
 use orchestrator_ipc::Capability;
+use reset::desktop_factory_reset;
 use serde_json::Value;
 use tauri::ipc::Channel;
 use tauri::{AppHandle, Manager, RunEvent, State, WebviewWindow, Window, WindowEvent};
 use updates::{desktop_update_check, desktop_update_install};
-use open_url::open_external_url;
+
+const DESKTOP_IDENTIFIER: &str = "com.agent-orch.desktop";
+
+fn debug_profile(identifier: &str, debug: bool) -> Option<&'static str> {
+    (debug && identifier == DESKTOP_IDENTIFIER).then_some("com.agent-orch.desktop.dev")
+}
 
 /// Opens an authenticated daemon connection for the calling window. Frames
 /// arrive on `on_frame` as `{kind: "message", message}` and one final
@@ -72,31 +80,36 @@ fn daemon_close(window: Window, bridge: State<'_, Bridge>, connection_id: u64) {
     bridge.close(window.label(), connection_id);
 }
 
-/// Rebuilds the window from its config; the macOS app outlives its last window.
-#[cfg(target_os = "macos")]
-fn open_main_window(app: &AppHandle) {
+fn open_main_window(app: &AppHandle) -> tauri::Result<()> {
     if let Some(config) = app.config().app.windows.first() {
-        let _ = tauri::WebviewWindowBuilder::from_config(app, config)
-            .and_then(|builder| builder.build());
+        tauri::WebviewWindowBuilder::from_config(app, config)?.build()?;
     }
+    Ok(())
 }
 
-/// A second launch of an updater-enabled build surfaces the running instance.
+/// A second launch of the same desktop profile surfaces the running instance.
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 fn show_main_window(app: &AppHandle) {
+    if reset::active(app) {
+        return;
+    }
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.unminimize();
         let _ = window.show();
         let _ = window.set_focus();
     } else {
         #[cfg(target_os = "macos")]
-        open_main_window(app);
+        let _ = open_main_window(app);
     }
 }
 
-#[cfg_attr(not(target_os = "macos"), allow(unused_variables))]
 fn on_run_event(app: &AppHandle, event: RunEvent) {
     match event {
+        RunEvent::ExitRequested { code, api, .. }
+            if code != Some(tauri::RESTART_EXIT_CODE) && reset::active(app) =>
+        {
+            api.prevent_exit();
+        }
         // Last window closed: keep the app (and its dock icon) alive.
         #[cfg(target_os = "macos")]
         RunEvent::ExitRequested {
@@ -106,7 +119,9 @@ fn on_run_event(app: &AppHandle, event: RunEvent) {
         RunEvent::Reopen {
             has_visible_windows: false,
             ..
-        } if app.webview_windows().is_empty() => open_main_window(app),
+        } if app.webview_windows().is_empty() && !reset::active(app) => {
+            let _ = open_main_window(app);
+        }
         RunEvent::Exit => {
             if let Some(service) = app.try_state::<Result<Service, String>>() {
                 if let Ok(service) = service.inner() {
@@ -120,12 +135,20 @@ fn on_run_event(app: &AppHandle, event: RunEvent) {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    let context = tauri::generate_context!();
+    let mut context = tauri::generate_context!();
+    if let Some(identifier) = debug_profile(&context.config().identifier, cfg!(debug_assertions)) {
+        context.config_mut().identifier = identifier.to_owned();
+    }
     let updates_enabled = updates::enabled(context.config());
+    // During reset recovery, load only a blank WebView. The application page
+    // would otherwise read and could repopulate the preferences being cleared.
+    for window in &mut context.config_mut().app.windows {
+        window.create = false;
+    }
     let mut builder = tauri::Builder::default();
-    // First, so a second instance exits before it can start anything.
+    // A second instance must not write the desktop profile during reset.
     #[cfg(any(target_os = "macos", target_os = "windows"))]
-    if updates_enabled {
+    {
         builder = builder.plugin(tauri_plugin_single_instance::init(|app, _, _| {
             show_main_window(app)
         }));
@@ -149,9 +172,18 @@ pub fn run() {
         .manage(Bridge::from_environment())
         .manage(updates::Operation::default())
         .manage(quit::QuitState::default())
+        .manage(reset::ResetState::default())
+        .on_page_load(reset::on_page_load)
         .setup(|app| {
             #[cfg(target_os = "macos")]
             quit::install_terminate_hook(app.handle());
+            match reset::recovery_at_boot(app.handle()) {
+                Ok(None) => {}
+                Ok(Some(recovery)) => {
+                    return Ok(reset::start_recovery(app.handle(), Ok(recovery))?)
+                }
+                Err(error) => return Ok(reset::start_recovery(app.handle(), Err(error))?),
+            }
             let service = notifications::create_tray(app.handle())
                 .map_err(|_| "Unable to create the notification tray.".to_owned())
                 .and_then(|()| Service::new(app.handle().clone(), launch::data_dir()))
@@ -160,6 +192,7 @@ pub fn run() {
                     Ok(service)
                 });
             app.manage(service);
+            open_main_window(app.handle())?;
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -172,10 +205,14 @@ pub fn run() {
             decision_notifications_notice,
             desktop_update_check,
             desktop_update_install,
+            desktop_factory_reset,
             open_external_url
         ])
         .on_window_event(|window, event| match event {
             WindowEvent::Destroyed => window.state::<Bridge>().close_window(window.label()),
+            WindowEvent::CloseRequested { api, .. } if reset::active(window.app_handle()) => {
+                api.prevent_close();
+            }
             #[cfg(not(target_os = "macos"))]
             WindowEvent::CloseRequested { api, .. } => quit::on_close_requested(window, api),
             _ => {}
@@ -183,4 +220,19 @@ pub fn run() {
         .build(context)
         .expect("error while building tauri application")
         .run(on_run_event);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{debug_profile, DESKTOP_IDENTIFIER};
+
+    #[test]
+    fn debug_builds_do_not_share_the_installed_singleton_or_replace_smoke_profiles() {
+        assert_eq!(
+            debug_profile(DESKTOP_IDENTIFIER, true),
+            Some("com.agent-orch.desktop.dev")
+        );
+        assert_eq!(debug_profile(DESKTOP_IDENTIFIER, false), None);
+        assert_eq!(debug_profile("com.agent-orch.desktop.smoke", true), None);
+    }
 }

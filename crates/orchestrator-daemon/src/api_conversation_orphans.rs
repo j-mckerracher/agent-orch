@@ -139,7 +139,43 @@ fn reap_record(path: &Path) -> usize {
     reaped
 }
 
-fn read_record(path: &Path) -> Option<(ProcessIdentity, Option<RunMarker>)> {
+#[cfg(unix)]
+impl super::conversation_agent::ConversationConfig {
+    /// Checks the validated registry under the data-directory lock without reaping agents.
+    pub(crate) fn check_agents_exited(dir: &Path) -> Result<(), String> {
+        let scan_error = |error| format!("cannot inspect the conversation agent registry: {error}");
+        for entry in std::fs::read_dir(dir).map_err(scan_error)? {
+            let path = entry.map_err(scan_error)?.path();
+            if path.extension().and_then(|ext| ext.to_str()) != Some(RECORD_EXTENSION) {
+                continue;
+            }
+            let identity = match read_stored_record(&path) {
+                Some(StoredRecord::Legacy(identity))
+                | Some(StoredRecord::Current(RecordBody {
+                    identity,
+                    run_marker: None,
+                })) => Some(identity),
+                // Marked descendants can survive outside their leader's process group.
+                Some(StoredRecord::Current(_)) | None => None,
+            };
+            let valid_pid = |pid| (2..=i32::MAX as u32).contains(&pid);
+            if !identity.is_some_and(|identity| {
+                valid_pid(identity.pid)
+                    && identity.process_group.is_some_and(valid_pid)
+                    && observe_process(identity) == ProcessObservation::Exited
+            }) {
+                return Err(format!(
+                    "a conversation agent in {} is still running or not confirmed exited; \
+                     start MCAO to reconcile its conversation agents, quit it, then retry",
+                    log_safe(&path.display().to_string())
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
+fn read_stored_record(path: &Path) -> Option<StoredRecord> {
     let too_large = std::fs::metadata(path).ok()?.len() > MAX_RECORD_BYTES;
     if too_large {
         eprintln!(
@@ -148,8 +184,11 @@ fn read_record(path: &Path) -> Option<(ProcessIdentity, Option<RunMarker>)> {
         );
         return None;
     }
-    let stored: StoredRecord = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
-    Some(match stored {
+    serde_json::from_slice(&std::fs::read(path).ok()?).ok()
+}
+
+fn read_record(path: &Path) -> Option<(ProcessIdentity, Option<RunMarker>)> {
+    Some(match read_stored_record(path)? {
         StoredRecord::Current(body) => (
             body.identity,
             body.run_marker.as_deref().and_then(RunMarker::parse),

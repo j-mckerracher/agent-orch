@@ -461,6 +461,9 @@ impl Service {
             .prompt_waiter
             .lock()
             .unwrap_or_else(|e| e.into_inner());
+        if self.0.stop.load(Ordering::Acquire) {
+            return Err("MCAO is closing. Notification settings were not saved.".into());
+        }
         if request.enabled.is_some() && request.order.is_none() {
             // A turn-on or turn-off must carry its place in the order, or a delayed one could undo a later one.
             return Err("Invalid notification settings.".to_owned());
@@ -507,6 +510,9 @@ impl Service {
     pub fn notice(&self, input: Value) -> Result<Status, String> {
         let action = parse_notice_request(input).map_err(str::to_owned)?;
         let mut durable = self.0.durable.lock().unwrap_or_else(|e| e.into_inner());
+        if self.0.stop.load(Ordering::Acquire) {
+            return Err("MCAO is closing. Notification history was not saved.".into());
+        }
         let pending = self
             .0
             .runtime
@@ -530,6 +536,69 @@ impl Service {
     pub fn page_session(&self) -> u64 {
         self.0.page_sessions.fetch_add(1, Ordering::AcqRel) + 1
     }
+}
+
+pub(crate) fn reset_settings(app: &AppHandle, config: &Path) -> Result<(), String> {
+    let service = app.try_state::<Result<Service, String>>();
+    let service = service
+        .as_ref()
+        .and_then(|state| state.inner().as_ref().ok());
+    let _durable = if let Some(service) = service {
+        service.stop();
+        let mut waiting = service
+            .0
+            .prompt_waiter
+            .lock()
+            .map_err(|error| error.to_string())?;
+        cancel_waiting(&mut waiting);
+        Some(service.0.durable.lock().map_err(|error| error.to_string())?)
+    } else {
+        None
+    };
+    remove_settings_files(config).map_err(|error| error.to_string())
+}
+
+fn remove_settings_files(config: &Path) -> std::io::Result<()> {
+    crate::reset::remove_if_present(&config.join(SETTINGS_FILE))?;
+    let entries = match fs::read_dir(config) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error),
+    };
+    for entry in entries {
+        let entry = entry?;
+        if entry
+            .file_name()
+            .to_str()
+            .is_some_and(is_settings_staging_name)
+            && entry.file_type()?.is_file()
+        {
+            crate::reset::remove_if_present(&entry.path())?;
+        }
+    }
+    Ok(())
+}
+
+fn is_settings_staging_name(name: &str) -> bool {
+    let Some(numbers) = name
+        .strip_prefix(SETTINGS_FILE)
+        .and_then(|suffix| suffix.strip_prefix('.'))
+        .and_then(|suffix| suffix.strip_suffix(".tmp"))
+    else {
+        return false;
+    };
+    let mut fields = numbers.split('.');
+    let (Some(pid), Some(stamp), Some(id), None) =
+        (fields.next(), fields.next(), fields.next(), fields.next())
+    else {
+        return false;
+    };
+    [pid, stamp, id].iter().all(|value| {
+        value.as_bytes().first().is_some_and(u8::is_ascii_digit)
+            && (value.len() == 1 || !value.starts_with('0'))
+    }) && pid.parse::<std::num::NonZeroU32>().is_ok()
+        && stamp.parse::<u128>().is_ok()
+        && id.parse::<u64>().is_ok()
 }
 
 fn unavailable_status(error: &str) -> Status {
@@ -2068,6 +2137,38 @@ mod tests {
         assert!(valid_interval(Some(1440)));
         assert!(!valid_interval(Some(4)));
         assert!(!valid_interval(Some(1441)));
+    }
+
+    #[test]
+    fn reset_removes_notification_history_and_only_its_abandoned_staged_files() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join(SETTINGS_FILE);
+        let staged = directory.path().join(format!("{SETTINGS_FILE}.12.1234.0.tmp"));
+        let unrelated = [
+            format!("{SETTINGS_FILE}.bak"),
+            format!("{SETTINGS_FILE}.12.1234.tmp"),
+            format!("{SETTINGS_FILE}.12.1234.0.tmp.bak"),
+            format!("{SETTINGS_FILE}.12.1234.0.extra.tmp"),
+            format!("{SETTINGS_FILE}.12.01234.0.tmp"),
+            format!("{SETTINGS_FILE}.12.1234.+0.tmp"),
+            format!("{SETTINGS_FILE}.4294967296.1234.0.tmp"),
+        ];
+        fs::write(&path, "history").unwrap();
+        fs::write(&staged, "staged history").unwrap();
+        for name in &unrelated {
+            fs::write(directory.path().join(name), "keep").unwrap();
+        }
+        let folder = directory.path().join(format!("{SETTINGS_FILE}.12.1234.1.tmp"));
+        fs::create_dir(&folder).unwrap();
+
+        remove_settings_files(directory.path()).unwrap();
+
+        assert!(!path.exists());
+        assert!(!staged.exists());
+        for name in &unrelated {
+            assert_eq!(fs::read(directory.path().join(name)).unwrap(), b"keep");
+        }
+        assert!(folder.is_dir());
     }
 
     #[test]

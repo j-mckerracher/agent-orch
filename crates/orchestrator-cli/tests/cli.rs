@@ -25,7 +25,7 @@ use std::process::{Child, Command, Output, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use orchestrator_private_fs::DataDirectoryLock;
+use orchestrator_private_fs::{DataDirectoryLock, FactoryResetAccess, FACTORY_RESET_PENDING};
 use orchestrator_runtime::is_process_running;
 use orchestrator_store::{ProjectDefaultsRow, SqliteStore, Store};
 use tempfile::TempDir;
@@ -645,6 +645,95 @@ fn tasks_and_inspect_read_while_another_process_holds_the_data_lock() {
         String::from_utf8_lossy(&inspect.stderr)
     );
     assert!(String::from_utf8_lossy(&inspect.stdout).contains("status: Succeeded"));
+}
+
+#[test]
+fn settings_set_can_update_a_live_store_when_no_factory_reset_is_pending() {
+    let root = tempfile::tempdir().unwrap();
+    let _lock = DataDirectoryLock::acquire(root.path()).unwrap();
+    let store = SqliteStore::new(&root.path().join("store.sqlite")).unwrap();
+    let output = Command::new(CLI)
+        .arg("--data-dir")
+        .arg(root.path())
+        .args(["settings", "set", "cloud_overflow.after_seconds", "121"])
+        .output()
+        .unwrap();
+
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        store
+            .orchestrator_settings()
+            .unwrap()
+            .cloud_overflow_after_seconds,
+        121
+    );
+}
+
+#[test]
+fn pending_factory_reset_refuses_cli_commands_without_creating_a_store() {
+    let root = tempfile::tempdir().unwrap();
+    let marker = root.path().join(FACTORY_RESET_PENDING);
+    fs::write(&marker, "{}").unwrap();
+
+    for args in [
+        &["tasks"][..],
+        &["settings", "get"],
+        &["settings", "set", "cloud_overflow.enabled", "false"],
+        &["diff", "example"],
+    ] {
+        let output = Command::new(CLI)
+            .arg("--data-dir")
+            .arg(root.path())
+            .args(args)
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success(), "{args:?}");
+        assert!(stderr.contains("pending factory reset"), "{stderr}");
+    }
+    assert_eq!(fs::read_to_string(&marker).unwrap(), "{}");
+    assert!(!root.path().join("store.sqlite").exists());
+}
+
+#[test]
+fn cli_refuses_an_in_progress_reset_before_the_pending_marker_exists() {
+    let root = tempfile::tempdir().unwrap();
+    let _reset = FactoryResetAccess::for_reset(root.path()).unwrap();
+
+    for args in [
+        &["tasks"][..],
+        &["settings", "set", "cloud_overflow.enabled", "false"],
+    ] {
+        let output = Command::new(CLI)
+            .arg("--data-dir")
+            .arg(root.path())
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(!output.status.success(), "{args:?}");
+        assert!(!root.path().join("store.sqlite").exists());
+    }
+}
+
+#[test]
+fn dangling_factory_reset_marker_still_refuses_cli_commands() {
+    let root = tempfile::tempdir().unwrap();
+    std::os::unix::fs::symlink("missing", root.path().join(FACTORY_RESET_PENDING)).unwrap();
+
+    let output = Command::new(CLI)
+        .arg("--data-dir")
+        .arg(root.path())
+        .arg("tasks")
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("pending factory reset"), "{stderr}");
+    assert!(!root.path().join("store.sqlite").exists());
 }
 
 #[test]

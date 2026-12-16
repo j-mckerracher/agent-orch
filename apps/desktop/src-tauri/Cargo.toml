@@ -42,9 +42,10 @@ orchestrator-private-fs = { path = "../../../crates/orchestrator-private-fs" }
 [target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
 tauri-plugin-single-instance = "=2.5.5"
 
-# Stops a daemon that holds the data directory when the user chooses Stop on quit.
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_System_Threading"] }
+webview2-com = "=0.39.1"
+windows-core = "=0.62.2"
+windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_System_Threading", "Win32_UI_Controls", "Win32_UI_WindowsAndMessaging"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # block2: the completion-handler block type that objc2-user-notifications takes (DPES-856).
@@ -55,8 +56,9 @@ flate2 = "=1.1.11"
 # Effective-permission write check of the app bundle before an install.
 libc = "=0.2.191"
 objc2 = "=0.6.5"
-objc2-app-kit = { version = "=0.3.2", features = ["NSApplication", "NSDockTile", "NSResponder"] }
-objc2-foundation = { version = "=0.3.2", features = ["NSBundle", "NSError", "NSString"] }
+objc2-app-kit = { version = "=0.3.2", features = ["NSAlert", "NSApplication", "NSDockTile", "NSResponder"] }
+objc2-foundation = { version = "=0.3.2", features = ["NSBundle", "NSDate", "NSError", "NSString"] }
+objc2-web-kit = { version = "=0.3.2", default-features = false, features = ["WKWebView", "WKWebViewConfiguration", "WKWebsiteDataStore", "block2"] }
 # macOS notification authorization: the permission the system holds for this app (DPES-856).
 objc2-user-notifications = { version = "=0.3.2", features = ["UNNotificationSettings", "UNUserNotificationCenter", "block2"] }
 tar = "=0.4.46"

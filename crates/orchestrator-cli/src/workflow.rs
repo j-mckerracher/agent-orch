@@ -52,7 +52,7 @@ use orchestrator_git::{
     create_task_worktree, release_task_worktree, slot_attached_to, BranchPrefix, Released,
     Repository, Treehouse,
 };
-use orchestrator_private_fs::{DataDirectoryLock, DataDirectoryLockError};
+use orchestrator_private_fs::{DataDirectoryLock, DataDirectoryLockError, FactoryResetAccess};
 #[cfg(test)]
 use orchestrator_runtime::reconcile::DeliveryEvidence;
 use orchestrator_runtime::reconcile::{
@@ -275,6 +275,11 @@ pub fn data_dir(configured: Option<PathBuf>) -> Result<PathBuf, String> {
     canonical_target(&path).map(|target| target.path)
 }
 
+pub(crate) fn acquire_factory_reset_access(data_dir: &Path) -> Result<FactoryResetAccess, String> {
+    FactoryResetAccess::for_cli(data_dir)
+        .map_err(|error| format!("cannot use the MCAO data directory: {error}"))
+}
+
 fn default_data_dir() -> PathBuf {
     #[cfg(windows)]
     if let Some(local) = std::env::var_os("LOCALAPPDATA") {
@@ -302,6 +307,7 @@ pub async fn run_task(
         .map_err(|error| format!("cannot use repository {}: {error}", repo_path.display()))?;
     let data_target = canonical_target(data_dir)?;
     ensure_outside_primary(&repository, &data_target)?;
+    let _reset_access = acquire_factory_reset_access(&data_target.path)?;
     orchestrator_store::create_private_dir(&data_target.path).map_err(|error| {
         format!(
             "cannot create data directory {}: {error}",

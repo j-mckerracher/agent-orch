@@ -630,7 +630,7 @@ fn process_is_alive(pid: u32) -> io::Result<bool> {
 }
 
 #[cfg(target_os = "macos")]
-fn process_start_identity(pid: u32) -> io::Result<Option<String>> {
+pub fn process_start_identity(pid: u32) -> io::Result<Option<String>> {
     if !process_is_alive(pid)? {
         return Ok(None);
     }
@@ -669,7 +669,7 @@ fn process_start_identity(pid: u32) -> io::Result<Option<String>> {
 }
 
 #[cfg(target_os = "linux")]
-fn process_start_identity(pid: u32) -> io::Result<Option<String>> {
+pub fn process_start_identity(pid: u32) -> io::Result<Option<String>> {
     let stat = match fs::read_to_string(format!("/proc/{pid}/stat")) {
         Ok(stat) => stat,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
@@ -699,7 +699,7 @@ fn process_start_identity(pid: u32) -> io::Result<Option<String>> {
     Ok(Some(format!("linux:{}:{start_ticks}", boot_id.trim())))
 }
 #[cfg(windows)]
-fn process_start_identity(pid: u32) -> io::Result<Option<String>> {
+pub fn process_start_identity(pid: u32) -> io::Result<Option<String>> {
     use std::ffi::c_void;
     type Handle = *mut c_void;
     const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
@@ -766,7 +766,7 @@ fn process_start_identity(pid: u32) -> io::Result<Option<String>> {
 }
 
 #[cfg(not(any(unix, windows)))]
-fn process_start_identity(_pid: u32) -> io::Result<Option<String>> {
+pub fn process_start_identity(_pid: u32) -> io::Result<Option<String>> {
     Err(io::Error::new(
         io::ErrorKind::Unsupported,
         "process start identity is unsupported on this platform",

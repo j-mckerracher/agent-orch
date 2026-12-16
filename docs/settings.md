@@ -187,6 +187,14 @@ A save that makes something shorter first lists what it would remove, with **Con
 
 Saving and **Clean up now** need the app to be the approver, as described in "When settings are locked". Storage use can be read without it.
 
+### Factory reset
+
+To start over, open **Settings > Storage > Factory reset**, select **Reset MCAO**, and confirm in the desktop dialog. MCAO restarts with its defaults. Local settings, preferences, conversations, task data, and repository registrations are permanently erased. A private audit-only SQLite archive remains separate from the new profile. It cannot restore the old profile.
+
+The desktop button uses the installed app's default data directory. It refuses a custom `AGENT_ORCH_DATA_DIR` because desktop preferences are shared independently of that override. See [Configuration](configuration.md#factory-reset) for resetting the daemon data in a custom directory without touching desktop preferences.
+
+Finish active work and resolve unconfirmed Cloud Work submissions before resetting. MCAO removes its own worktrees only when Treehouse can prove they are idle, clean, and merged. If a worktree cannot be removed safely, finish or save that work before trying again. The reset does not delete your repositories, sign out of external tools, or cancel or delete remote runs. Keep any remote run references you still need.
+
 ## Notifications
 
 **Settings** > **Notifications** controls the desktop reminders for decisions that wait for you. Notifications are off by default, and the reminder interval defaults to 4 hours. These controls apply when you click them. The page has no **Save changes** bar. Each button shows what happened next to it:

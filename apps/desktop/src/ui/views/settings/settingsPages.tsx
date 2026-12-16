@@ -6,6 +6,7 @@
  * A section hides itself when the daemon cannot do what it controls; a page with no section says so in one line.
  */
 import type { ComponentType } from "react";
+import { insideTauri } from "../../../native/tauriConnector";
 import { useGate, useServices } from "../../services";
 import { NotificationsSection } from "./NotificationsSection";
 import { InstalledAdapters } from "./AgentsInventorySection";
@@ -15,6 +16,7 @@ import { CliPermissionsSection } from "./CliPermissionsSection";
 import { McpServersSection } from "./McpServersSection";
 import { CloudAgentsSection } from "./CloudAgentsSection";
 import { DispatchDefaultsSection } from "./DispatchDefaultsSection";
+import { FactoryResetSection } from "./FactoryResetSection";
 import { GrantsSection } from "./GrantsSection";
 import { HomeDirectorySection } from "./HomeDirectorySection";
 import { LimitsMachineLoadSection } from "./LimitsMachineLoadSection";
@@ -54,7 +56,7 @@ export const PAGES: readonly SettingsPageDef[] = [
   { id: "orchestrator", label: "Orchestrator", intro: "Standing instructions every orchestrator follows, and what it remembers.", sections: [RulesSection, PreferencesSection] },
   { id: "repositories", label: "Repositories", intro: "Where tasks run.", sections: [RepositoriesSection, HomeDirectorySection] },
   { id: "cloud", label: "Cloud", intro: "Where cloud agents run, and the GitHub account they act as.", sections: [CloudOverflowSection, GitHubAccount, CloudRepositoriesSection] },
-  { id: "storage", label: "Storage", intro: "What MCAO keeps on this machine, and for how long.", sections: [StorageSection] },
+  { id: "storage", label: "Storage", intro: "What MCAO keeps on this machine, and for how long.", sections: [StorageSection, FactoryResetSection] },
   { id: "notifications", label: "Notifications", intro: "How you hear about decisions.", sections: [Notifications] },
   { id: "appearance", label: "Appearance", intro: "Theme and background.", sections: [AppearanceSection] },
 ];
@@ -63,6 +65,7 @@ export interface SettingEntry {
   page: SettingsPageDef["id"];
   label: string;
   keywords?: string;
+  nativeOnly?: true;
 }
 
 /** What "Find a setting" can find, besides the page names. */
@@ -107,19 +110,22 @@ export const SETTINGS: readonly SettingEntry[] = [
   { page: "storage", label: "Database size limit", keywords: "cap megabytes mb" },
   { page: "storage", label: "Live orchestrator sessions", keywords: "sessions at most idle stop minutes" },
   { page: "storage", label: "Clean up now", keywords: "remove prune free space cleanup" },
+  { page: "storage", label: "Factory reset", keywords: "reset MCAO", nativeOnly: true },
   { page: "agents", label: "Agent detection", keywords: "detected agents launch available" },
   { page: "notifications", label: "Decision notifications", keywords: "reminder interval permission enable desktop" },
   { page: "appearance", label: "Theme", keywords: "dark light" },
   { page: "appearance", label: "Background animation", keywords: "ambient" },
 ];
 
-/** Page names, then setting labels, that contain every word of `query`. */
+/** Page names, then available setting labels, that contain every word of `query`. */
 export function searchSettings(query: string): SettingEntry[] {
   const words = query.toLowerCase().split(/\s+/).filter(Boolean);
   if (words.length === 0) return [];
+  const native = typeof window !== "undefined" && insideTauri();
   // Page names first, so Enter opens the page a name was typed for.
   const entries: SettingEntry[] = [...PAGES.map((page) => ({ page: page.id, label: page.label })), ...SETTINGS];
   return entries.filter((entry) => {
+    if (entry.nativeOnly && !native) return false;
     const text = `${entry.label} ${entry.keywords ?? ""}`.toLowerCase();
     return words.every((word) => text.includes(word));
   });

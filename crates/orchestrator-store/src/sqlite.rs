@@ -18,6 +18,7 @@ use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePool, SqlitePo
 
 use crate::StoreError;
 use sqlx::migrate::Migrator;
+use sqlx::{ConnectOptions, Connection};
 
 static MIGRATOR: Migrator = sqlx::migrate!("./migrations");
 
@@ -66,17 +67,13 @@ impl SqliteStore {
         // be private before the first connection creates them.
         orchestrator_private_fs::create_private_file(path)?;
 
-        let path = path.to_path_buf();
         let (sender, receiver) = mpsc::sync_channel(0);
         let (ready_sender, ready_receiver) = mpsc::sync_channel(1);
-        let sidecars = [sidecar_path(&path, "-wal"), sidecar_path(&path, "-shm")];
-        let read_options = SqliteConnectOptions::new()
-            .filename(&path)
-            .read_only(true)
-            .busy_timeout(Duration::from_secs(5));
+        let sidecars = [sidecar_path(path, "-wal"), sidecar_path(path, "-shm")];
+        let write_path = path.to_path_buf();
         let worker = thread::Builder::new()
             .name("orchestrator-sqlite".to_owned())
-            .spawn(move || run_worker(path, receiver, ready_sender))?;
+            .spawn(move || run_worker(write_path, receiver, ready_sender))?;
 
         match ready_receiver
             .recv()
@@ -86,33 +83,10 @@ impl SqliteStore {
                 for sidecar in &sidecars {
                     orchestrator_private_fs::restrict_to_owner(sidecar)?;
                 }
-                let read_runtime = tokio::runtime::Builder::new_multi_thread()
-                    .worker_threads(2)
-                    .thread_name("orchestrator-sqlite-read")
-                    .enable_all()
-                    .build()?;
-                let connect = async move {
-                    SqlitePoolOptions::new()
-                        .max_connections(4)
-                        .connect_with(read_options)
-                        .await
-                        .map_err(StoreError::Database)
-                };
-                let read_pool = match run_on_read_runtime(&read_runtime, connect) {
-                    Ok(pool) => pool,
-                    Err(error) => {
-                        read_runtime.shutdown_background();
-                        return Err(error);
-                    }
-                };
-                Ok(Self {
-                    sender: Some(sender),
-                    worker: Some(worker),
-                    read_runtime: Some(read_runtime),
-                    read_pool,
-                    cloud_sweep_cursor: AtomicI64::new(0),
-                    cloud_sweep_pass_end: AtomicI64::new(0),
-                })
+                let mut store = Self::open_read_only(path)?;
+                store.sender = Some(sender);
+                store.worker = Some(worker);
+                Ok(store)
             }
             Err(error) => {
                 drop(sender);
@@ -120,6 +94,95 @@ impl SqliteStore {
                 Err(error)
             }
         }
+    }
+
+    /// Opens an existing database without creating the file, migrating it, or starting a writer.
+    /// SQLite still participates in WAL coordination so reads include committed live changes.
+    pub fn open_read_only(path: &Path) -> Result<Self, StoreError> {
+        let options = SqliteConnectOptions::new()
+            .filename(path)
+            .read_only(true)
+            .busy_timeout(Duration::from_secs(5));
+        let read_runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .thread_name("orchestrator-sqlite-read")
+            .enable_all()
+            .build()?;
+        let connect = async move {
+            SqlitePoolOptions::new()
+                .max_connections(4)
+                .connect_with(options)
+                .await
+                .map_err(StoreError::Database)
+        };
+        let read_pool = match run_on_read_runtime(&read_runtime, connect) {
+            Ok(pool) => pool,
+            Err(error) => {
+                read_runtime.shutdown_background();
+                return Err(error);
+            }
+        };
+        Ok(Self {
+            sender: None,
+            worker: None,
+            read_runtime: Some(read_runtime),
+            read_pool,
+            cloud_sweep_cursor: AtomicI64::new(0),
+            cloud_sweep_pass_end: AtomicI64::new(0),
+        })
+    }
+
+    /// Identifies a live MCAO store by its successful initial migration, without applying migrations.
+    ///
+    /// A valid SQLite database with no matching migration is not a reset target. Open or query
+    /// errors are returned so the caller refuses reset rather than assuming a file is safe to erase.
+    pub fn is_factory_reset_store(path: &Path) -> Result<bool, StoreError> {
+        let initial = MIGRATOR
+            .iter()
+            .find(|migration| migration.version == 1)
+            .ok_or_else(|| {
+                std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "embedded initial store migration is missing",
+                )
+            })?;
+        thread::scope(|scope| {
+            thread::Builder::new()
+                .spawn_scoped(scope, || {
+                    tokio::runtime::Builder::new_current_thread()
+                        .enable_all()
+                        .build()?
+                        .block_on(async {
+                            let mut connection = SqliteConnectOptions::new()
+                                .filename(path)
+                                .read_only(true)
+                                .pragma("trusted_schema", "OFF")
+                                .connect()
+                                .await?;
+                            let has_migrations: bool = sqlx::query_scalar(
+                                "SELECT EXISTS (SELECT 1 FROM sqlite_schema \
+                                 WHERE type = 'table' AND name = '_sqlx_migrations')",
+                            )
+                            .fetch_one(&mut connection)
+                            .await?;
+                            let is_store: bool = if has_migrations {
+                                sqlx::query_scalar(
+                                    "SELECT EXISTS (SELECT 1 FROM _sqlx_migrations \
+                                     WHERE version = 1 AND success = 1 AND checksum = ?)",
+                                )
+                                .bind(initial.checksum.as_ref())
+                                .fetch_one(&mut connection)
+                                .await?
+                            } else {
+                                false
+                            };
+                            connection.close().await?;
+                            Ok(is_store)
+                        })
+                })?
+                .join()
+                .map_err(|_| StoreError::WorkerStopped)?
+        })
     }
 
     pub(crate) fn call<T, F, Fut>(&self, operation: F) -> Result<T, StoreError>
@@ -486,6 +549,18 @@ mod tests {
         release_sender.send(()).unwrap();
         writer.join().unwrap().unwrap();
         reader.join().unwrap();
+    }
+
+    #[test]
+    fn open_read_only_observes_existing_epoch_without_creating_a_store() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("store.sqlite");
+        assert!(SqliteStore::open_read_only(&path).is_err());
+        assert!(!path.exists());
+
+        let existing = SqliteStore::new(&path).unwrap();
+        let reader = SqliteStore::open_read_only(&path).unwrap();
+        assert_eq!(reader.store_epoch().unwrap(), existing.store_epoch().unwrap());
     }
 
     #[test]

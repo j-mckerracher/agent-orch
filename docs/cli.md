@@ -11,6 +11,8 @@ cargo build --release -p orchestrator-cli
 
 The binary is named `orchestrator-cli`, and its help text calls the command `agent-orch`. The examples below type `orchestrator-cli`, the name the built binary has.
 
+Commands that use the data directory refuse while a factory reset is in progress or waiting for recovery. Open MCAO to finish recovery before retrying.
+
 ## Run a task
 
 ```sh

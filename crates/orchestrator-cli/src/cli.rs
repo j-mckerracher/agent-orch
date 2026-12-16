@@ -160,6 +160,11 @@ fn parse_profile(value: &str) -> Result<AssignmentProfile, String> {
 
 pub async fn execute(cli: Cli) -> Result<i32, String> {
     let data_dir = workflow::data_dir(cli.data_dir)?;
+    let _reset_access = match &cli.command {
+        // Run must reject a data directory inside the primary checkout before creating the lock file.
+        Commands::Run { .. } => None,
+        _ => Some(workflow::acquire_factory_reset_access(&data_dir)?),
+    };
     match cli.command {
         Commands::Run {
             repo,

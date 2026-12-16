@@ -18,6 +18,8 @@ use orchestrator_private_fs::{create_private_dir, restrict_to_owner};
 pub const DAEMON_LOG: &str = "daemon.log";
 const DAEMON_TOKEN: &str = "daemon.token";
 const DAEMON_LOG_ROTATED: &str = "daemon.log.1";
+const FACTORY_RESET_RESUME_ONLY: &str = "MCAO_FACTORY_RESET_RESUME_ONLY";
+const FACTORY_RESET_HOST_REQUEST: &str = "MCAO_FACTORY_RESET_HOST_REQUEST";
 /// Largest `daemon.log` carried into a new launch; a bigger one becomes `daemon.log.1`.
 pub const DAEMON_LOG_MAX_BYTES: u64 = 4 * 1024 * 1024;
 
@@ -40,9 +42,13 @@ const DEV_CLOUD_DEFAULTS: [(&str, &str); 4] = [
 /// `AGENT_ORCH_DATA_DIR` override. The host always passes the resolved path to
 /// the daemon it starts, so both sides agree.
 pub fn data_dir() -> Option<PathBuf> {
-    if let Some(configured) = std::env::var_os("AGENT_ORCH_DATA_DIR").filter(|v| !v.is_empty()) {
-        return Some(PathBuf::from(configured));
-    }
+    std::env::var_os("AGENT_ORCH_DATA_DIR")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+        .or_else(default_data_dir)
+}
+
+pub(crate) fn default_data_dir() -> Option<PathBuf> {
     #[cfg(windows)]
     let base =
         std::env::var_os("LOCALAPPDATA").map(|local| PathBuf::from(local).join("agent-orch"));
@@ -107,8 +113,44 @@ fn daemon_command(program: &Path, data_dir: &Path, stdout: Stdio, stderr: Stdio)
     apply_dev_cloud_defaults(&mut command, |key| std::env::var_os(key));
     // The daemon can be launched from inside an agent's environment. Its inherited
     // marker would let a cleanup of that agent's process tree match the daemon.
-    command.env_remove("MCAO_RUN");
+    command
+        .env_remove("MCAO_RUN")
+        .env_remove(FACTORY_RESET_HOST_REQUEST)
+        .env_remove(FACTORY_RESET_RESUME_ONLY);
     detach(&mut command);
+    command
+}
+
+pub(crate) fn factory_reset_command(program: &Path, data_dir: &Path, request_id: &str) -> Command {
+    let mut command = Command::new(program);
+    command
+        .arg("--factory-reset")
+        .arg("--data-dir")
+        .arg(data_dir)
+        .env_remove("MCAO_RUN")
+        .env_remove(FACTORY_RESET_RESUME_ONLY)
+        .env(FACTORY_RESET_HOST_REQUEST, request_id)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    #[cfg(unix)]
+    detach(&mut command);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    command
+}
+
+pub(crate) fn resume_factory_reset_command(
+    program: &Path,
+    data_dir: &Path,
+    request_id: &str,
+) -> Command {
+    let mut command = factory_reset_command(program, data_dir, request_id);
+    command.env(FACTORY_RESET_RESUME_ONLY, "1");
     command
 }
 
@@ -151,7 +193,7 @@ pub fn explain_with_log(message: String, data_dir: &Path) -> String {
 
 /// Lets the redactor mask the daemon's IPC token by exact value, wherever it
 /// shows up in text this host shows or logs.
-fn watch_token(data_dir: &Path) {
+pub(crate) fn watch_token(data_dir: &Path) {
     orchestrator_diagnostics::watch_secret_file(data_dir.join(DAEMON_TOKEN));
 }
 
@@ -260,6 +302,33 @@ mod tests {
                 .any(|(key, value)| *key == "MCAO_RUN" && value.is_none()),
             "the daemon must not inherit an agent run marker: {envs:?}"
         );
+    }
+
+    #[test]
+    fn both_reset_commands_send_the_host_request_without_affecting_normal_launch() {
+        let program = Path::new("orchestrator-daemon");
+        let data_dir = Path::new("data");
+        let request_id = "current-request";
+        let initial = factory_reset_command(program, data_dir, request_id);
+        let resume = resume_factory_reset_command(program, data_dir, request_id);
+        let normal = daemon_command(program, data_dir, Stdio::null(), Stdio::null());
+
+        for command in [&initial, &resume] {
+            assert_eq!(
+                set_by_command(command, FACTORY_RESET_HOST_REQUEST).as_deref(),
+                Some(request_id)
+            );
+        }
+        assert!(initial
+            .get_envs()
+            .any(|(key, value)| key == FACTORY_RESET_RESUME_ONLY && value.is_none()));
+        assert_eq!(
+            set_by_command(&resume, FACTORY_RESET_RESUME_ONLY).as_deref(),
+            Some("1")
+        );
+        assert!(normal
+            .get_envs()
+            .any(|(key, value)| key == FACTORY_RESET_HOST_REQUEST && value.is_none()));
     }
 
     fn only_set(key: &'static str, value: &'static str) -> impl Fn(&str) -> Option<OsString> {

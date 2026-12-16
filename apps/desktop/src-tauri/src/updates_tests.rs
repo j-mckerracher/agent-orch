@@ -712,6 +712,23 @@ fn a_busy_daemon_is_left_running_and_reported_busy() {
 }
 
 #[test]
+fn a_reset_does_not_ask_an_unverified_lock_owner_to_stop() {
+    let dir = TempDir::new().unwrap();
+    let daemon = daemon(dir.path(), false);
+    let unrecognized = dir.path().join("orchestrator-daemon");
+    assert_eq!(
+        acquire_reset_daemon_lock(dir.path(), &unrecognized).err(),
+        Some(UpdateError::DaemonUnavailable)
+    );
+    assert!(!daemon.is_finished());
+    Client::connect_with_timeout(dir.path(), &[Capability::Health], CONNECT_TIMEOUT)
+        .unwrap()
+        .shutdown()
+        .unwrap();
+    daemon.join().unwrap();
+}
+
+#[test]
 fn a_momentarily_busy_daemon_is_asked_again_until_it_agrees() {
     let mut answers = VecDeque::from([Ok::<_, ()>(false), Ok(false), Ok(true)]);
     let mut asked = 0;

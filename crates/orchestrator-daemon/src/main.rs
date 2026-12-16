@@ -17,6 +17,7 @@ mod api;
 mod base_resolver;
 mod battery;
 mod executor;
+mod factory_reset;
 mod github_context;
 mod health_audit;
 mod idempotency;
@@ -44,9 +45,11 @@ use api::{admission::AdmissionConfig, DaemonApi};
 use executor::{CloudCaps, ExecutorConfig};
 use orchestrator_diagnostics::{install_panic_hook, Diagnostics};
 use orchestrator_ipc::{ApproverSecret, Server, ServerConfig};
-use orchestrator_private_fs::DataDirectoryLock;
+use orchestrator_private_fs::{
+    ensure_desktop_reset_complete, DataDirectoryLock, DESKTOP_FACTORY_RESET_PENDING,
+};
 use orchestrator_store::SqliteStore;
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::io::Read;
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
@@ -57,6 +60,18 @@ const USAGE: &str = "usage: orchestrator-daemon [--data-dir PATH] [--approver-st
 const APPROVER_REJECTED: &str = "approver secret on stdin is missing or malformed";
 
 fn main() {
+    let mut command = std::env::args_os().skip(1);
+    if command.next().is_some_and(|arg| arg == factory_reset::FLAG) {
+        match factory_reset::run(command) {
+            Ok(Some(archive)) => println!("{}", archive.display()),
+            Ok(None) => println!("Factory reset complete."),
+            Err(error) => {
+                eprintln!("Factory reset refused or incomplete: {error}");
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
     // The MCP relay runs before diagnostics, the data lock, the approver stdin and the IPC
     // server: it never reads or locks the data directory and never starts a daemon.
     if std::env::args_os()
@@ -136,6 +151,9 @@ fn run(stopping: Arc<AtomicBool>) -> Result<(), String> {
     // file lazily, so it masks the token by value as soon as it exists.
     orchestrator_diagnostics::watch_secret_file(data_dir.join("daemon.token"));
     let _lock = acquire_lock(&data_dir)?;
+    ensure_desktop_reset_complete(&data_dir).map_err(|error| error.to_string())?;
+    factory_reset::resume_if_pending(&data_dir)
+        .map_err(|error| format!("cannot finish the pending factory reset: {error}"))?;
     // A start that creates the store seeds the first-run dispatch defaults before the daemon
     // opens it. The daemon's own open in `with_executor` seeds nothing.
     SqliteStore::open_with_first_run_defaults(&data_dir.join("store.sqlite"))
@@ -165,6 +183,53 @@ fn run(stopping: Arc<AtomicBool>) -> Result<(), String> {
         .map_err(|error| format!("daemon IPC failed: {error}"));
     handler.shutdown();
     served
+}
+
+fn validate_desktop_reset_request(data_dir: &std::path::Path) -> Result<(), String> {
+    let request = std::env::var_os("MCAO_FACTORY_RESET_HOST_REQUEST");
+    verify_desktop_reset_request(data_dir, request.as_deref())
+}
+
+fn verify_desktop_reset_request(
+    data_dir: &std::path::Path,
+    request: Option<&OsStr>,
+) -> Result<(), String> {
+    #[derive(serde::Deserialize)]
+    struct DesktopIntent<'a> {
+        request_id: &'a str,
+    }
+
+    let file = match std::fs::File::open(data_dir.join(DESKTOP_FACTORY_RESET_PENDING)) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound && request.is_none() => {
+            return Ok(())
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Err(
+                "the desktop reset request was cancelled before the daemon could start".into(),
+            );
+        }
+        Err(error) => return Err(format!("cannot read the desktop reset request: {error}")),
+    };
+    let mut bytes = Vec::new();
+    file.take(1025)
+        .read_to_end(&mut bytes)
+        .map_err(|error| format!("cannot read the desktop reset request: {error}"))?;
+    let intent = serde_json::from_slice::<DesktopIntent<'_>>(&bytes)
+        .ok()
+        .filter(|_| bytes.len() <= 1024)
+        .filter(|intent| {
+            intent.request_id.len() == 64
+                && intent
+                    .request_id
+                    .bytes()
+                    .all(|byte| byte.is_ascii_digit() || matches!(byte, b'a'..=b'f'))
+        });
+    if intent.is_some_and(|intent| Some(OsStr::new(intent.request_id)) == request) {
+        Ok(())
+    } else {
+        Err("the desktop reset request has changed; reopen MCAO to finish the correct reset".into())
+    }
 }
 
 fn acquire_lock(data_dir: &std::path::Path) -> Result<DataDirectoryLock, String> {
@@ -218,10 +283,37 @@ fn default_data_dir() -> PathBuf {
 
 #[cfg(test)]
 mod tests {
-    use super::{acquire_lock, parse_args, read_approver, APPROVER_REJECTED, USAGE};
+    use super::{
+        acquire_lock, parse_args, read_approver, verify_desktop_reset_request, APPROVER_REJECTED,
+        DESKTOP_FACTORY_RESET_PENDING, USAGE,
+    };
     use orchestrator_private_fs::{DataDirectoryLock, DataDirectoryLockError};
-    use std::ffi::OsString;
+    use std::ffi::{OsStr, OsString};
     use std::path::PathBuf;
+
+    #[test]
+    fn a_late_reset_sidecar_cannot_use_cancelled_or_replaced_desktop_intent() {
+        let dir = tempfile::tempdir().unwrap();
+        let original = "a2".repeat(32);
+        let replacement = "b3".repeat(32);
+        let nonce = OsStr::new(&original);
+        let path = dir.path().join(DESKTOP_FACTORY_RESET_PENDING);
+        let publish = |id: &str| {
+            std::fs::write(&path, format!(r#"{{"previous":null,"request_id":"{id}"}}"#)).unwrap();
+        };
+
+        publish(&original);
+        assert_eq!(
+            verify_desktop_reset_request(dir.path(), Some(nonce)),
+            Ok(())
+        );
+        assert!(verify_desktop_reset_request(dir.path(), None).is_err());
+        publish(&replacement);
+        assert!(verify_desktop_reset_request(dir.path(), Some(nonce)).is_err());
+        std::fs::remove_file(path).unwrap();
+        assert!(verify_desktop_reset_request(dir.path(), Some(nonce)).is_err());
+        assert_eq!(verify_desktop_reset_request(dir.path(), None), Ok(()));
+    }
 
     #[test]
     fn lock_conflict_reports_live_holder_pid() {

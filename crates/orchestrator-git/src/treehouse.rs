@@ -14,6 +14,8 @@ use orchestrator_private_fs::{create_private_dir, create_private_file};
 use serde_json::Value;
 
 use crate::error::{stderr_detail, Error};
+#[cfg(windows)]
+use crate::git_path;
 use crate::process::{run_bounded, RunError};
 
 /// Slots treehouse may hold, written to the private config so the pool never
@@ -177,6 +179,9 @@ impl Treehouse {
     /// The slots of `repo`'s pool under `root`. Treehouse picks the pool from its working
     /// directory, so the command runs in `repo`.
     pub fn status(&self, root: &Path, repo: &Path) -> Result<Vec<TreehouseSlotStatus>, Error> {
+        // Treehouse's recovery scan compares path spellings against its lease records.
+        #[cfg(windows)]
+        let (root, repo) = (&git_path::for_git(root), &git_path::for_git(repo));
         let output = run(
             "status",
             STATUS_TIMEOUT,
@@ -201,6 +206,8 @@ impl Treehouse {
 
     /// The destroy call, with `--yes` as its only flag.
     fn destroy_command(&self, root: &Path, path: &Path) -> Command {
+        #[cfg(windows)]
+        let (root, path) = (&git_path::for_git(root), &git_path::for_git(path));
         self.command(
             root,
             root,

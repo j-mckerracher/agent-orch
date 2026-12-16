@@ -16,7 +16,7 @@ use crate::bridge::{Bridge, InstallGuard};
 use crate::launch;
 use crate::quit;
 use orchestrator_ipc::{Capability, Client};
-use orchestrator_private_fs::{DataDirectoryLock, DataDirectoryLockError};
+use orchestrator_private_fs::{process_start_identity, DataDirectoryLock, DataDirectoryLockError};
 use semver::Version;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -106,7 +106,7 @@ pub enum UpdateError {
 
 /// Serializes checks and installs: an overlapping call answers `busy`.
 #[derive(Default)]
-pub struct Operation(tauri::async_runtime::Mutex<()>);
+pub struct Operation(pub(crate) tauri::async_runtime::Mutex<()>);
 
 // ---- gh subprocess ------------------------------------------------------
 
@@ -672,25 +672,105 @@ fn acquire_idle_daemon_lock(
     data_dir: &Path,
     idle_wait: Duration,
 ) -> Result<DataDirectoryLock, UpdateError> {
-    match DataDirectoryLock::acquire(data_dir) {
-        Ok(lock) => return Ok(lock),
-        Err(error) if is_contention(&error) => {}
-        Err(_) => return Err(UpdateError::DaemonUnavailable),
+    acquire_idle_lock(data_dir, idle_wait, None)
+}
+
+pub(crate) fn acquire_reset_daemon_lock(
+    data_dir: &Path,
+    daemon: &Path,
+) -> Result<DataDirectoryLock, UpdateError> {
+    acquire_idle_lock(data_dir, IDLE_WAIT, Some(daemon))
+}
+
+struct DaemonOwner {
+    pid: u32,
+    start: String,
+}
+
+impl DaemonOwner {
+    fn observe(pid: u32, daemon: &Path) -> Result<Self, UpdateError> {
+        let unavailable = UpdateError::DaemonUnavailable;
+        let start = process_start_identity(pid)
+            .map_err(|_| unavailable)?
+            .ok_or(unavailable)?;
+        if !quit::is_other_process(pid) || !quit::is_daemon_process(pid, daemon) {
+            return Err(unavailable);
+        }
+        Ok(Self { pid, start })
     }
+
+    fn has_exited(&self) -> Result<bool, UpdateError> {
+        let current =
+            process_start_identity(self.pid).map_err(|_| UpdateError::DaemonUnavailable)?;
+        Ok(current.as_deref() != Some(&self.start))
+    }
+
+    fn still_holds(&self, error: &DataDirectoryLockError) -> Result<bool, UpdateError> {
+        let same_pid = matches!(
+            error,
+            DataDirectoryLockError::AlreadyHeld { holder_pid } if *holder_pid == self.pid
+        );
+        Ok(same_pid && !self.has_exited()?)
+    }
+}
+
+fn acquire_idle_lock(
+    data_dir: &Path,
+    idle_wait: Duration,
+    daemon: Option<&Path>,
+) -> Result<DataDirectoryLock, UpdateError> {
+    let owner = match (DataDirectoryLock::acquire(data_dir), daemon) {
+        (Ok(lock), _) => return Ok(lock),
+        (Err(error), None) if is_contention(&error) => None,
+        (Err(DataDirectoryLockError::AlreadyHeld { holder_pid }), Some(daemon)) => {
+            Some(DaemonOwner::observe(holder_pid, daemon)?)
+        }
+        _ => return Err(UpdateError::DaemonUnavailable),
+    };
     let mut client = Client::connect_with_timeout(data_dir, &[Capability::Health], CONNECT_TIMEOUT)
         .map_err(|_| UpdateError::DaemonUnavailable)?;
-    stop_when_idle(|| client.shutdown_if_idle(), idle_wait, IDLE_RETRY)?;
+    stop_when_idle(
+        || {
+            if let Some(owner) = &owner {
+                match DataDirectoryLock::acquire(data_dir) {
+                    Err(error) if owner.still_holds(&error)? => {}
+                    _ => return Err(UpdateError::DaemonUnavailable),
+                }
+            }
+            client
+                .shutdown_if_idle()
+                .map_err(|_| UpdateError::DaemonUnavailable)
+        },
+        idle_wait,
+        IDLE_RETRY,
+    )?;
     drop(client);
+
     let deadline = Instant::now() + LOCK_WAIT;
-    loop {
+    let lock = loop {
         match DataDirectoryLock::acquire(data_dir) {
-            Ok(lock) => return Ok(lock),
+            Ok(lock) => break lock,
             Err(error) if is_contention(&error) && Instant::now() < deadline => {
+                if let Some(owner) = &owner {
+                    if !owner.still_holds(&error)? {
+                        return Err(UpdateError::DaemonUnavailable);
+                    }
+                }
                 std::thread::sleep(LOCK_RETRY);
             }
             Err(_) => return Err(UpdateError::DaemonUnavailable),
         }
+    };
+    // Lock release alone does not prove that the daemon process has exited.
+    if let Some(owner) = owner {
+        while !owner.has_exited()? {
+            if Instant::now() >= deadline {
+                return Err(UpdateError::DaemonUnavailable);
+            }
+            std::thread::sleep(LOCK_RETRY);
+        }
     }
+    Ok(lock)
 }
 
 #[cfg(target_os = "macos")]

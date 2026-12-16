@@ -196,8 +196,8 @@ fn judge<P: RunPort>(store: &SqliteStore, diag: &Diagnostics, port: &P, task_id:
         }
         // A run the service does not know has ended. Any other refusal says nothing about the run, which may
         // still be executing, so the task stays Running until a later poll settles it (DPES-882).
-        Err(error @ CloudError::Http { status: 404, .. }) => {
-            Verdict::Fail(format!("{:?}", cloud_error(error)))
+        Err(CloudError::Http { status: 404, .. }) => {
+            Verdict::Fail(format!("cloud run {run_id} status returned NotFound"))
         }
         Err(error) => {
             diag.warn(

@@ -5,10 +5,10 @@ import { useServices } from "../../services";
 import { Button } from "../../theme";
 import { Notice } from "../../widgets";
 import { cloudFailureText } from "./cloudFailure";
+import { PENDING_CLOUD_WORK_APPROVAL } from "./cloudWorkStorage";
 import { cloudStateText } from "./model";
 
 const RUN_REFERENCE = "motif.cloud-work.last-reference";
-const PENDING_APPROVAL = "motif.cloud-work.pending-approval";
 const SHA256 = /^[0-9a-f]{64}$/;
 const RUN_ID = /^run_[0-9a-f]{32}$/;
 const REQUEST_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
@@ -79,7 +79,7 @@ export function CloudWorkPanel({ available }: { available: boolean }) {
   const [outputs, setOutputs] = useState("");
   const [review, setReview] = useState<{ draft: CloudWorkDraft; preview: CloudWorkPreview } | null>(null);
   const [attested, setAttested] = useState(false);
-  const [pending, setPending] = useState(() => readApproval(readStored(PENDING_APPROVAL)));
+  const [pending, setPending] = useState(() => readApproval(readStored(PENDING_CLOUD_WORK_APPROVAL)));
   const [reference, setReference] = useState(() => readReference(readStored(RUN_REFERENCE)));
   const [referenceText, setReferenceText] = useState("");
   const [state, setState] = useState<string | null>(null);
@@ -107,7 +107,7 @@ export function CloudWorkPanel({ available }: { available: boolean }) {
 
   function clearPending() {
     setPending(null);
-    store(PENDING_APPROVAL, null);
+    store(PENDING_CLOUD_WORK_APPROVAL, null);
   }
 
   function clearReview() {
@@ -136,7 +136,7 @@ export function CloudWorkPanel({ available }: { available: boolean }) {
     const approval = { request_uuid, approval_sha256 };
     runAction("send", "Sending reviewed work…", async () => {
       const retry = { ...approval, run_id: pending?.run_id };
-      if (!store(PENDING_APPROVAL, retry)) {
+      if (!store(PENDING_CLOUD_WORK_APPROVAL, retry)) {
         return { kind: "failed", text: "Nothing was sent. Desktop could not save the retry reference." };
       }
       setPending(retry);
@@ -155,7 +155,7 @@ export function CloudWorkPanel({ available }: { available: boolean }) {
       if (submitted.value.status === "submission_unconfirmed" || submitted.value.status === "unknown") {
         const known = { ...approval, run_id: submitted.value.reference.run_id };
         setPending(known);
-        store(PENDING_APPROVAL, known);
+        store(PENDING_CLOUD_WORK_APPROVAL, known);
         return { kind: "failed", text: UNSURE };
       }
       clearReview();

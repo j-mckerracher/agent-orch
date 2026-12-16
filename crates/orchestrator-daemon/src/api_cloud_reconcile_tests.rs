@@ -509,7 +509,10 @@ fn a_transient_poll_error_keeps_its_task_running_and_a_permanent_one_fails_it_wi
     assert_eq!(store.get("task-t").unwrap().state, TaskState::Running);
     assert_eq!(store.get("task-c").unwrap().state, TaskState::Running);
     assert_eq!(store.get("task-p").unwrap().state, TaskState::Failed);
-    assert!(failure_reason(&store, "task-p").contains("NotFound"));
+    assert_eq!(
+        failure_reason(&store, "task-p"),
+        "cloud run run-p status returned NotFound"
+    );
 }
 
 #[test]

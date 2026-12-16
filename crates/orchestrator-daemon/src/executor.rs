@@ -928,7 +928,7 @@ impl ExecutorConfig {
 /// The bundled treehouse beside the daemon executable. Debug builds first honor
 /// `AGENT_ORCH_TREEHOUSE_PROGRAM` and then PATH, as the agent programs do. Release
 /// builds never run a path taken from the environment or PATH.
-fn treehouse_program() -> PathBuf {
+pub(crate) fn treehouse_program() -> PathBuf {
     let name = if cfg!(windows) {
         "treehouse.exe"
     } else {
@@ -948,19 +948,21 @@ fn treehouse_program() -> PathBuf {
     std::env::current_exe().map_or_else(|_| PathBuf::new(), |exe| exe.with_file_name(name))
 }
 
-/// The pools registered as projects. Unit tests have none, so a developer's own `~/.treehouse`
-/// never leaks into a project list a test reads.
+/// The pools registered as projects. A reset profile does not re-import the old manual projects,
+/// and unit tests never discover the developer's own pools.
 fn treehouse_pools(data_dir: &Path) -> Vec<PathBuf> {
     if cfg!(test) {
         return Vec::new();
+    }
+    let app = data_dir.join("worktrees").join(".treehouse");
+    if crate::factory_reset::has_completed(data_dir) {
+        return vec![app];
     }
     let user = std::env::var_os("HOME")
         .or_else(|| std::env::var_os("USERPROFILE"))
         .filter(|home| !home.is_empty())
         .map(|home| PathBuf::from(home).join(".treehouse"));
-    std::iter::once(data_dir.join("worktrees").join(".treehouse"))
-        .chain(user)
-        .collect()
+    std::iter::once(app).chain(user).collect()
 }
 
 /// The treehouse binary the tests lease worktrees with, from `AGENT_ORCH_TREEHOUSE_PROGRAM`.

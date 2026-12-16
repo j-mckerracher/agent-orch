@@ -79,7 +79,7 @@ struct Inner {
     connections: Mutex<HashMap<u64, Connection>>,
     /// Serializes whole opens so a concurrent opener finds the daemon the first
     /// one started instead of racing it for the data-directory lock. The flag
-    /// is true while an update install owns the daemon: opens are then refused.
+    /// is true while maintenance or quit owns the daemon: opens are then refused.
     launch_gate: Mutex<bool>,
     /// Secret of the daemon this host process started, set only after that
     /// start succeeded and replaced by the next one. Every connection
@@ -117,7 +117,7 @@ impl Bridge {
     /// Opens an authenticated connection for `window`, starting the daemon
     /// first when nothing is serving. `emit` receives `{kind:"message"}` and a
     /// final `{kind:"closed"}` payload and returns false once the webview is
-    /// gone. Opens run one at a time and are refused while an update installs.
+    /// gone. Opens run one at a time and are refused while maintenance runs.
     pub fn open(
         &self,
         window: &str,
@@ -131,7 +131,7 @@ impl Bridge {
             .ok_or_else(|| HostError::unavailable("the data directory cannot be determined"))?;
         let gate = self.launch_gate();
         if *gate {
-            return Err(HostError::unavailable("an update is being installed"));
+            return Err(HostError::unavailable("MCAO is in maintenance or closing"));
         }
         {
             let mut connections = self.connections();
@@ -283,16 +283,13 @@ impl Bridge {
         }
     }
 
-    /// Refuses every open until the guard is dropped, so an update install
-    /// can stop the daemon without a window restarting it. Waits for an open
-    /// in flight, because the flag is set under the same mutex that serializes
-    /// opens. Fails when another install already holds the gate.
+    /// Refuses every open until the guard is dropped, so maintenance can stop
+    /// the daemon without a window restarting it. Waits for an open in flight,
+    /// using the same mutex that serializes opens. Fails if already held.
     pub fn begin_install(&self) -> Result<InstallGuard, HostError> {
         let mut installing = self.launch_gate();
         if *installing {
-            return Err(HostError::unavailable(
-                "an update is already being installed",
-            ));
+            return Err(HostError::unavailable("MCAO is already in maintenance or closing"));
         }
         *installing = true;
         Ok(InstallGuard(Some(self.clone())))

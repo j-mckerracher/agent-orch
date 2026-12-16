@@ -201,6 +201,7 @@ pub mod audit_identity;
 mod audit_sanitize;
 mod daily_rollup;
 pub use daily_rollup::{daily_rollups, DailyRollup, HomeDailyRollup, JournalRow, RollupError};
+mod factory_reset_archive;
 pub mod siem_export;
 mod siem_spool;
 pub use siem_spool::AssumedKeyRows;

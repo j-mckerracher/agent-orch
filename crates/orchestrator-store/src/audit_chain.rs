@@ -110,7 +110,9 @@ pub(crate) async fn link_record(
 }
 
 /// Walks the chain from the anchor to the pinned head on `connection`.
-async fn verify_chain(connection: &mut SqliteConnection) -> Result<AuditChainReport, StoreError> {
+pub(crate) async fn verify_chain(
+    connection: &mut SqliteConnection,
+) -> Result<AuditChainReport, StoreError> {
     let anchor = sqlx::query(
         "SELECT anchor_sequence, anchor_hash, head_sequence, head_hash \
          FROM audit_chain_anchor WHERE id = 1",

@@ -23,10 +23,18 @@ use std::io;
 use std::path::Path;
 
 mod data_lock;
+mod factory_reset_access;
 #[cfg(windows)]
 mod windows;
 
-pub use data_lock::{DataDirectoryLock, DataDirectoryLockError};
+pub use data_lock::{process_start_identity, DataDirectoryLock, DataDirectoryLockError};
+pub use factory_reset_access::{ensure_desktop_reset_complete, FactoryResetAccess};
+
+/// While this file exists, the confirmed reset owns the live profile.
+pub const FACTORY_RESET_PENDING: &str = ".factory-reset-pending";
+
+/// Desktop intent stays present through native WebView and preferences cleanup.
+pub const DESKTOP_FACTORY_RESET_PENDING: &str = ".desktop-factory-reset-pending";
 
 /// Creates `path` and any missing parents owner-only, then removes other
 /// users' access from `path` itself if it already existed.

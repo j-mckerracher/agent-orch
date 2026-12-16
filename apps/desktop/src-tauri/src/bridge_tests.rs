@@ -313,7 +313,6 @@ fn opens_are_refused_while_an_update_installs_and_work_again_afterwards() {
         .open("main", &[Capability::Events], emit)
         .unwrap_err();
     assert_eq!(error.code, "daemon-unavailable");
-    assert!(error.message.contains("update"), "{error:?}");
     assert_eq!(
         bridge.begin_install().err().map(|error| error.code),
         Some("daemon-unavailable")
