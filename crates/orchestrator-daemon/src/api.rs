@@ -1710,10 +1710,15 @@ impl DaemonApi {
                 .project_defaults(&contract.project_id)
                 .map_err(map_store_error)?
                 .and_then(|row| row.base_branch);
-            let base = self
-                .base_resolver
-                .resolve(&contract.project_id, base_branch.as_deref())
-                .map_err(|_| RpcError::InvalidParamsDetail(BASE_UNSELECTABLE.to_owned()))?;
+            let base = if contract.execution_target == Some(ExecutionTarget::Cloud)
+                && base_branch.is_none()
+            {
+                self.base_resolver.resolve_cloud_default(&contract.project_id)
+            } else {
+                self.base_resolver
+                    .resolve(&contract.project_id, base_branch.as_deref())
+            }
+            .map_err(|_| RpcError::InvalidParamsDetail(BASE_UNSELECTABLE.to_owned()))?;
             TaskAssignment::provisional(profile, contract, &base).map_err(|_| RpcError::Internal)?
         };
         assignment.agent_source = agent_source;

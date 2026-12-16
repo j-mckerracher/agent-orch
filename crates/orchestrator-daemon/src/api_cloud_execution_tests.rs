@@ -471,6 +471,25 @@ impl BaseResolver for PinnedBase {
     }
 }
 
+fn commit_empty(root: &std::path::Path, message: &str) {
+    git(
+        root,
+        &[
+            "-c",
+            "commit.gpgsign=false",
+            "-c",
+            "user.name=test",
+            "-c",
+            "user.email=test@example.com",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            message,
+        ],
+    );
+}
+
 /// A repository with one commit and a GitHub origin, and the id of that commit as its base.
 fn one_commit_repository() -> (tempfile::TempDir, String) {
     let repository = tempfile::tempdir().unwrap();
@@ -484,27 +503,89 @@ fn one_commit_repository() -> (tempfile::TempDir, String) {
             "https://github.com/octo/demo.git",
         ],
     );
-    git(
-        repository.path(),
-        &[
-            "-c",
-            "commit.gpgsign=false",
-            "-c",
-            "user.name=test",
-            "-c",
-            "user.email=test@example.com",
-            "commit",
-            "-q",
-            "--allow-empty",
-            "-m",
-            "base",
-        ],
-    );
+    commit_empty(repository.path(), "base");
     let base = Repository::new(repository.path())
         .unwrap()
         .resolve_base_ref("HEAD")
         .unwrap();
     (repository, base)
+}
+
+#[test]
+fn cloud_admission_pins_the_fetched_main_tip_from_a_behind_default_checkout() {
+    let (repository, local) = one_commit_repository();
+    let (_directory, mut api) = daemon();
+    let project_id = repository.path().display().to_string();
+    api.store
+        .register_project(&Project {
+            id: project_id.clone(),
+            root_path: project_id.clone(),
+            settings: json!({}),
+        })
+        .unwrap();
+    let mut defaults = ProjectDefaultsRow::local(&project_id);
+    defaults.mode = "direct-pr".to_owned();
+    defaults.cloud_execution = true;
+    api.store.set_project_defaults(&defaults).unwrap();
+    api.base_resolver = Arc::new(crate::base_resolver::GitBaseResolver);
+    api.config.cloud_run = Ok(CloudRunSettings {
+        target: "target-one".to_owned(),
+        toolchain_profile: Some("profile-one".to_owned()),
+        attribution: false,
+    });
+    api.config.cloud = configured_cloud();
+
+    let root = repository.path();
+    let git_repository = Repository::new(root).unwrap();
+    git(root, &["branch", "-M", "main"]);
+    git(root, &["switch", "-c", "upstream-main"]);
+    commit_empty(root, "upstream");
+    let fetched = git_repository.resolve_base_ref("HEAD").unwrap();
+    git(root, &["update-ref", "refs/remotes/origin/main", &fetched]);
+    git(root, &["switch", "main"]);
+
+    let submit_at = |mut params: Value, key| {
+        params["contract"]["project_id"] = json!(project_id);
+        params["idempotency_key"] = json!(key);
+        let result = api.submit_task(params).unwrap();
+        api.store
+            .get(result["contract"]["id"].as_str().unwrap())
+            .unwrap()
+    };
+    let cloud = submit_at(submit_params(Some("cloud")), "cloud-default-main");
+    assert_eq!(
+        cloud.assignment.unwrap().base_commit.as_deref(),
+        Some(fetched.as_str())
+    );
+    let local_task = submit_at(local_params(), "local-default-main");
+    assert_eq!(
+        local_task.assignment.unwrap().base_commit.as_deref(),
+        Some(local.as_str())
+    );
+    assert_eq!(git_repository.resolve_base_ref("HEAD").unwrap(), local);
+
+    git(root, &["switch", "--detach", &local]);
+    let detached = submit_at(submit_params(Some("cloud")), "cloud-detached-head");
+    assert_eq!(
+        detached.assignment.unwrap().base_commit.as_deref(),
+        Some(local.as_str())
+    );
+
+    git(root, &["switch", "main"]);
+    commit_empty(root, "unpublished");
+    let unpublished = git_repository.resolve_base_ref("HEAD").unwrap();
+    let diverged = submit_at(submit_params(Some("cloud")), "cloud-diverged-main");
+    assert_eq!(
+        diverged.assignment.unwrap().base_commit.as_deref(),
+        Some(unpublished.as_str())
+    );
+
+    git(root, &["update-ref", "refs/remotes/origin/main", &local]);
+    let uploader = Recorder::answering(|| Ok(json!({"run_id": RUN_ID})));
+    submit_with(&api, json!({"task_id": cloud.contract.id}), &uploader).unwrap();
+    let sent = uploader.sent.borrow();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(bundle(&sent[0]).base_sha, fetched);
 }
 
 /// A granted GitHub project on a repository with one commit, whose admission pins that commit.

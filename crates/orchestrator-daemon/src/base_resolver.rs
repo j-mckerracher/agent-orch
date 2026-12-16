@@ -4,7 +4,10 @@
 
 use std::path::Path;
 
-use orchestrator_git::{is_safe_branch_name, Error as GitError, Repository};
+use orchestrator_git::branch_push::is_ancestor;
+use orchestrator_git::{is_safe_branch_name, slot_git_command, Error as GitError, Repository};
+
+pub(crate) const DEFAULT_CLOUD_TARGET_BRANCH: &str = "main";
 
 /// Refusal for a task whose base commit cannot be selected at admission. It names no branch,
 /// path or Git output: the caller reads it.
@@ -15,6 +18,11 @@ pub(crate) trait BaseResolver: Send + Sync {
     /// The full commit id that `base_branch` names in the project's repository, or that HEAD
     /// names when no base branch is set.
     fn resolve(&self, project_id: &str, base_branch: Option<&str>) -> Result<String, GitError>;
+
+    /// Selects the unconfigured base for a new cloud task.
+    fn resolve_cloud_default(&self, project_id: &str) -> Result<String, GitError> {
+        self.resolve(project_id, None)
+    }
 }
 
 /// The refspec a project's base branch names: the branch under `refs/heads/`, so a tag of the
@@ -37,6 +45,29 @@ impl BaseResolver for GitBaseResolver {
     fn resolve(&self, project_id: &str, base_branch: Option<&str>) -> Result<String, GitError> {
         let repository = Repository::new(Path::new(project_id))?;
         repository.resolve_base_ref(&base_refspec(base_branch)?)
+    }
+
+    fn resolve_cloud_default(&self, project_id: &str) -> Result<String, GitError> {
+        let repository = Repository::new(Path::new(project_id))?;
+        let head = slot_git_command(repository.path())
+            .args(["symbolic-ref", "--quiet", "HEAD"])
+            .output()?;
+        let default_branch = format!("refs/heads/{DEFAULT_CLOUD_TARGET_BRANCH}");
+        if !head.status.success() || head.stdout.trim_ascii() != default_branch.as_bytes() {
+            return repository.resolve_base_ref("HEAD");
+        }
+        let base = repository.resolve_base_ref(&default_branch)?;
+        let tracking_ref = format!("refs/remotes/origin/{DEFAULT_CLOUD_TARGET_BRANCH}");
+        let tracking_tip = match repository.resolve_base_ref(&tracking_ref) {
+            Ok(tip) => tip,
+            Err(GitError::InvalidBaseRef { .. }) => return Ok(base),
+            Err(error) => return Err(error),
+        };
+        // The origin ref only wins on a fast-forward, so cloud dispatch preserves any local commits.
+        if tracking_tip != base && is_ancestor(repository.path(), &base, &tracking_tip)? {
+            return Ok(tracking_tip);
+        }
+        Ok(base)
     }
 }
 

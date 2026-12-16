@@ -2719,7 +2719,7 @@ fn normalize_target_branch(base_branch: Option<&str>) -> String {
     if submit::is_target_branch(stripped) {
         stripped.to_owned()
     } else {
-        "main".to_owned()
+        crate::base_resolver::DEFAULT_CLOUD_TARGET_BRANCH.to_owned()
     }
 }
 
