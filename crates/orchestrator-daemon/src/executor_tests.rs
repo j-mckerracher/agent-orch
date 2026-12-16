@@ -122,6 +122,7 @@ impl Fixture {
             cloud_uploads: Arc::default(),
             cloud_dispatch_hold: Arc::default(),
             provider_limits: Arc::default(),
+            cloud_reference_dependencies: false,
             cloud_run: Err(crate::executor::CloudRunSettingsError::Missing(
                 "AGENT_ORCH_CLOUD_TARGET",
             )),

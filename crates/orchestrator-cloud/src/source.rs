@@ -341,6 +341,21 @@ impl Git<'_> {
         Ok(output.stdout)
     }
 
+    pub(crate) fn check_checkout_size(&self, commit: &str) -> Result<()> {
+        let listing = self.stdout(&["ls-tree", "-r", "-l", "-z", commit], Stdio::null())?;
+        let mut unpacked = 0u64;
+        for entry in parse_listing(&listing)? {
+            if entry.kind == b"commit" {
+                continue;
+            }
+            unpacked = unpacked.saturating_add(parse_size(entry.size)?);
+            if unpacked > UNPACKED_MAX_BYTES {
+                return Err(refused("the unpacked checkout content exceeds the limit"));
+            }
+        }
+        Ok(())
+    }
+
     /// The repository must be readable and must hold `commit` as a commit object.
     fn require_commit(&self, commit: &str) -> Result<()> {
         let readable = self

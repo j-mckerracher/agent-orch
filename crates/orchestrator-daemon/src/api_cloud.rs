@@ -1048,6 +1048,7 @@ impl DaemonApi {
                 placement.is_some(),
                 caps.source_max_bytes,
                 &self.config.diagnostics,
+                prepare_dependencies,
             )?;
             let mut upload = run_request(derived, source, request_uuid.clone(), dependencies);
             submit_with_retries(&self.store, task_id, &mut upload, &uploader)
@@ -2455,6 +2456,7 @@ fn launch<U: Uploader>(
             placement.is_some(),
             config.cloud_caps.source_max_bytes,
             &config.diagnostics,
+            prepare_dependencies,
         )?;
         // The request id is durable before the first attempt: the first stored one wins, so a restart replays it.
         let request_uuid = match store.ensure_cloud_request(task_id, &submit::new_request_id()) {
@@ -2471,8 +2473,8 @@ fn launch<U: Uploader>(
 }
 
 /// Chooses the run's source and exports it into `scratch` (DPES-1292). The owner's GitHub source is read fresh for the
-/// choice. A reference exports the task text alone. An upload exports the repository and prepares its dependency bundle.
-/// A reference carries no bundle, so a tree that needs one is warned about instead of sent.
+/// choice. A reference exports task text and may prepare a separate dependency object for an explicit run when the
+/// operator permits it. A bundle source exports the repository and prepares dependencies as before.
 fn run_source<U: Uploader>(
     uploader: &U,
     scratch: &Path,
@@ -2480,6 +2482,7 @@ fn run_source<U: Uploader>(
     placed: bool,
     source_max_bytes: u64,
     diag: &orchestrator_diagnostics::Diagnostics,
+    prepare: impl FnOnce(&Derived, &[String], &Path) -> Result<Option<DependencyBundle>, LaunchFailure>,
 ) -> Result<(submit::SubmitSource, Option<DependencyBundle>), LaunchFailure> {
     let status = uploader.github_status();
     let repair = matches!(
@@ -2513,13 +2516,6 @@ fn run_source<U: Uploader>(
                 None => source::commit_paths(&derived.repo, &derived.commit)
                     .map_err(|error| LaunchFailure::Fault(cloud_error(error)))?,
             };
-            if needs_dependency_bundle(tree.iter().map(String::as_str)) {
-                diag.warn(
-                    "cloud",
-                    "cloud_bundle_not_sent",
-                    &[("reason", "reference_source")],
-                );
-            }
             let task_file = write_task_file(&derived.objective, scratch)?;
             let export = source::export_reference(
                 &derived.origin_repository,
@@ -2533,7 +2529,19 @@ fn run_source<U: Uploader>(
                 export,
                 publication: derived.publication.clone(),
             };
-            Ok((source, None))
+            let dependencies = if !placed && !repair && derived.reference_dependencies {
+                prepare(derived, &tree, scratch)?
+            } else {
+                if needs_dependency_bundle(tree.iter().map(String::as_str)) {
+                    diag.warn(
+                        "cloud",
+                        "cloud_bundle_not_sent",
+                        &[("reason", "reference_source")],
+                    );
+                }
+                None
+            };
+            Ok((source, dependencies))
         }
         SourceChoice::Upload => {
             let exported = export_run(derived, scratch, source_max_bytes)?;
@@ -2542,7 +2550,7 @@ fn run_source<U: Uploader>(
                 None => source::commit_paths(&derived.repo, &derived.commit)
                     .map_err(|error| LaunchFailure::Fault(cloud_error(error)))?,
             };
-            let dependencies = prepare_dependencies(derived, &tree, scratch)?;
+            let dependencies = prepare(derived, &tree, scratch)?;
             Ok((submit::SubmitSource::Bundle(exported), dependencies))
         }
     }
@@ -2570,6 +2578,7 @@ struct Derived {
     origin_repository: String,
     publication: submit::ReferencePublication,
     delivery: DeliveryPolicy,
+    reference_dependencies: bool,
     managed_assignment: submit::ManagedAssignment,
     /// The home requester an attributed run names, or none when attribution is off (DPES-741).
     requester: Option<String>,
@@ -2703,6 +2712,7 @@ fn derive_submit(
         origin_repository,
         publication,
         delivery: contract.delivery,
+        reference_dependencies: config.cloud_reference_dependencies,
         managed_assignment,
         requester,
     })
@@ -3321,21 +3331,21 @@ mod tests {
         (directory, api)
     }
 
+    use orchestrator_cloud::github::{Grant, GrantStatus};
+
+    struct Source(GrantStatus);
+    impl Uploader for Source {
+        fn upload(&self, _: &submit::SubmitRequest) -> Result<Value, CloudError> {
+            unreachable!("source selection must not submit")
+        }
+        fn github_status(&self) -> Result<GrantStatus, CloudError> {
+            Ok(self.0.clone())
+        }
+        fn pause(&self, _: Duration) {}
+    }
+
     #[test]
     fn an_unavailable_repair_source_never_falls_back_to_a_repository_upload() {
-        use orchestrator_cloud::github::{Grant, GrantStatus};
-
-        struct Source(GrantStatus);
-        impl Uploader for Source {
-            fn upload(&self, _: &submit::SubmitRequest) -> Result<Value, CloudError> {
-                unreachable!("the repair must not upload")
-            }
-            fn github_status(&self) -> Result<GrantStatus, CloudError> {
-                Ok(self.0.clone())
-            }
-            fn pause(&self, _: Duration) {}
-        }
-
         let scratch = tempfile::tempdir().unwrap();
         let derived = Derived {
             repo: scratch.path().join("never opened"),
@@ -3355,6 +3365,7 @@ mod tests {
                 merge_from_sha: None,
             },
             delivery: DeliveryPolicy::LocalReview,
+            reference_dependencies: true,
             managed_assignment: submit::ManagedAssignment {
                 target_branch: "main".into(),
                 delivery_mode: "no-mistakes".into(),
@@ -3373,11 +3384,107 @@ mod tests {
             }), CloudRefusal::RepairBackendUnavailable),
         ] {
             assert!(matches!(
-                run_source(&Source(status), scratch.path(), &derived, false, 512, &diag),
+                run_source(
+                    &Source(status), scratch.path(), &derived, false, 512, &diag,
+                    |_, _, _| panic!("an unavailable repair must not prepare dependencies"),
+                ),
                 Err(LaunchFailure::Refused(actual)) if actual == expected
             ));
         }
         assert_eq!(scratch.path().read_dir().unwrap().count(), 0);
+    }
+
+    #[test]
+    fn only_an_explicit_authorized_reference_prepares_dependencies_for_its_pinned_commit() {
+        let repository = tempfile::tempdir().unwrap();
+        let root = repository.path();
+        git(root, &["init", "-q"]);
+        fs::write(root.join("Cargo.lock"), "pinned lockfile contents").unwrap();
+        git(root, &["add", "Cargo.lock"]);
+        git(root, &["commit", "-q", "-m", "pinned"]);
+        let commit = git(root, &["rev-parse", "HEAD"]);
+        git(root, &["update-ref", "refs/remotes/origin/main", &commit]);
+        fs::write(root.join("Cargo.lock"), "uncommitted lockfile contents").unwrap();
+        let source = Source(GrantStatus::Connected(Grant {
+            login: "octocat".into(),
+            github_user_id: 1,
+            refresh_expires_at: "2027-01-01T00:00:00Z".into(),
+            candidate_repairs: true,
+        }));
+        let mut derived = Derived {
+            repo: root.to_path_buf(),
+            commit: commit.clone(),
+            tree: None,
+            objective: "Inspect the worktree".into(),
+            target: "target-one".into(),
+            harness: "deepagents".into(),
+            model: "model-one".into(),
+            thinking: "low".into(),
+            toolchain_profile: "profile-one".into(),
+            max_runtime_seconds: CLOUD_RUNTIME_SECONDS,
+            task_id: "task-one".into(),
+            workflow_correlation: "task-one".into(),
+            origin_repository: "octo/demo".into(),
+            publication: submit::ReferencePublication::NewPullRequest,
+            delivery: DeliveryPolicy::PullRequest,
+            reference_dependencies: false,
+            managed_assignment: submit::ManagedAssignment {
+                target_branch: "main".into(),
+                delivery_mode: "direct-PR".into(),
+                helper_allowance: Vec::new(),
+            },
+            requester: None,
+        };
+        let diag = orchestrator_diagnostics::Diagnostics::memory();
+        for (permitted, placed, repair, expected) in [
+            (false, false, false, false),
+            (true, false, false, true),
+            (true, true, false, false),
+            (true, false, true, false),
+        ] {
+            derived.reference_dependencies = permitted;
+            derived.publication = if repair {
+                submit::ReferencePublication::CandidateOnly {
+                    merge_from_sha: None,
+                }
+            } else {
+                submit::ReferencePublication::NewPullRequest
+            };
+            let scratch = tempfile::tempdir().unwrap();
+            let (selected, bundle) = run_source(
+                &source,
+                scratch.path(),
+                &derived,
+                placed,
+                512,
+                &diag,
+                |request, tree, scratch| {
+                    assert!(expected);
+                    assert_eq!(request.commit, commit);
+                    assert_eq!(tree, ["Cargo.lock"]);
+                    assert_eq!(
+                        git(root, &["show", &format!("{}:Cargo.lock", request.commit)]),
+                        "pinned lockfile contents"
+                    );
+                    Ok(Some(DependencyBundle {
+                        archive: scratch.join("dependencies.tar"),
+                        sha256: "a".repeat(64),
+                        size_bytes: 1,
+                        manifest_digest: "b".repeat(64),
+                    }))
+                },
+            )
+            .unwrap();
+            let submit::SubmitSource::Reference { export, .. } = selected else {
+                panic!("a pushed commit must use a reference");
+            };
+            assert_eq!(export.base_sha, commit);
+            let archive = fs::read(export.archive_path).unwrap();
+            assert!(!archive
+                .windows(b"Cargo.lock".len())
+                .any(|bytes| bytes == b"Cargo.lock"));
+            assert_eq!(bundle.is_some(), expected);
+        }
     }
 
     fn configured(origin: &str) -> CloudConfig {

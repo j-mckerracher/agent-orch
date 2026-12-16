@@ -1,8 +1,8 @@
 //! The dependency bundle of a commit. `mao-cloud prepare` builds it from a disposable clone of the pinned commit, and
 //! the client checks the record and archive it writes before anything is uploaded.
 //!
-//! The clone is made from a bundle of the commit, so it is the commit the worker runs even when no ref names it. The
-//! user's repository is only read. The child gets a cleared environment and never `--allow-install-scripts`: prepare
+//! The clone is a shallow snapshot of the commit, even when no ref names it. The user's repository is only read.
+//! The child gets a cleared environment and never `--allow-install-scripts`: prepare
 //! runs the repository's own package managers on this machine, so enabling scripts is a separate decision.
 
 use std::ffi::OsString;
@@ -251,24 +251,27 @@ pub fn prepare_for_commit(
     }
 }
 
-/// A clone of `commit` on `SNAPSHOT_BRANCH`. It is built from a bundle of the commit, so a commit that no ref names still
-/// clones. The clone and the bundle live under `scratch`, which the caller removes.
+/// A shallow clone of `commit` on `SNAPSHOT_BRANCH`, including an unreferenced commit but not its history.
 fn snapshot_clone(repo: &Path, commit: &str, scratch: &Scratch) -> Result<PathBuf> {
     let home = scratch.path();
-    let bundle = home.join("snapshot.bundle");
     let clone = home.join("clone");
-    let packed = Git { repo, home }.bundle(commit)?;
-    fs::write(&bundle, packed)
-        .map_err(|error| local(format!("cannot write the snapshot bundle: {error}")))?;
-    // Clone from the scratch directory, so no repository's configuration applies to the clone.
+    Git { repo, home }.check_checkout_size(commit)?;
+    let repo = fs::canonicalize(repo)
+        .map_err(|error| local(format!("cannot resolve the repository path: {error}")))?;
     Git { repo: home, home }.stdout(
+        &["init", "--quiet", "--", path_text(&clone)?],
+        Stdio::null(),
+    )?;
+    Git { repo: &clone, home }.stdout(
         &[
-            "clone",
+            "fetch",
             "--quiet",
-            "--no-checkout",
+            "--depth=1",
+            "--no-tags",
+            "--no-recurse-submodules",
             "--",
-            path_text(&bundle)?,
-            path_text(&clone)?,
+            path_text(&repo)?,
+            commit,
         ],
         Stdio::null(),
     )?;
@@ -539,6 +542,8 @@ fn malformed() -> Error {
 
 #[cfg(test)]
 mod tests {
+    use std::io::Write;
+
     use serde_json::{json, Value};
     use sha2::{Digest, Sha256};
 
@@ -743,6 +748,76 @@ mod tests {
         )
         .expect_err("a ref name is refused");
         assert!(matches!(&err, Error::Refused(_)), "{err}");
+    }
+
+    #[test]
+    fn preparation_refuses_an_oversized_checkout_before_running_the_child() {
+        let (repo, _) = repository(&[("Cargo.lock", "version = 4\n")]);
+        let blob = repo.path().join("blob");
+        fs::write(&blob, vec![0; 1024 * 1024]).expect("write compressible blob");
+        let oid = git(repo.path(), &["hash-object", "-w", "blob"]);
+        let lockfile = git(repo.path(), &["rev-parse", "HEAD:Cargo.lock"]);
+        let mut child = Command::new("git")
+            .current_dir(repo.path())
+            .args(["mktree"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .expect("git mktree runs");
+        let mut input = child.stdin.take().expect("mktree input");
+        writeln!(input, "100644 blob {lockfile}\tCargo.lock").expect("lockfile entry");
+        for index in 0..1025 {
+            writeln!(input, "100644 blob {oid}\tfile{index:04}").expect("tree entry");
+        }
+        drop(input);
+        let output = child.wait_with_output().expect("mktree finishes");
+        assert!(output.status.success());
+        let tree = String::from_utf8(output.stdout).expect("tree id");
+        let commit = git(
+            repo.path(),
+            &["commit-tree", tree.trim(), "-m", "large tree"],
+        );
+        let paths = commit_paths(repo.path(), &commit).expect("commit paths");
+        let scratch = tempfile::tempdir().expect("scratch directory");
+        let runner = Script(|_: &Invocation<'_>| -> io::Result<Outcome> {
+            panic!("mao-cloud must not run for an oversized checkout")
+        });
+        let error = prepare_for_commit(
+            &runner,
+            repo.path(),
+            &commit,
+            &paths,
+            || Ok(test_settings()),
+            scratch.path(),
+        )
+        .expect_err("oversized checkout is refused");
+        assert!(
+            matches!(&error, Error::Refused(message) if message.contains("unpacked checkout content exceeds")),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn snapshot_keeps_the_pinned_commit_without_its_history() {
+        let (repo, parent) = repository(&[("Cargo.lock", "version = 4\n")]);
+        fs::write(repo.path().join("Cargo.lock"), "version = 5\n").unwrap();
+        git(repo.path(), &["add", "Cargo.lock"]);
+        git(repo.path(), &["commit", "-m", "pinned"]);
+        let commit = git(repo.path(), &["rev-parse", "HEAD"]);
+        git(repo.path(), &["reset", "--hard", &parent]);
+        let scratch = Scratch::create().unwrap();
+        let clone = snapshot_clone(repo.path(), &commit, &scratch).unwrap();
+        assert_eq!(git(&clone, &["rev-parse", "HEAD"]), commit);
+        assert_eq!(
+            git(&clone, &["rev-parse", "--is-shallow-repository"]),
+            "true"
+        );
+        assert!(!Command::new("git")
+            .current_dir(&clone)
+            .args(["cat-file", "-e", &parent])
+            .status()
+            .unwrap()
+            .success());
     }
 
     #[test]

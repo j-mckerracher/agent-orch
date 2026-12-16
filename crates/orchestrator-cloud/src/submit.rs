@@ -102,7 +102,7 @@ pub struct SubmitRequest {
     /// a controller that accepts those fields.
     pub requester: Option<String>,
     /// The dependency bundle `mao-cloud prepare` built for `source`, uploaded as the run's second object. None when the
-    /// tree needs no bundle. A reference source carries none.
+    /// tree needs no bundle or reference dependency preparation is disabled.
     pub dependencies: Option<DependencyBundle>,
 }
 
@@ -115,12 +115,10 @@ pub struct SubmitRequest {
 /// run awaiting upload until it expires; upgrade: persist the submit record across restarts.
 pub fn submit(client: &Client, request: &SubmitRequest) -> Result<Value> {
     let plan = plan(request)?;
-    match &request.source {
-        SubmitSource::Bundle(export) => {
-            submit_archive(client, &plan, export, request.dependencies.as_ref())
-        }
-        SubmitSource::Reference { export, .. } => submit_archive(client, &plan, export, None),
-    }
+    let export = match &request.source {
+        SubmitSource::Bundle(export) | SubmitSource::Reference { export, .. } => export,
+    };
+    submit_archive(client, &plan, export, request.dependencies.as_ref())
 }
 
 /// Creates the run, uploads its archive and any dependency bundle, and starts it.
@@ -499,7 +497,7 @@ fn check(request: &SubmitRequest) -> Result<()> {
         "max_runtime_seconds must be 60 to 7200",
     )?;
     if let Some(bundle) = &request.dependencies {
-        check_dependencies(&request.source, bundle)?;
+        check_dependencies(bundle)?;
     }
     check_source(&request.source)
 }
@@ -540,12 +538,8 @@ fn check_source(source: &SubmitSource) -> Result<()> {
     )
 }
 
-/// The dependency bundle's checks: it rides only on an archive source, and its fields are the protocol's.
-fn check_dependencies(source: &SubmitSource, bundle: &DependencyBundle) -> Result<()> {
-    rule(
-        matches!(source, SubmitSource::Bundle(_)),
-        "a reference source carries no dependency bundle; the bundle belongs to an archive source",
-    )?;
+/// Checks the dependency bundle's protocol fields before any object is sent.
+fn check_dependencies(bundle: &DependencyBundle) -> Result<()> {
     rule(
         is_hex(&bundle.sha256, 64),
         "dependencies sha256 must be a 64-character lower-case hex SHA-256",
@@ -1805,6 +1799,15 @@ mod tests {
 
     #[test]
     fn submit_uploads_the_dependency_bundle_after_the_source_and_starts_with_its_receipt() {
+        assert_dependency_upload_and_start(false);
+    }
+
+    #[test]
+    fn a_github_reference_uploads_its_dependency_bundle_and_starts_with_both_receipts() {
+        assert_dependency_upload_and_start(true);
+    }
+
+    fn assert_dependency_upload_and_start(reference: bool) {
         let dir = tempfile::tempdir().expect("a scratch directory");
         let bundle = dependency_bundle(&dir);
         let start_target = format!("/v1/runs/{RUN_ID}:start");
@@ -1834,6 +1837,16 @@ mod tests {
 
         let mut request = submit_request(export(&dir), None);
         request.dependencies = Some(bundle.clone());
+        if reference {
+            request.source = SubmitSource::Reference {
+                repository: request.origin_repository.clone(),
+                publication: ReferencePublication::NewPullRequest,
+                export: SourceExport {
+                    source_digest: reference_digest(&request.origin_repository, BASE_SHA),
+                    ..export(&dir)
+                },
+            };
+        }
         let receipt = submit(&test_client(&server.base), &request).expect("the run starts");
         assert_eq!(receipt["status"], "queued");
 
@@ -1862,6 +1875,14 @@ mod tests {
 
         let create_body: Value =
             serde_json::from_slice(&seen[create].body).expect("the create body is JSON");
+        if reference {
+            assert_eq!(
+                create_body["source_reference"],
+                json!({"repository": request.origin_repository, "base_sha": BASE_SHA})
+            );
+        } else {
+            assert!(create_body.get("source_reference").is_none());
+        }
         assert_eq!(
             create_body["dependencies"],
             json!({
@@ -1982,7 +2003,7 @@ mod tests {
     }
 
     #[test]
-    fn a_dependency_bundle_rides_only_on_an_archive_source_and_is_in_the_canonical_digest() {
+    fn a_dependency_bundle_is_in_the_canonical_digest_for_both_source_types() {
         let dir = tempfile::tempdir().expect("a scratch directory");
         let plain = plan(&submit_request(export(&dir), Some(REQUEST_ID))).expect("the plan");
         let mut request = submit_request(export(&dir), Some(REQUEST_ID));
@@ -2002,9 +2023,11 @@ mod tests {
                 ..export(&dir)
             },
         };
-        assert!(
-            matches!(plan(&request), Err(Error::Refused(_))),
-            "a reference source carries no bundle"
-        );
+        let reference = plan(&request).expect("the reference and bundle have a plan");
+        assert!(reference.body.get("dependencies").is_some());
+        request.dependencies = None;
+        let plain_reference = plan(&request).expect("the reference has a plan");
+        assert!(plain_reference.body.get("dependencies").is_none());
+        assert_ne!(plain_reference.digest, reference.digest);
     }
 }

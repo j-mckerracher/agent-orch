@@ -272,6 +272,8 @@ pub(crate) struct ExecutorConfig {
     /// The cloud run settings a run needs beyond the origin and invoker. Until the daemon sets them, a
     /// cloud task fails before any upload (DPES-882).
     pub(crate) cloud_run: Result<CloudRunSettings, CloudRunSettingsError>,
+    /// Operator permission to send prepared dependency bundles with explicit GitHub reference runs.
+    pub(crate) cloud_reference_dependencies: bool,
     /// The cloud caps in effect (DPES-882).
     pub(crate) cloud_caps: CloudCaps,
     /// Cloud tasks an upload holds (DPES-882), from a dispatch worker or a manual submit. Every clone of
@@ -920,6 +922,8 @@ impl ExecutorConfig {
             cloud_uploads: Arc::default(),
             cloud_dispatch_hold: Arc::default(),
             cloud_run: CloudRunSettings::from_env(),
+            cloud_reference_dependencies: std::env::var_os("AGENT_ORCH_CLOUD_REFERENCE_DEPENDENCIES")
+                .as_deref() == Some(std::ffi::OsStr::new("1")),
             work_pause_gate: Arc::default(),
         }
     }
