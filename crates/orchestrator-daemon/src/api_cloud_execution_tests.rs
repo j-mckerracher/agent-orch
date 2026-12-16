@@ -604,6 +604,70 @@ fn granted_repository() -> (tempfile::TempDir, tempfile::TempDir, DaemonApi) {
 }
 
 #[test]
+fn ordinary_cloud_delivery_does_not_broaden_source_or_publication_authority() {
+    for (delivery, pushed, connected) in [
+        ("LocalReview", true, true),
+        ("LocalReview", false, true),
+        ("LocalReview", true, false),
+        ("PullRequest", true, true),
+    ] {
+        let (repository, _directory, api) = granted_repository();
+        if pushed {
+            let base = Repository::new(repository.path())
+                .unwrap()
+                .resolve_base_ref("HEAD")
+                .unwrap();
+            git(
+                repository.path(),
+                &["update-ref", "refs/remotes/origin/main", &base],
+            );
+        }
+        let mut params = submit_params(Some("cloud"));
+        params["contract"]["delivery"] = json!(delivery);
+        api.submit_task(params).unwrap();
+        let task = api.store.list().unwrap().pop().unwrap();
+        let uploader = Recorder::answering(|| Ok(json!({"run_id": RUN_ID})));
+        let uploader = if connected {
+            uploader.connected()
+        } else {
+            uploader
+        };
+        let result = submit_with(&api, json!({"task_id": task.contract.id}), &uploader);
+        let sent = uploader.sent.borrow();
+
+        match (delivery, pushed, connected) {
+            ("LocalReview", true, true) => {
+                assert_eq!(
+                    result,
+                    Err(cloud_refusal(CloudRefusal::ReviewOnlyGitHubReference))
+                );
+                assert!(sent.is_empty());
+            }
+            ("PullRequest", true, true) => {
+                result.unwrap();
+                let [request] = sent.as_slice() else {
+                    panic!("expected one reference submission");
+                };
+                assert!(matches!(
+                    request.source,
+                    submit::SubmitSource::Reference {
+                        publication: submit::ReferencePublication::NewPullRequest,
+                        ..
+                    }
+                ));
+            }
+            _ => {
+                result.unwrap();
+                let [request] = sent.as_slice() else {
+                    panic!("expected one bundle submission");
+                };
+                assert!(matches!(request.source, submit::SubmitSource::Bundle(_)));
+            }
+        }
+    }
+}
+
+#[test]
 fn a_revoked_grant_cancels_the_queued_task_and_uploads_nothing() {
     let (_repository, _directory, api) = granted_repository();
     api.submit_task(submit_params(Some("cloud"))).unwrap();
@@ -3032,6 +3096,16 @@ mod overflow_placement {
         }
 
         fn queue_task(&self, id: &str, kind: TaskKind, proposed: bool) -> String {
+            self.queue_task_with_delivery(id, kind, proposed, DeliveryPolicy::PullRequest)
+        }
+
+        fn queue_task_with_delivery(
+            &self,
+            id: &str,
+            kind: TaskKind,
+            proposed: bool,
+            delivery: DeliveryPolicy,
+        ) -> String {
             let contract = TaskContract {
                 cloud_overflow: (!proposed).then(consent),
                 id: id.into(),
@@ -3042,7 +3116,7 @@ mod overflow_placement {
                 agent: "codex".into(),
                 dependencies: Vec::new(),
                 verification: VerificationPolicy::None,
-                delivery: DeliveryPolicy::LocalReview,
+                delivery,
                 autonomy: AutonomyPolicy::WorkspaceWrites,
                 max_retries: 0,
                 max_repairs: 0,
@@ -3572,6 +3646,57 @@ mod overflow_placement {
                 || Ok(Answering(answer)),
             )
             .unwrap()
+    }
+
+    #[test]
+    fn review_only_overflow_returns_local_when_its_reference_could_publish() {
+        let overflow = Overflow::new();
+        overflow.push_base();
+        let id = overflow.queue_task_with_delivery(
+            "review-only-overflow",
+            TaskKind::Implement,
+            false,
+            DeliveryPolicy::LocalReview,
+        );
+        overflow.close_gate_until(overflow.start + Duration::from_secs(120));
+        overflow.place(&id);
+
+        let uploader = overflow.submit(&id, || Ok(json!({"run_id": RUN_ID})));
+
+        assert!(uploader.sent.borrow().is_empty());
+        assert!(overflow.placement(&id).is_none());
+        assert_eq!(
+            overflow.api.store.get(&id).unwrap().state,
+            TaskState::Queued
+        );
+    }
+
+    #[test]
+    fn review_only_cloud_first_returns_local_when_its_reference_could_publish() {
+        let rig = Overflow::new();
+        rig.push_base();
+        let id = rig.queue_task_with_delivery(
+            "review-only-cloud-first",
+            TaskKind::Implement,
+            true,
+            DeliveryPolicy::LocalReview,
+        );
+        rig.api
+            .store
+            .update_orchestrator_settings(&SettingsPatch {
+                cloud_first: Some(true),
+                ..SettingsPatch::default()
+            })
+            .unwrap();
+        let empty = BTreeSet::new();
+        let placed = rig.executor.inner().place_cloud_first(&empty, &empty, &empty);
+        assert!(placed.contains(&id));
+
+        let uploader = rig.submit(&id, || Ok(json!({"run_id": RUN_ID})));
+
+        assert!(uploader.sent.borrow().is_empty());
+        assert!(rig.placement(&id).is_none());
+        assert_eq!(rig.api.store.get(&id).unwrap().state, TaskState::Queued);
     }
 
     fn running_placed(name: &str) -> (Overflow, String) {

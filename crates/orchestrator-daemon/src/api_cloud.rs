@@ -798,6 +798,9 @@ pub(super) fn cloud_refusal(refusal: CloudRefusal) -> RpcError {
         CloudRefusal::GithubUnreachable => {
             RpcError::InvalidParamsDetail("github_unreachable".to_owned())
         }
+        CloudRefusal::ReviewOnlyGitHubReference => RpcError::InvalidParamsDetail(
+            "GitHub reference runs for ordinary cloud tasks can open pull requests. Use an already permitted source bundle or run the task locally for review.".to_owned(),
+        ),
         CloudRefusal::RepairBackendUnavailable => {
             RpcError::InvalidParamsDetail("cloud_repair_backend_unavailable".to_owned())
         }
@@ -2063,6 +2066,7 @@ fn refusal_code(refusal: &CloudRefusal) -> &'static str {
         CloudRefusal::GithubAuthorizationExpired => "github_authorization_expired",
         CloudRefusal::GithubSourceOff => "github_source_off",
         CloudRefusal::GithubUnreachable => "github_unreachable",
+        CloudRefusal::ReviewOnlyGitHubReference => "review_only_github_reference",
         CloudRefusal::RepairBackendUnavailable => "cloud_repair_backend_unavailable",
         CloudRefusal::RepairPaused => "cloud_repair_paused",
         CloudRefusal::SignInRequired => SIGN_IN_REQUIRED,
@@ -2497,6 +2501,12 @@ fn run_source<U: Uploader>(
         choice => choice,
     };
     match choice {
+        // Do not substitute a repository upload for an authorized GitHub reference.
+        SourceChoice::Reference if !repair && derived.delivery != DeliveryPolicy::PullRequest => {
+            Err(LaunchFailure::Refused(
+                CloudRefusal::ReviewOnlyGitHubReference,
+            ))
+        }
         SourceChoice::Reference => {
             let tree = match derived.tree.as_deref() {
                 Some(tree) => tree.to_vec(),
@@ -2559,6 +2569,7 @@ struct Derived {
     workflow_correlation: String,
     origin_repository: String,
     publication: submit::ReferencePublication,
+    delivery: DeliveryPolicy,
     managed_assignment: submit::ManagedAssignment,
     /// The home requester an attributed run names, or none when attribution is off (DPES-741).
     requester: Option<String>,
@@ -2691,6 +2702,7 @@ fn derive_submit(
         workflow_correlation: contract.id.clone(),
         origin_repository,
         publication,
+        delivery: contract.delivery,
         managed_assignment,
         requester,
     })
@@ -3339,7 +3351,10 @@ mod tests {
             task_id: "repair".into(),
             workflow_correlation: "repair".into(),
             origin_repository: "octo/demo".into(),
-            publication: submit::ReferencePublication::CandidateOnly { merge_from_sha: None },
+            publication: submit::ReferencePublication::CandidateOnly {
+                merge_from_sha: None,
+            },
+            delivery: DeliveryPolicy::LocalReview,
             managed_assignment: submit::ManagedAssignment {
                 target_branch: "main".into(),
                 delivery_mode: "no-mistakes".into(),

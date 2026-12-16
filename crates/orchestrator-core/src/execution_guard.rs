@@ -67,6 +67,8 @@ pub enum CloudRefusal {
     GithubSourceOff,
     /// GitHub or the controller could not answer the source check. Retryable.
     GithubUnreachable,
+    /// A GitHub reference run for a review-only task would request pull request publication.
+    ReviewOnlyGitHubReference,
     /// The connected GitHub source does not advertise the qualified PR repair backend.
     RepairBackendUnavailable,
     /// The operator disabled Cloud First or autonomous actions while this repair was queued.
