@@ -1,6 +1,6 @@
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { DesktopUpdates } from "./DesktopUpdates";
+import { DesktopUpdateBanner, DesktopUpdateCheck, DesktopUpdatesProvider } from "./DesktopUpdates";
 
 const { invoke } = vi.hoisted(() => ({ invoke: vi.fn() }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke }));
@@ -22,10 +22,24 @@ async function settle() {
   });
 }
 
+function renderUpdates() {
+  render(
+    <DesktopUpdatesProvider>
+      <DesktopUpdateBanner />
+      <section aria-label="Settings">
+        <DesktopUpdateCheck />
+      </section>
+    </DesktopUpdatesProvider>,
+  );
+}
+
 async function mount() {
-  render(<DesktopUpdates />);
+  renderUpdates();
   await settle();
 }
+
+const settings = () => within(screen.getByRole("region", { name: "Settings" }));
+const banner = () => screen.queryByTestId("desktop-updates");
 
 const checkCalls = () => invoke.mock.calls.filter(([command]) => command === "desktop_update_check").length;
 
@@ -46,31 +60,33 @@ describe("DesktopUpdates", () => {
     answer(() => ({ kind: "disabled" }));
     await mount();
     expect(checkCalls()).toBe(1);
-    expect(screen.queryByTestId("desktop-updates")).toBeNull();
+    expect(banner()).toBeNull();
+    expect(settings().queryByRole("button", { name: "Check for updates" })).toBeNull();
   });
 
   it("renders nothing and calls no command outside the desktop app", async () => {
     delete (globalThis as Window).__TAURI_INTERNALS__;
     await mount();
     expect(invoke).not.toHaveBeenCalled();
-    expect(screen.queryByTestId("desktop-updates")).toBeNull();
+    expect(banner()).toBeNull();
+    expect(settings().queryByRole("button", { name: "Check for updates" })).toBeNull();
   });
 
-  it("shows only the manual check when the app is current, then confirms it is up to date", async () => {
+  it("keeps the banner absent when current and confirms a manual check in Settings", async () => {
     answer(() => ({ kind: "current", version: "0.1.28" }));
     await mount();
-    expect(screen.getByRole("status")).toBeEmptyDOMElement();
-    expect(screen.queryByRole("button", { name: INSTALL })).toBeNull();
+    expect(banner()).toBeNull();
 
-    fireEvent.click(screen.getByRole("button", { name: "Check for updates" }));
+    fireEvent.click(settings().getByRole("button", { name: "Check for updates" }));
     await settle();
-    expect(screen.getByRole("status")).toHaveTextContent("MCAO 0.1.28 is up to date.");
+    expect(settings().getByRole("status")).toHaveTextContent("MCAO 0.1.28 is up to date.");
+    expect(banner()).toBeNull();
   });
 
   it("offers the available version with Install and restart and Later", async () => {
     answer(() => ({ kind: "available", version: "0.1.29" }));
     await mount();
-    expect(screen.getByRole("status")).toHaveTextContent("MCAO 0.1.29 is available.");
+    expect(banner()).toHaveTextContent("MCAO 0.1.29 is available.");
     expect(screen.getByRole("button", { name: INSTALL })).toBeEnabled();
     expect(screen.getByRole("button", { name: "Later" })).toBeEnabled();
   });
@@ -81,24 +97,24 @@ describe("DesktopUpdates", () => {
     await mount();
 
     fireEvent.click(screen.getByRole("button", { name: "Later" }));
-    expect(screen.queryByRole("button", { name: INSTALL })).toBeNull();
+    expect(banner()).toBeNull();
 
     await act(async () => {
       await vi.advanceTimersByTimeAsync(THIRTY_MINUTES);
     });
     expect(checkCalls()).toBe(2);
-    expect(screen.queryByRole("button", { name: INSTALL })).toBeNull();
+    expect(banner()).toBeNull();
 
     offered = "0.1.30";
     await act(async () => {
       await vi.advanceTimersByTimeAsync(THIRTY_MINUTES);
     });
-    expect(screen.getByRole("status")).toHaveTextContent("MCAO 0.1.30 is available.");
+    expect(banner()).toHaveTextContent("MCAO 0.1.30 is available.");
 
     fireEvent.click(screen.getByRole("button", { name: "Later" }));
     fireEvent.click(screen.getByRole("button", { name: "Check for updates" }));
     await settle();
-    expect(screen.getByRole("status")).toHaveTextContent("MCAO 0.1.30 is available.");
+    expect(banner()).toHaveTextContent("MCAO 0.1.30 is available.");
   });
 
   it("installs the offered version once and locks the buttons while preparing", async () => {
@@ -113,7 +129,7 @@ describe("DesktopUpdates", () => {
     fireEvent.click(screen.getByRole("button", { name: INSTALL }));
     await settle();
     expect(invoke).toHaveBeenLastCalledWith("desktop_update_install", { version: "0.1.29" });
-    expect(screen.getByRole("status")).toHaveTextContent("Preparing update…");
+    expect(banner()).toHaveTextContent("Preparing update…");
     expect(screen.getByRole("button", { name: INSTALL })).toHaveAttribute("aria-busy", "true");
     for (const name of ["Later", "Check for updates"]) {
       expect(screen.getByRole("button", { name })).toBeDisabled();
@@ -121,23 +137,25 @@ describe("DesktopUpdates", () => {
     finish();
   });
 
-  it("Check for updates shows pending and 'Checking for updates…' until the check answers", async () => {
+  it("shows pending feedback in Settings and clears the offer when the manual check returns current", async () => {
     let finish: (value: unknown) => void = () => undefined;
     invoke.mockImplementation((command: string) =>
       command === "desktop_update_check" && checkCalls() > 1
         ? new Promise((resolve) => (finish = resolve))
-        : Promise.resolve({ kind: "current", version: "0.1.28" }),
+        : Promise.resolve({ kind: "available", version: "0.1.29" }),
     );
     await mount();
 
     fireEvent.click(screen.getByRole("button", { name: "Check for updates" }));
     expect(screen.getByRole("button", { name: "Check for updates" })).toHaveAttribute("aria-busy", "true");
-    expect(screen.getByRole("status")).toHaveTextContent("Checking for updates…");
+    expect(settings().getByRole("status")).toHaveTextContent("Checking for updates…");
+    expect(banner()).toHaveTextContent("MCAO 0.1.29 is available.");
 
     await act(async () => finish({ kind: "current", version: "0.1.28" }));
     await settle();
-    expect(screen.getByRole("status")).toHaveTextContent("MCAO 0.1.28 is up to date.");
+    expect(settings().getByRole("status")).toHaveTextContent("MCAO 0.1.28 is up to date.");
     expect(screen.getByRole("button", { name: "Check for updates" })).not.toHaveAttribute("aria-busy");
+    expect(banner()).toBeNull();
   });
 
   it("keeps the offer and reports a busy daemon without retrying the install", async () => {
@@ -152,7 +170,7 @@ describe("DesktopUpdates", () => {
     expect(screen.getByRole("alert")).toHaveTextContent(
       "Work is still running. Finish it, then try the update again.",
     );
-    expect(screen.getByRole("status")).toHaveTextContent("MCAO 0.1.29 is available.");
+    expect(banner()).toHaveTextContent("MCAO 0.1.29 is available.");
     expect(screen.getByRole("button", { name: INSTALL })).toBeEnabled();
     await act(async () => {
       await vi.advanceTimersByTimeAsync(THIRTY_MINUTES);
@@ -181,16 +199,17 @@ describe("DesktopUpdates", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Check for updates" }));
     await settle();
-    expect(screen.getByRole("alert")).toHaveTextContent(text);
+    expect(settings().getByRole("alert")).toHaveTextContent(text);
     expect(screen.getByRole("button", { name: "Check for updates" })).toBeEnabled();
+    expect(banner()).toBeNull();
   });
 
   it("stays quiet when a background check fails while still offering Check for updates", async () => {
     invoke.mockRejectedValue({ kind: "gh_missing" });
     await mount();
     expect(screen.queryByRole("alert")).toBeNull();
-    expect(screen.getByRole("status")).toBeEmptyDOMElement();
-    expect(screen.getByRole("button", { name: "Check for updates" })).toBeEnabled();
+    expect(banner()).toBeNull();
+    expect(settings().getByRole("button", { name: "Check for updates" })).toBeEnabled();
 
     fireEvent.click(screen.getByRole("button", { name: "Check for updates" }));
     await settle();
@@ -200,7 +219,7 @@ describe("DesktopUpdates", () => {
   it("skips a check while another is running", async () => {
     let resolve: (value: unknown) => void = () => undefined;
     invoke.mockImplementation(() => new Promise((done) => (resolve = done)));
-    render(<DesktopUpdates />);
+    renderUpdates();
     expect(checkCalls()).toBe(1);
 
     await act(async () => {
@@ -228,7 +247,7 @@ describe("DesktopUpdates", () => {
 
   it("clears its timer on unmount", async () => {
     answer(() => ({ kind: "current", version: "0.1.28" }));
-    render(<DesktopUpdates />);
+    renderUpdates();
     await settle();
     expect(vi.getTimerCount()).toBe(1);
 

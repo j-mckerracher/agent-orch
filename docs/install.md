@@ -69,7 +69,7 @@ Get-FileHash <file>
 
 Version 0.1.38 is the first release that can update itself. Install it, or a later release, by hand once. Earlier builds contain no update key and never offer an update.
 
-From then on the app checks GitHub Releases when it starts and every 30 minutes while its window is visible. To check at once, click **Check for updates**. When a newer release exists, the app shows **Install and restart**. The app downloads the update, checks its signature against the key built into the app, replaces itself, and restarts.
+From then on the app checks GitHub Releases when it starts and every 30 minutes while its window is visible. To check at once, open **Settings** and click **Check for updates**. The top banner appears only when there's an update to install. Click **Install and restart** to download it, verify its signature, and restart into the new version.
 
 Updates need:
 

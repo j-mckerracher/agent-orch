@@ -1,5 +1,6 @@
 /** Settings (`#/settings?page=<id>`): the pages in `PAGES` behind a left menu, one shown at a time. Rendered inside the shell's `main` landmark, so it adds none. */
 import { useId, useState, type KeyboardEvent } from "react";
+import { DesktopUpdateCheck } from "../../DesktopUpdates";
 import { useServices, useStore } from "../../services";
 import { Badge } from "../../theme";
 import { SettingsPage } from "./pageSave";
@@ -32,6 +33,7 @@ export function SettingsView() {
       <header className="settings-head">
         <h1>Settings</h1>
         {!model.live && <Badge tone="placeholder">Fixture data</Badge>}
+        <DesktopUpdateCheck />
       </header>
       <div className="settings-layout">
         <div className="settings-menu">

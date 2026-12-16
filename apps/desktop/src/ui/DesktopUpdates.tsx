@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { insideTauri } from "../native/tauriConnector";
 import { Button } from "./theme";
 import "./DesktopUpdates.css";
@@ -44,7 +44,6 @@ const ERROR_TEXT: Record<UpdateErrorKind, string> = {
   unknown: "The update failed. Try again.",
 };
 
-/** One value for everything the row can show; the offered or running version travels with its state. */
 type UpdateState =
   | { kind: "idle" }
   | { kind: "disabled" }
@@ -78,7 +77,19 @@ function parseErrorKind(value: unknown): UpdateErrorKind {
   return ERROR_KINDS.find((known) => known === kind) ?? "unknown";
 }
 
-export function DesktopUpdates() {
+interface DesktopUpdateControls {
+  native: boolean;
+  state: UpdateState;
+  dismissed: string | null;
+  checking: boolean;
+  check: (manual: boolean) => Promise<void>;
+  install: (version: string) => Promise<void>;
+  dismiss: (version: string) => void;
+}
+
+const DesktopUpdatesContext = createContext<DesktopUpdateControls | null>(null);
+
+export function DesktopUpdatesProvider({ children }: { children: ReactNode }) {
   const native = isNativeHost();
   const [state, setState] = useState<UpdateState>({ kind: "idle" });
   // The one version the user postponed; a newer offer or a manual check shows it again.
@@ -155,43 +166,58 @@ export function DesktopUpdates() {
     }
   };
 
-  if (!native || state.kind === "idle" || state.kind === "disabled") return null;
-
-  const installing = state.kind === "installing";
-  const offer = state.kind === "available" && state.version !== dismissed ? state : null;
-  const shown = offer ?? (state.kind === "installing" ? state : null);
-  const error = state.kind === "failed" ? state.error : offer?.error;
-  const message = shown
-    ? installing
-      ? "Preparing update…"
-      : `MCAO ${shown.version} is available.`
-    : state.kind === "current" && state.announce
-      ? `MCAO ${state.version} is up to date.`
-      : null;
+  const dismiss = (version: string) => {
+    setDismissed(version);
+    setState({ kind: "available", version });
+  };
 
   return (
+    <DesktopUpdatesContext.Provider value={{ native, state, dismissed, checking, check, install, dismiss }}>
+      {children}
+    </DesktopUpdatesContext.Provider>
+  );
+}
+
+export function DesktopUpdateBanner() {
+  const updates = useContext(DesktopUpdatesContext);
+  if (!updates?.native) return null;
+
+  const { state, dismissed, checking, install, dismiss } = updates;
+  if (state.kind !== "installing" && (state.kind !== "available" || state.version === dismissed)) return null;
+
+  const installing = state.kind === "installing";
+  return (
     <div className="strip update-strip" data-testid="desktop-updates">
-      <p role="status">{checking ? "Checking for updates…" : message}</p>
-      {shown && (
-        <>
-          <Button variant="primary" pending={installing} onClick={() => void install(shown.version)}>
-            Install and restart
-          </Button>
-          <Button
-            disabled={installing}
-            onClick={() => {
-              setDismissed(shown.version);
-              setState({ kind: "available", version: shown.version });
-            }}
-          >
-            Later
-          </Button>
-        </>
-      )}
-      <Button pending={checking} disabled={installing} onClick={() => void check(true)}>
+      <p role="status">{installing ? "Preparing update…" : `MCAO ${state.version} is available.`}</p>
+      <Button variant="primary" pending={installing} disabled={checking} onClick={() => void install(state.version)}>
+        Install and restart
+      </Button>
+      <Button disabled={installing} onClick={() => dismiss(state.version)}>
+        Later
+      </Button>
+      {state.kind === "available" && state.error && <p role="alert">{ERROR_TEXT[state.error]}</p>}
+    </div>
+  );
+}
+
+export function DesktopUpdateCheck() {
+  const updates = useContext(DesktopUpdatesContext);
+  if (!updates?.native) return null;
+
+  const { state, checking, check } = updates;
+  if (state.kind === "idle" || state.kind === "disabled") return null;
+
+  return (
+    <>
+      <Button pending={checking} disabled={state.kind === "installing"} onClick={() => void check(true)}>
         Check for updates
       </Button>
-      {error && <p role="alert">{ERROR_TEXT[error]}</p>}
-    </div>
+      <span role="status">
+        {checking
+          ? "Checking for updates…"
+          : state.kind === "current" && state.announce && `MCAO ${state.version} is up to date.`}
+      </span>
+      {state.kind === "failed" && <p role="alert">{ERROR_TEXT[state.error]}</p>}
+    </>
   );
 }

@@ -1,7 +1,7 @@
 import { useEffect, type ReactNode } from "react";
 import { CloudSignInBanner } from "./ui/CloudSignInBanner";
 import { ConnectionStrip } from "./ui/ConnectionStrip";
-import { DesktopUpdates } from "./ui/DesktopUpdates";
+import { DesktopUpdateBanner, DesktopUpdatesProvider } from "./ui/DesktopUpdates";
 import { ProjectDetail } from "./ui/ProjectDetail";
 import { ProjectList } from "./ui/ProjectList";
 import { FixtureTaskDetail, TaskDetail } from "./ui/TaskDetail";
@@ -81,7 +81,7 @@ function ShellHost({
         <>
           <ConnectionStrip />
           <CloudSignInBanner />
-          <DesktopUpdates />
+          <DesktopUpdateBanner />
         </>
       }
       slots={slots}
@@ -113,7 +113,9 @@ export function App({ services, shellSlots, globalViews = {}, platform }: AppPro
   }, [services]);
   return (
     <ServicesProvider services={services}>
-      <ShellHost shellSlots={shellSlots} globalViews={globalViews} platform={platform} />
+      <DesktopUpdatesProvider>
+        <ShellHost shellSlots={shellSlots} globalViews={globalViews} platform={platform} />
+      </DesktopUpdatesProvider>
     </ServicesProvider>
   );
 }
