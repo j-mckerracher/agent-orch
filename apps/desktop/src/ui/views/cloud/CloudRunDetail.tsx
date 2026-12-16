@@ -9,7 +9,7 @@ import { useGate, useServices, useStore } from "../../services";
 import { Button } from "../../theme";
 import { WsTabs } from "../workstreams/WsTabs";
 import { cloudFailureText } from "./cloudFailure";
-import { cloudStateText, type VisibleCloudRow } from "./model";
+import { cloudStateText, taskLabels, type VisibleCloudRow } from "./model";
 import { cloudHeartbeatDelayed, isTerminalRunState, readCloudView, type ReadCloudStatus, type RemoteCloudRun } from "./useCloudStatus";
 
 const UNAVAILABLE = "Unavailable";
@@ -31,6 +31,7 @@ export function CloudRunDetail({ row, now, readStatus, acceptStatus }: {
   const [activity, setActivity] = useState<{ key: string; events: RecentTaskEventWire[] } | null>(null);
   const [evidence, setEvidence] = useState<{ key: string; value: ReviewEvidenceWire | null } | null>(null);
   const { task, runId, approval, observation } = row;
+  const labels = taskLabels(row);
   const taskId = task?.contract.id;
   const approvalId = approval?.id;
   const session = task ? latestSession(task, snapshot.taskSessions[task.contract.id]?.data ?? null) : null;
@@ -45,6 +46,7 @@ export function CloudRunDetail({ row, now, readStatus, acceptStatus }: {
   let taskAttempt = 0;
   for (const attempt of task?.attempts ?? []) taskAttempt = Math.max(taskAttempt, attempt.attempt_number);
   const evidenceWire = canReadEvidence && evidence?.key === key ? evidence.value : null;
+  const verificationLabel = evidenceWire?.state === "stale" ? "Evidence stale" : labels.verification;
   const receipt = evidenceWire?.attempts?.find((attempt) => attempt.session_id === sessionId);
   const inputTokens = receipt?.usage.input_tokens ?? null;
   const outputTokens = receipt?.usage.output_tokens ?? null;
@@ -136,7 +138,11 @@ export function CloudRunDetail({ row, now, readStatus, acceptStatus }: {
       <header>
         <p className="cloud-eyebrow">Run details</p>
         <h2>{row.title}</h2>
-        <p>{row.repository ?? "Repository unavailable"} · {cloudStateText(row.state, row.queuedTask)}</p>
+        <p>{row.repository ?? "Repository unavailable"}</p>
+        <p>Cloud execution · {cloudStateText(row.state, row.queuedTask)}</p>
+        <p>Task · {labels.task}</p>
+        <p>Verification · {verificationLabel}</p>
+        {row.state === "succeeded" && <p>Check the candidate against the assignment before accepting it.</p>}
       </header>
       <WsTabs label="Cloud run details" tabs={[
         {
@@ -216,12 +222,17 @@ function eventText(kind: string): string {
 function Evidence({ wire }: { wire: ReviewEvidenceWire | null }) {
   if (wire === null || wire.state === "missing") return <p className="cloud-muted">Verification evidence unavailable.</p>;
   const checks = wire.verification.filter((run) => run.matches_candidate);
+  const snapshot = wire.snapshot;
+  const noFileChanges = wire.state === "current" && snapshot?.diff_state === "complete"
+    && snapshot.candidate_commit === wire.candidate.commit && !snapshot.files_truncated && snapshot.files.length === 0;
   return (
     <>
       {wire.state === "stale" && <p>Verification evidence is stale.</p>}
+      {noFileChanges && <p>The candidate contains no file changes.</p>}
       <dl className="cloud-facts">
         <dt>Candidate commit</dt>
         <dd>{wire.candidate.commit === null ? UNAVAILABLE : <code>{wire.candidate.commit}</code>}</dd>
+        {wire.state === "current" && <><dt>Candidate review</dt><dd>{cloudStateText(wire.review_state)}</dd></>}
         <dt>Verification</dt>
         <dd>{checks.length === 0 ? UNAVAILABLE : checks.map(({ id, status }) => (
           <div key={id}>

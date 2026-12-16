@@ -109,7 +109,7 @@ export function CloudAgentsView() {
               <thead>
                 <tr>
                   <th scope="col">Task / repository</th>
-                  <th scope="col">Cloud run</th>
+                  <th scope="col">Cloud execution</th>
                   <th scope="col">Task / verification</th>
                   <th scope="col">Last seen</th>
                 </tr>

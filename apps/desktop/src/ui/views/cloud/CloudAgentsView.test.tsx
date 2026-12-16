@@ -253,9 +253,56 @@ describe("Cloud Agents", () => {
     });
     await user.click(details.getByRole("button", { name: "Refresh status" }));
     expect(await details.findByText("State: succeeded.")).toBeInTheDocument();
+    expect(within(table).getByRole("columnheader", { name: "Cloud execution" })).toBeInTheDocument();
     expect(within(table).getByText("Succeeded")).toBeInTheDocument();
     expect(within(table).getByText("Waiting for local update")).toBeInTheDocument();
+    expect(details.getByText("Cloud execution · Succeeded")).toBeInTheDocument();
+    expect(details.getByText("Task · Waiting for local update")).toBeInTheDocument();
+    expect(details.getByText("Verification · Evidence unavailable")).toBeInTheDocument();
     expect(details.queryByRole("button", { name: "Cancel run" })).not.toBeInTheDocument();
+  });
+
+  it.each([
+    { state: "current", truncated: false, noChanges: true },
+    { state: "current", truncated: true, noChanges: false },
+    { state: "stale", truncated: false, noChanges: false },
+  ])("reports no changes only from a complete current candidate snapshot ($state, truncated $truncated)", async ({
+    state, truncated, noChanges,
+  }) => {
+    const fake = statusFake();
+    fake.tasks = [mkTask("cloud-task", "/code/agent-repo", {
+      contract: { execution_target: "cloud" },
+      state: "Verifying",
+      cloud_run: { run_id: RUN, started_at: null, outcome_unknown: false, orchestrator: "Global orchestrator" },
+    })];
+    fake.stub("cloud.status", { run: { run_id: RUN, state: "succeeded" }, result_available: true });
+    fake.stub("review.evidence", {
+      state,
+      review_state: "awaiting_decision",
+      candidate: { commit: "candidate-sha" },
+      verification: [],
+      snapshot: {
+        candidate_commit: "candidate-sha",
+        files: [],
+        files_truncated: truncated,
+        diff_state: "complete",
+      },
+    });
+
+    const user = await openAgents(fake);
+    await user.click(screen.getByRole("tab", { name: "Evidence" }));
+    expect(await screen.findByText("candidate-sha")).toBeInTheDocument();
+    if (state === "stale") {
+      expect(screen.getByText("Verification · Evidence stale")).toBeInTheDocument();
+      expect(screen.queryByText("Candidate review", { selector: "dt" })).not.toBeInTheDocument();
+    } else {
+      expect(screen.getByText("Awaiting decision", { selector: "dd" })).toBeInTheDocument();
+    }
+    if (noChanges) {
+      expect(screen.getByText("The candidate contains no file changes.")).toBeInTheDocument();
+    } else {
+      expect(screen.queryByText("The candidate contains no file changes.")).not.toBeInTheDocument();
+    }
   });
 
   it("combines managed and opened runs, searches by repository or run id, and hands approval to Inbox", async () => {
