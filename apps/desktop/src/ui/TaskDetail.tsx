@@ -2,7 +2,7 @@
 import { useEffect, useState } from "react";
 import { timelineKey } from "../daemon/appData";
 import { APPROVER_REQUIRED_NOTICE, asDaemonError, attemptFailureText } from "../daemon/errors";
-import type { TaskRecord } from "../daemon/types";
+import { taskDisplayTitle, type TaskRecord } from "../daemon/types";
 import type { SimulatedReceipt, TaskRef } from "../sources/types";
 import { ActionStatus, type Outcome, useAction } from "./action";
 import { Crumbs } from "./ConnectionStrip";
@@ -316,12 +316,13 @@ function TaskView({ projectId, taskId, questionId, record }: { projectId: string
     ...(!archiveUnsupported && finished && gate.can("tasks") && !archived ? [{ label: "Archive", onSelect: archiveTask }] : []),
   ];
   const conflict = archiveConflict && finished;
+  const title = taskDisplayTitle(record.contract);
 
   return (
     <div>
       <header className="pt-head">
         <div className="pt-title-row">
-          <h1>{record.contract.objective}</h1>
+          <h1>{title}</h1>
           <span data-testid="task-state">
             {awaitingReview ? <Pill tone="warn">Awaiting review</Pill> : <StateText state={record.state} />}
           </span>
@@ -511,6 +512,12 @@ function TaskView({ projectId, taskId, questionId, record }: { projectId: string
           <dl className="ps-facts">
             <dt>ID</dt>
             <dd><code>{record.contract.id}</code></dd>
+            {record.contract.objective !== title && (
+              <>
+                <dt>Objective</dt>
+                <dd>{record.contract.objective}</dd>
+              </>
+            )}
             <dt>State</dt>
             <dd>{taskStateLabel(record.state, record.waiting_on)}</dd>
             <dt>Version</dt>

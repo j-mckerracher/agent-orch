@@ -108,6 +108,21 @@ describe("S3 task list", () => {
     expect(await screen.findByTestId("task-state")).toHaveTextContent("Queued");
   });
 
+  it("displays contract.title in the task list with objective fallback", async () => {
+    const title = "Add a clamp helper";
+    const objective = "Add an exported clamp(value, min, max) function to src/calc.js with three tests.";
+    const fake = seeded();
+    fake.tasks = [
+      mkTask("t-titled", REPO, { contract: { title, objective } }),
+      mkTask("t-plain", REPO, { contract: { objective: "Plain objective" } }),
+    ];
+    await mount(fake, { route: tasksRoute() });
+    const table = await screen.findByRole("table", { name: "Tasks" });
+    const titledLink = within(table).getByRole("link", { name: title });
+    expect(titledLink).toHaveAttribute("title", objective);
+    expect(within(table).getByRole("link", { name: "Plain objective" })).toBeInTheDocument();
+  });
+
   it("keeps the execution preview separate and labeled as placeholder data", async () => {
     await mount(seeded(), { route: tasksRoute() });
     const section = await screen.findByRole("region", { name: "Execution preview (placeholder)" });
@@ -505,6 +520,18 @@ describe("S4 task and session detail", () => {
     expect(technical).toHaveTextContent("t-q");
     // The task id is not part of the default view.
     expect(within(screen.getByRole("tablist", { name: "Task views" }).parentElement!).queryByText("t-q")).not.toBeInTheDocument();
+  });
+
+  it("displays contract.title as the heading and exposes the full objective under Technical details", async () => {
+    const title = "Add a clamp helper";
+    const objective = "Add an exported clamp(value, min, max) function to src/calc.js with three tests.";
+    const fake = seeded();
+    fake.tasks = [mkTask("t-titled", REPO, { contract: { title, objective } })];
+    await mount(fake, { route: taskRoute("t-titled") });
+    expect(await screen.findByRole("heading", { level: 1, name: title })).toBeInTheDocument();
+    const summary = screen.getByRole("region", { name: "Task summary" });
+    expect(within(summary).getByText("Objective")).toBeInTheDocument();
+    expect(within(summary).getByText(objective)).toBeInTheDocument();
   });
 
   it("shows the Retry primary action for a failed task and no Cancel", async () => {

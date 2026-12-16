@@ -3,7 +3,7 @@ import { FILTER_LABELS, taskBucket } from "./format";
 import type { TaskFilter } from "./router";
 import { agentDisplayName } from "../daemon/agentDisplayNames";
 import { placementOfTask, type Placement } from "../daemon/placement";
-import type { TaskRecord } from "../daemon/types";
+import { taskDisplayTitle, type TaskRecord } from "../daemon/types";
 import { PlacementNote } from "./PlacementNote";
 import { QueueWaitNote, useQueueRows } from "./QueueWaitNote";
 import { TaskPermissionBadge, ToolsNotice } from "./TaskPermission";
@@ -80,7 +80,12 @@ export function TaskList({ projectId, filter }: { projectId: string; filter: Tas
                     return (
                       <tr key={task.contract.id}>
                         <td>
-                          <NavLink to={{ name: "task", projectId, taskId: task.contract.id }}>{task.contract.objective}</NavLink>
+                          <NavLink
+                            to={{ name: "task", projectId, taskId: task.contract.id }}
+                            title={task.contract.objective}
+                          >
+                            {taskDisplayTitle(task.contract)}
+                          </NavLink>
                         </td>
                         <td>
                           {taskBucket(task, approvalList) === "review" ? <Pill tone="warn">Awaiting review</Pill> : <StateText state={task.state} />}

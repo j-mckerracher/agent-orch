@@ -11,6 +11,7 @@ export function NavLink({
   to,
   current = false,
   className,
+  title,
   "data-testid": testId,
   "aria-label": ariaLabel,
   "aria-keyshortcuts": ariaKeyShortcuts,
@@ -20,6 +21,7 @@ export function NavLink({
   /** `true`/`"page"` renders `aria-current="page"`; `"true"` marks an ancestor of the current page. */
   current?: boolean | "page" | "true";
   className?: string;
+  title?: string;
   "data-testid"?: string;
   "aria-label"?: string;
   "aria-keyshortcuts"?: string;
@@ -30,6 +32,7 @@ export function NavLink({
     <a
       href={formatRoute(to)}
       className={className}
+      title={title}
       data-testid={testId}
       aria-label={ariaLabel}
       aria-keyshortcuts={ariaKeyShortcuts}
