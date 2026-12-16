@@ -3,7 +3,7 @@
 // followed it) exists nowhere but here. A global view that remounts when the user
 // navigates away and back shares one session, keyed by the daemon connection, so an
 // approved-but-undelivered candidate stays reachable.
-import type { Approval, DeliveryResult } from "../daemon/types";
+import type { Approval, DeliveryResult, ResolveDecision } from "../daemon/types";
 import type { DaemonErrorKind } from "../daemon/errors";
 
 export type MutationView<T> =
@@ -16,12 +16,17 @@ export interface Mutations {
   delivery?: MutationView<DeliveryResult>;
 }
 
+type CandidateCheckDecision =
+  | { phase: "sending" | "unknown"; approval: Approval; decision: ResolveDecision; key: string }
+  | { phase: "resolved"; approval: Approval };
+
 export interface SessionState {
   /** Approvals this client resolved; the daemon no longer lists them. */
   resolved: Readonly<Record<string, Approval>>;
   /** Approvals with a decision whose outcome is not settled, by approval id, so a lost reply cannot hide them. */
   unsettled: Readonly<Record<string, Approval>>;
   mutations: Readonly<Record<string, Mutations>>;
+  candidateChecks: Readonly<Record<string, CandidateCheckDecision | undefined>>;
 }
 
 export interface ReviewSession {
@@ -35,7 +40,7 @@ export interface ReviewSession {
 }
 
 export function createReviewSession(): ReviewSession {
-  let state: SessionState = { resolved: {}, unsettled: {}, mutations: {} };
+  let state: SessionState = { resolved: {}, unsettled: {}, mutations: {}, candidateChecks: {} };
   const listeners = new Set<() => void>();
   const session: ReviewSession = {
     state: () => state,

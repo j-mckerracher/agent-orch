@@ -136,7 +136,7 @@ A task that Succeeded, Failed, VerificationFailed, or Canceled can be archived. 
 
 Open the task to see attempts, sessions, and the timeline. Click Review candidate when the task has a pending approval. A Failed or VerificationFailed task can be retried from its page.
 
-For a **Cloud candidate check**, open **Review details** in the Review queue. It shows the task objective, cloud run, pinned base and candidate, changed files, and diff when available. The configured commands are not test results. The request is for permission to run local checks against that commit, not to publish or merge it. Opening the details runs no checks and does not decide the request.
+For a **Cloud candidate check**, open **Review details** in the Review queue. It shows the task objective, cloud run, pinned base and candidate, changed files, and diff when available. The configured commands are not test results. **Allow local verification** grants permission to run those checks against the pinned commit. It does not publish, merge, or mark the work verified. **Reject candidate** cancels the task without running those checks. Opening the details alone does neither. After the daemon confirms your decision, the card moves to **Resolved** for this Review session.
 
 ## Conversation
 

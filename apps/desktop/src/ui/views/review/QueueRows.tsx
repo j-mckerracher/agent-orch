@@ -2,6 +2,7 @@
 // thing to do next: a proposed action or a question is decided in the row; a candidate opens its own page.
 import { useId, useMemo, useRef, useState, type ReactNode } from "react";
 import type { ReviewClient } from "../../../review/client";
+import type { ReviewSession } from "../../../review/reviewSession";
 import type { ActionProposal, ConversationTarget, UndeclaredRepository } from "../../../sources/surfaces/types";
 import { asDaemonError } from "../../../daemon/errors";
 import { basename } from "../../format";
@@ -42,6 +43,8 @@ import type { PullsModel } from "./usePulls";
 export interface RowEnv {
   fixture: boolean;
   client: ReviewClient;
+  session: ReviewSession;
+  refreshApprovals: () => void;
   names: WorkstreamNames;
   /** The parent's id by the id of each sub-workstream, so a row can name where in the tree it came from. */
   parents: ReadonlyMap<string, string>;
@@ -591,6 +594,15 @@ function OtherApprovalRow({ item, env }: { item: Extract<QueueItem, { source: "d
   const taskId = approval.action.task_id;
   const candidateCheck = approval.action.kind.type === "candidate_check";
   const taskTitle = candidateCheck ? env.taskTitle(taskId) : null;
+  const pending = approval.state.state === "requested";
+  const status = candidateCheck
+    ? {
+        requested: "Waiting for permission to run local checks",
+        approved: "Local verification approved",
+        rejected: "Candidate rejected",
+        superseded: "Approval superseded",
+      }[approval.state.state]
+    : "Cannot be decided in this app";
   return (
     <Row
       item={item}
@@ -598,15 +610,25 @@ function OtherApprovalRow({ item, env }: { item: Extract<QueueItem, { source: "d
       title={candidateCheck
         ? `Cloud candidate check${taskTitle === null ? "" : `: ${taskTitle}`}`
         : `${KIND_LABEL[approvalKind(approval)] ?? approvalKind(approval)} for task ${taskId}`}
-      sub={[projectName(item.projectId), candidateCheck ? "Waiting for permission to run local checks" : "Cannot be decided in this app"].filter(Boolean).join(" · ")}
-      actions={
+      sub={[projectName(item.projectId), status].filter(Boolean).join(" · ")}
+      actions={pending && (
         <>
           {item.hold === null && env.holds.supported && <HoldControl taskId={taskId} holds={env.holds} onStart={() => env.start(item.key)} />}
           <Release item={item} env={env} label={`task ${taskId}`} />
         </>
-      }
+      )}
     >
-      {candidateCheck && <CandidateCheckDetails approval={approval} client={env.client} />}
+      {candidateCheck && (
+        <CandidateCheckDetails
+          approval={approval}
+          client={env.client}
+          session={env.session}
+          onResolved={(restoreFocus) => {
+            if (restoreFocus) env.focusQueue();
+            env.refreshApprovals();
+          }}
+        />
+      )}
     </Row>
   );
 }

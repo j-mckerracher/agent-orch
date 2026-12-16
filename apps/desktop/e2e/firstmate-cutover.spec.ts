@@ -98,6 +98,72 @@ test("review explains a cloud candidate check and shows its pinned changes", asy
   expect(overflow).toBeLessThanOrEqual(1);
 });
 
+for (const [action, receipt] of [
+  ["Allow local verification", "Local verification approved"],
+  ["Reject candidate", "Candidate rejected"],
+] as const) {
+  test(`review records the cloud candidate decision: ${action}`, async ({ page }) => {
+    await page.goto("/?fixture=1&evidence=candidate-check#/review");
+    const approval = page.getByRole("listitem").filter({ hasText: "Cloud candidate check" });
+    await approval.getByText("Review details", { exact: true }).click();
+    await expect(approval).toContainText("cargo test --locked");
+    const control = approval.getByRole("button", { name: action, exact: true });
+    await control.focus();
+    await control.press("Enter");
+    await expect(approval).toHaveCount(0);
+    await expect(page.getByRole("tab", { name: /Needs you/ })).toBeFocused();
+    await page.getByRole("tab", { name: "Resolved" }).click();
+    await expect(approval).toContainText(receipt);
+    await expect(approval.getByRole("button", { name: action, exact: true })).toHaveCount(0);
+  });
+}
+
+test("review keeps a cloud check reachable after the daemon records the decision but loses its reply", async ({ page }) => {
+  const now = Date.now();
+  await page.clock.install({ time: now });
+  await page.clock.pauseAt(now + 10_000);
+  await page.goto("/?fixture=1&evidence=candidate-check-lost-reply#/review");
+  const approval = page.getByRole("listitem").filter({ hasText: "Cloud candidate check" });
+  const details = approval.getByText("Review details", { exact: true });
+  const allow = approval.getByRole("button", { name: "Allow local verification", exact: true });
+  await details.click();
+  await expect(allow).toBeEnabled();
+  await allow.focus();
+  await allow.press("Enter");
+  await expect(allow).toHaveAttribute("aria-busy", "true");
+  await expect(allow).toBeFocused();
+  await page.clock.fastForward(250);
+  await expect(approval.getByRole("alert")).toContainText("Retry the same decision");
+  await expect(allow).toBeFocused();
+  await page.getByRole("button", { name: "Refresh", exact: true }).click();
+  await details.click();
+  await details.click();
+  await expect(approval.getByRole("button", { name: "Reject candidate", exact: true })).toBeDisabled();
+  await allow.click();
+  await expect(allow).toHaveAttribute("aria-busy", "true");
+  await page.clock.fastForward(250);
+  await page.getByRole("tab", { name: "Resolved" }).click();
+  await expect(approval).toContainText("Local verification approved");
+});
+
+test("review shows evidence without enabling cloud check decisions for a read-only session", async ({ page }) => {
+  await page.goto("/?fixture=1&evidence=candidate-check-read-only#/review");
+  const approval = page.getByRole("listitem").filter({ hasText: "Cloud candidate check" });
+  await approval.getByText("Review details", { exact: true }).click();
+  await expect(approval).toContainText("cargo test --locked");
+  await expect(approval.getByRole("button", { name: "Allow local verification", exact: true })).toBeDisabled();
+  await expect(approval.getByRole("button", { name: "Reject candidate", exact: true })).toBeDisabled();
+  await expect(approval.getByRole("status")).toContainText("cannot approve or reject for it");
+});
+
+test("review refuses to authorize a cloud candidate whose task was cancelled", async ({ page }) => {
+  await page.goto("/?fixture=1&evidence=candidate-check-stale#/review");
+  const approval = page.getByRole("listitem").filter({ hasText: "Cloud candidate check" });
+  await approval.getByText("Review details", { exact: true }).click();
+  await approval.getByRole("button", { name: "Allow local verification", exact: true }).click();
+  await expect(approval.getByRole("alert")).toContainText("The candidate or its evidence changed.");
+});
+
 test("review lets keyboard users scroll a long changed-file list", async ({ page }) => {
   await page.goto("/?fixture=1&evidence=candidate-check-many-files#/review");
   const approval = page.getByRole("listitem").filter({ hasText: "Cloud candidate check" });

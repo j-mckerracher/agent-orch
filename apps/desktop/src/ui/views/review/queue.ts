@@ -38,7 +38,7 @@ interface Base {
 export type QueueItem =
   /** A proposed action from the orchestrator: decided inline. */
   | (Base & { type: "approval"; source: "proposal"; proposal: ProposalItem })
-  /** A pending approval of a kind this app cannot decide; it is listed so none is silently dropped. */
+  /** A cloud check or other non-delivery daemon approval. */
   | (Base & { type: "approval"; source: "daemon"; approval: Approval })
   | (Base & { type: "question"; tab: "needs" | "held"; question: QuestionItem })
   | (Base & { type: "question"; tab: "resolved"; question: AnsweredQuestion })
@@ -53,7 +53,7 @@ export interface QueueInput {
   /** Pending approvals of a delivery kind, and the decisions this session already made. */
   candidates: readonly Approval[];
   resolved: readonly Approval[];
-  /** Pending approvals of any other kind. */
+  /** Other approvals, including cloud check decisions made in this session. */
   other: readonly Approval[];
   pulls: readonly PullItem[];
   holds: readonly HoldItem[];
@@ -152,7 +152,9 @@ export function buildQueue(input: QueueInput): QueueItem[] {
       key: `approval:${approval.id}`,
       projectId: projectOfTask(approval.action.task_id),
       approval,
-      ...pendingApproval(approval),
+      ...(approval.state.state === "requested"
+        ? pendingApproval(approval)
+        : { tab: "resolved", hold: null, heldUntil: null }),
     });
   }
   for (const pull of input.pulls) {

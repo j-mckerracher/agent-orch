@@ -15,12 +15,17 @@ export function createFixtureDaemonClient(scenario?: string): ReviewClient {
     action: { ...approvals[0].action, kind: { type: "candidate_check" } },
     state: { state: "requested" },
   };
+  const base = "2222222222222222222222222222222222222222";
+  const run = "fixture-run";
   const manyFiles = scenario === "candidate-check-many-files";
-  const candidateCheck = scenario === "candidate-check" || manyFiles;
+  const lostReply = scenario === "candidate-check-lost-reply";
+  const readOnly = scenario === "candidate-check-read-only";
+  const stale = scenario === "candidate-check-stale";
+  const candidateCheck = scenario === "candidate-check" || manyFiles || lostReply || readOnly || stale;
   if (candidateCheck) approvals.splice(0, approvals.length, cloudCheck);
   const tasks = demo.tasks as unknown as TaskRecord[];
   const receipts = new Map<string, unknown>();
-  const connection: ReviewConnection = { status: "connected", historyIncomplete: false, approver: true };
+  const connection: ReviewConnection = { status: "connected", historyIncomplete: false, approver: !readOnly };
 
   function call(method: string, params: Record<string, unknown> = {}): unknown {
     switch (method) {
@@ -29,10 +34,16 @@ export function createFixtureDaemonClient(scenario?: string): ReviewClient {
       case "tasks.get": {
         const task = tasks.find((t) => t.contract.id === params.task_id);
         if (!task) throw new DaemonError("not-found", "task not found", -32010);
-        return task;
+        return candidateCheck ? {
+          ...task,
+          state: stale ? "Cancelled" : "Verifying",
+          assignment: { base_commit: base },
+          cloud_run: { run_id: run },
+          attempts: [{ state: "CandidateReady" }],
+        } : task;
       }
       case "approvals.list":
-        return approvals.filter((a) => a.state.state === "requested");
+        return structuredClone(approvals.filter((a) => a.state.state === "requested"));
       case "review.evidence":
         if (!candidateCheck || params.approval_id !== cloudCheck.id || params.task_id !== cloudCheck.action.task_id) {
           throw new DaemonError("not-found", "approval not found", -32010);
@@ -40,18 +51,20 @@ export function createFixtureDaemonClient(scenario?: string): ReviewClient {
         return {
           approval: {
             id: cloudCheck.id,
+            kind: "candidate_check",
+            task_id: cloudCheck.action.task_id,
             candidate_commit: cloudCheck.action.candidate_commit,
             state: cloudCheck.state.state,
           },
           candidate_check: {
             objective: "Keep the greeting polite",
             branch: "cloud-review/fixture-run-a1",
-            run_id: "fixture-run",
-            base_commit: "2222222222222222222222222222222222222222",
+            run_id: run,
+            base_commit: base,
             verification: { Commands: { commands: [["cargo", "test", "--locked"]] } },
           },
           snapshot: {
-            base_commit: "2222222222222222222222222222222222222222",
+            base_commit: base,
             candidate_commit: cloudCheck.action.candidate_commit,
             files: manyFiles
               ? Array.from({ length: 60 }, (_, index) => `src/generated-${index}.ts`)
@@ -62,6 +75,7 @@ export function createFixtureDaemonClient(scenario?: string): ReviewClient {
           },
         };
       case "approvals.resolve": {
+        if (!connection.approver) throw new DaemonError("forbidden", "approver required");
         const key = String(params.idempotency_key);
         if (receipts.has(key)) return receipts.get(key);
         const approval = approvals.find((a) => a.id === params.approval_id);
@@ -73,6 +87,7 @@ export function createFixtureDaemonClient(scenario?: string): ReviewClient {
             : { state: "rejected" };
         const receipt = structuredClone(approval);
         receipts.set(key, receipt);
+        if (lostReply) throw new DaemonError("timeout", "the reply was lost");
         return receipt;
       }
       case "workspaces.diff": {
@@ -97,6 +112,9 @@ export function createFixtureDaemonClient(scenario?: string): ReviewClient {
   return {
     provenance: "fixture",
     async call<T>(method: string, params?: Record<string, unknown>) {
+      if (lostReply && method === "approvals.resolve") {
+        await new Promise<void>((resolve) => setTimeout(resolve, 250));
+      }
       return call(method, params) as T;
     },
     connection: () => connection,

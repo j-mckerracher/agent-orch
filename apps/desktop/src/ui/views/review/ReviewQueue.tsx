@@ -1,7 +1,7 @@
 // The Review queue (#/review): one list of everything that needs the user, newest first. A chip marks each item
 // Approval, Question, Candidate or PR. Three tabs split it into Needs you, Held and Resolved; a project filter and a
 // type filter narrow it. Simple items are decided in their row; a candidate opens its own page.
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { taskDisplayTitle } from "../../../daemon/types";
 import type { ReviewClient } from "../../../review/client";
 import type { ReviewSession } from "../../../review/reviewSession";
@@ -74,6 +74,7 @@ export function ReviewQueue({ client, session, projectId }: { client: ReviewClie
   const approvalIds = approvals.data?.map((item) => item.id).join(",") ?? "";
   const pendingIds = proposals.data?.map((item) => item.id).join(",") ?? "";
   const { queue, resolved, refresh } = useApprovalQueue(client, session, approvalIds);
+  const { candidateChecks } = useSyncExternalStore(session.subscribe, session.state);
   // A workstream write changes what a pending card waits on, so this queue reads again when one lands.
   const workstreamsVersion = useWorkstreamsVersion();
   const decisions = useRetained(
@@ -118,6 +119,13 @@ export function ReviewQueue({ client, session, projectId }: { client: ReviewClie
   }, [listed, decided.confirmed]);
 
   const taskById = useMemo(() => new Map((tasks.data ?? []).map((task) => [task.contract.id, task])), [tasks.data]);
+  const otherApprovals = useMemo(() => {
+    const others = new Map(queue.status === "ready" ? queue.other.map((approval) => [approval.id, approval]) : []);
+    for (const decision of Object.values(candidateChecks)) {
+      if (decision) others.set(decision.approval.id, decision.approval);
+    }
+    return [...others.values()];
+  }, [queue, candidateChecks]);
   const items = useMemo(
     () =>
       buildQueue({
@@ -126,13 +134,13 @@ export function ReviewQueue({ client, session, projectId }: { client: ReviewClie
         answeredQuestions: questions.answered,
         candidates: queue.status === "ready" ? queue.candidates : [],
         resolved,
-        other: queue.status === "ready" ? queue.other : [],
+        other: otherApprovals,
         pulls: pulls.rows,
         holds: holds.items,
         held: holds.held,
         projectOfTask: (taskId) => taskById.get(taskId)?.contract.project_id ?? null,
       }),
-    [proposalItems, questions.items, questions.answered, queue, resolved, pulls.rows, holds.items, holds.held, taskById],
+    [proposalItems, questions.items, questions.answered, queue, resolved, otherApprovals, pulls.rows, holds.items, holds.held, taskById],
   );
 
   // The control a person used leaves the page once the daemon confirms. Focus then goes to the row if it is still
@@ -165,6 +173,8 @@ export function ReviewQueue({ client, session, projectId }: { client: ReviewClie
   const env: RowEnv = {
     fixture: client.provenance === "fixture",
     client,
+    session,
+    refreshApprovals: () => { void data.refreshApprovals(); },
     names: directory.names,
     parents: directory.parents,
     parentOf: (proposal) => proposalItems.find((other) => other.proposal.id === proposal.dependsOn)?.proposal ?? null,
