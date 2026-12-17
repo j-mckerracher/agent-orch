@@ -34,8 +34,40 @@ pub struct SourceExport {
 
 /// Exports `commit` (a full lowercase SHA-1) and the task text in `task_file` as one archive in
 /// `out_dir`, named by its SHA-256. An archive already at that name is refused, never replaced.
+pub const MAX_AGENT_CONTEXT_BYTES: usize = 4 * 1024 * 1024;
+
+pub fn agent_context_text_is_safe(text: &str) -> bool {
+    validate_no_secrets(text).is_ok()
+}
+
+pub fn agent_context_is_safe(context: &[u8]) -> bool {
+    if context.len() > MAX_AGENT_CONTEXT_BYTES {
+        return false;
+    }
+
+    match std::str::from_utf8(context) {
+        Ok(text) => agent_context_text_is_safe(text),
+        Err(_) => false,
+    }
+}
+
 pub fn export(repo: &Path, commit: &str, task_file: &Path, out_dir: &Path) -> Result<SourceExport> {
+    export_with_context(repo, commit, task_file, out_dir, None)
+}
+
+pub fn export_with_context(
+    repo: &Path,
+    commit: &str,
+    task_file: &Path,
+    out_dir: &Path,
+    agent_context: Option<&[u8]>,
+) -> Result<SourceExport> {
     let task = read_task(task_file)?;
+    if let Some(context) = agent_context {
+        if !agent_context_is_safe(context) {
+            return Err(refused("agent context failed validation"));
+        }
+    }
     check_commit(commit)?;
     let home = Scratch::create()?;
     let git = Git {
@@ -47,10 +79,14 @@ pub fn export(repo: &Path, commit: &str, task_file: &Path, out_dir: &Path) -> Re
     git.scan_tree(commit)?;
     git.check_unpacked(commit)?;
     let bundle = git.bundle(commit)?;
-    let archive = tar_archive(&[
+    let mut members = vec![
         (SOURCE_MEMBER, bundle.as_slice()),
         (TASK_MEMBER, task.as_slice()),
-    ]);
+    ];
+    if let Some(context) = agent_context {
+        members.push((AGENT_CONTEXT_MEMBER, context));
+    }
+    let archive = tar_archive(&members);
     if archive.len() as u64 > ARCHIVE_MAX_BYTES {
         return Err(refused(format!(
             "the source archive exceeds the source limit of {} bytes; this commit packs to {} bytes",
@@ -78,9 +114,28 @@ pub fn export_reference(
     task_file: &Path,
     out_dir: &Path,
 ) -> Result<SourceExport> {
+    export_reference_with_context(repository, base_sha, task_file, out_dir, None)
+}
+
+pub fn export_reference_with_context(
+    repository: &str,
+    base_sha: &str,
+    task_file: &Path,
+    out_dir: &Path,
+    agent_context: Option<&[u8]>,
+) -> Result<SourceExport> {
     let task = read_task(task_file)?;
+    if let Some(context) = agent_context {
+        if !agent_context_is_safe(context) {
+            return Err(refused("agent context failed validation"));
+        }
+    }
     check_commit(base_sha)?;
-    let archive = tar_archive(&[(TASK_MEMBER, task.as_slice())]);
+    let mut members = vec![(TASK_MEMBER, task.as_slice())];
+    if let Some(context) = agent_context {
+        members.push((AGENT_CONTEXT_MEMBER, context));
+    }
+    let archive = tar_archive(&members);
     let archive_sha256 = sha256_hex(&archive);
     let archive_path = write_archive(out_dir, &archive, &archive_sha256)?;
     Ok(SourceExport {
@@ -122,6 +177,7 @@ const UNPACKED_MAX_BYTES: u64 = 1024 * 1024 * 1024;
 const PATH_MAX_BYTES: usize = 1024;
 const SOURCE_MEMBER: &str = "source.bundle";
 const TASK_MEMBER: &str = "task.txt";
+const AGENT_CONTEXT_MEMBER: &str = "agent-context.json";
 /// A v2 bundle header must name a ref, and `git bundle create` refuses a bare commit, so the header
 /// is written here. The worker reads only the SHA.
 const BUNDLE_REF: &str = "refs/heads/source";
@@ -799,6 +855,111 @@ pub(crate) mod tests {
         }
         assert_eq!(archive.len() % TAR_RECORD, 0, "whole records");
         members
+    }
+
+    #[test]
+    fn refuses_unsafe_context_before_writing_an_archive() {
+        let (repo, commit) = repository(&[("src/main.rs", "fn main() {}\n")]);
+        let task_dir = tempfile::tempdir().unwrap();
+        let task_file = task_dir.path().join("task.txt");
+        std::fs::write(&task_file, "Implement the requested change").unwrap();
+        let output_dir = tempfile::tempdir().unwrap();
+        let candidates = [
+            format!("{}{}", "ghp_", "a".repeat(36)),
+            format!("{}{}", "github_pat_", "a".repeat(82)),
+            "password=not-a-real-credential".to_string(),
+        ];
+        let secret = candidates
+            .into_iter()
+            .find(|candidate| !agent_context_text_is_safe(candidate))
+            .expect("one synthetic candidate should match the existing secret rules");
+
+        assert!(export_with_context(
+            repo.path(),
+            &commit,
+            &task_file,
+            output_dir.path(),
+            Some(secret.as_bytes()),
+        )
+        .is_err());
+        assert_eq!(std::fs::read_dir(output_dir.path()).unwrap().count(), 0);
+
+        let oversized = vec![b'a'; MAX_AGENT_CONTEXT_BYTES + 1];
+        assert!(export_with_context(
+            repo.path(),
+            &commit,
+            &task_file,
+            output_dir.path(),
+            Some(&oversized),
+        )
+        .is_err());
+        assert_eq!(std::fs::read_dir(output_dir.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn context_is_appended_last_to_bundle_and_reference_archives_without_changing_digests() {
+        let (repo, commit) = repository(&[("src/main.rs", "fn main() {}\n")]);
+        let task_dir = tempfile::tempdir().unwrap();
+        let task_file = task_dir.path().join("task.txt");
+        std::fs::write(&task_file, "Implement the requested change").unwrap();
+        let context = br#"{"format":"mcao-agent-context-v1","instructions":"test","skill":null}"#;
+
+        let bundle_dir = tempfile::tempdir().unwrap();
+        let bundle = export_with_context(
+            repo.path(),
+            &commit,
+            &task_file,
+            bundle_dir.path(),
+            Some(context),
+        )
+        .unwrap();
+        let bundle_members = read_members(&std::fs::read(&bundle.archive_path).unwrap());
+        assert_eq!(
+            bundle_members
+                .iter()
+                .map(|member| member.0.as_str())
+                .collect::<Vec<_>>(),
+            vec!["source.bundle", "task.txt", "agent-context.json"]
+        );
+        assert_eq!(bundle_members[1].1, b"Implement the requested change");
+        assert_eq!(bundle_members[2].1.as_slice(), context);
+
+        let reference_dir = tempfile::tempdir().unwrap();
+        let reference = export_reference_with_context(
+            "owner/repository",
+            &commit,
+            &task_file,
+            reference_dir.path(),
+            Some(context),
+        )
+        .unwrap();
+        let reference_members = read_members(&std::fs::read(&reference.archive_path).unwrap());
+        assert_eq!(
+            reference_members
+                .iter()
+                .map(|member| member.0.as_str())
+                .collect::<Vec<_>>(),
+            vec!["task.txt", "agent-context.json"]
+        );
+        assert_eq!(reference_members[0].1, b"Implement the requested change");
+        assert_eq!(reference_members[1].1.as_slice(), context);
+
+        let plain_bundle_dir = tempfile::tempdir().unwrap();
+        let plain_bundle =
+            export(repo.path(), &commit, &task_file, plain_bundle_dir.path()).unwrap();
+        assert_eq!(bundle.source_digest, plain_bundle.source_digest);
+        assert_eq!(bundle.task_digest, plain_bundle.task_digest);
+
+        let plain_reference_dir = tempfile::tempdir().unwrap();
+        let plain_reference = export_reference(
+            "owner/repository",
+            &commit,
+            &task_file,
+            plain_reference_dir.path(),
+        )
+        .unwrap();
+        assert_eq!(reference.source_digest, plain_reference.source_digest);
+        assert_eq!(reference.task_digest, plain_reference.task_digest);
     }
 
     #[test]

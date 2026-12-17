@@ -9,7 +9,7 @@
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 
 use super::conversation_agent::{claude_home, copilot_home, home_dir, sanitize};
@@ -513,6 +513,610 @@ impl DaemonApi {
         let task = self.store.get(&request.task_id).map_err(map_store_error)?;
         let project = project_dir(&task.contract.project_id);
         Ok(skills_json(&skill_roots(project.as_deref())))
+    }
+}
+
+const MAX_AGENT_INSTRUCTIONS_BYTES: usize = 256 * 1024;
+const MAX_AGENT_SKILL_FILES: usize = 256;
+const MAX_AGENT_SKILL_FILE_BYTES: usize = 512 * 1024;
+const MAX_AGENT_SKILL_BYTES: usize = 4 * 1024 * 1024;
+const MAX_AGENT_SKILL_ENTRIES: usize = 4096;
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum AgentContextError {
+    UnsafePath,
+    LimitExceeded,
+    SecretPattern,
+}
+
+impl AgentContextError {
+    pub(crate) fn public_detail(&self) -> &'static str {
+        match self {
+            Self::UnsafePath => "Agent context includes an unsafe path",
+            Self::LimitExceeded => "Agent context exceeds its size or file-count limit",
+            Self::SecretPattern => "Agent context matches a secret-detection rule",
+        }
+    }
+}
+
+pub(crate) fn collect_agent_context(objective: &str) -> Result<Option<Vec<u8>>, AgentContextError> {
+    let Some(homes) = Homes::from_env() else {
+        return Ok(None);
+    };
+    collect_agent_context_from_home(&homes.home, objective)
+}
+
+pub(crate) fn collect_agent_context_from_home(
+    home: &Path,
+    objective: &str,
+) -> Result<Option<Vec<u8>>, AgentContextError> {
+    let Some(home) = context_canonicalize(home)? else {
+        return Ok(None);
+    };
+    let Some(canonical_root) = context_canonicalize(&home.join("agent-canonical"))? else {
+        return Ok(None);
+    };
+    if !canonical_root.starts_with(&home)
+        || !fs::metadata(&canonical_root)
+            .map_err(|_| AgentContextError::UnsafePath)?
+            .is_dir()
+    {
+        return Err(AgentContextError::UnsafePath);
+    }
+
+    let instructions = read_context_instructions(&canonical_root)?;
+    let skill = read_invoked_canonical_skill(&canonical_root, objective)?;
+    if instructions.is_none() && skill.is_none() {
+        return Ok(None);
+    }
+
+    let document = serde_json::json!({
+        "format": "mcao-agent-context-v1",
+        "instructions": instructions,
+        "skill": skill,
+    });
+    let bytes = serde_json::to_vec(&document).map_err(|_| AgentContextError::UnsafePath)?;
+    if bytes.len() > orchestrator_cloud::source::MAX_AGENT_CONTEXT_BYTES {
+        return Err(AgentContextError::LimitExceeded);
+    }
+    if !orchestrator_cloud::source::agent_context_is_safe(&bytes) {
+        return Err(AgentContextError::SecretPattern);
+    }
+    Ok(Some(bytes))
+}
+
+fn context_canonicalize(path: &Path) -> Result<Option<PathBuf>, AgentContextError> {
+    match fs::canonicalize(path) {
+        Ok(path) => Ok(Some(path)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(_) => Err(AgentContextError::UnsafePath),
+    }
+}
+
+fn read_context_instructions(root: &Path) -> Result<Option<String>, AgentContextError> {
+    let Some(path) = context_canonicalize(&root.join("AGENTS.md"))? else {
+        return Ok(None);
+    };
+    if !path.starts_with(root) {
+        return Err(AgentContextError::UnsafePath);
+    }
+    let metadata = fs::metadata(&path).map_err(|_| AgentContextError::UnsafePath)?;
+    if !metadata.is_file() {
+        return Err(AgentContextError::UnsafePath);
+    }
+    if metadata.len() > MAX_AGENT_INSTRUCTIONS_BYTES as u64 {
+        return Err(AgentContextError::LimitExceeded);
+    }
+    let bytes = read_context_file(&path, MAX_AGENT_INSTRUCTIONS_BYTES)?;
+    let Ok(text) = String::from_utf8(bytes) else {
+        return Ok(None);
+    };
+    if !orchestrator_cloud::source::agent_context_text_is_safe(&text) {
+        return Err(AgentContextError::SecretPattern);
+    }
+    Ok(Some(text))
+}
+
+fn read_invoked_canonical_skill(
+    canonical_root: &Path,
+    objective: &str,
+) -> Result<Option<serde_json::Value>, AgentContextError> {
+    let Some(skills_dir) = context_canonicalize(&canonical_root.join("skills"))? else {
+        return Ok(None);
+    };
+    if !skills_dir.starts_with(canonical_root)
+        || !fs::metadata(&skills_dir)
+            .map_err(|_| AgentContextError::UnsafePath)?
+            .is_dir()
+    {
+        return Err(AgentContextError::UnsafePath);
+    }
+
+    let roots = [SkillRoot {
+        dir: skills_dir.clone(),
+        within: Some(canonical_root.to_path_buf()),
+    }];
+    let Some(skill) = invoked(&roots, objective) else {
+        return Ok(None);
+    };
+    if skill.name.is_empty()
+        || skill.name.len() > 64
+        || skill.name.starts_with('.')
+        || !skill
+            .name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"._:-".contains(&byte))
+    {
+        return Err(AgentContextError::UnsafePath);
+    }
+    let original_folder = skill.file.parent().ok_or(AgentContextError::UnsafePath)?;
+    let folder_metadata =
+        fs::symlink_metadata(original_folder).map_err(|_| AgentContextError::UnsafePath)?;
+    let file_metadata =
+        fs::symlink_metadata(&skill.file).map_err(|_| AgentContextError::UnsafePath)?;
+    let folder_name = original_folder
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or(AgentContextError::UnsafePath)?;
+    if folder_metadata.file_type().is_symlink()
+        || !folder_metadata.is_dir()
+        || file_metadata.file_type().is_symlink()
+        || !file_metadata.is_file()
+        || excluded_skill_entry(folder_name)
+    {
+        return Ok(None);
+    }
+    let Some(skill_file) = context_canonicalize(&skill.file)? else {
+        return Ok(None);
+    };
+    if !skill_file.starts_with(canonical_root)
+        || !fs::metadata(&skill_file)
+            .map_err(|_| AgentContextError::UnsafePath)?
+            .is_file()
+    {
+        return Err(AgentContextError::UnsafePath);
+    }
+    let folder = skill_file.parent().ok_or(AgentContextError::UnsafePath)?;
+    let mut files = Vec::new();
+    let mut total_bytes = 0usize;
+    let mut visited_entries = 0usize;
+    collect_skill_assets(
+        folder,
+        folder,
+        &mut files,
+        &mut total_bytes,
+        &mut visited_entries,
+    )?;
+    files.sort_by(|left: &SkillAsset, right| left.path.cmp(&right.path));
+    if files.len() > MAX_AGENT_SKILL_FILES {
+        return Err(AgentContextError::LimitExceeded);
+    }
+    if !files.iter().any(|file| file.path == "SKILL.md") {
+        return Ok(None);
+    }
+
+    Ok(Some(serde_json::json!({
+        "name": skill.name,
+        "files": files.into_iter().map(|file| {
+            serde_json::json!({ "path": file.path, "content": file.content })
+        }).collect::<Vec<_>>(),
+    })))
+}
+
+struct SkillAsset {
+    path: String,
+    content: String,
+}
+
+fn collect_skill_assets(
+    folder: &Path,
+    directory: &Path,
+    files: &mut Vec<SkillAsset>,
+    total_bytes: &mut usize,
+    visited_entries: &mut usize,
+) -> Result<(), AgentContextError> {
+    let mut entries = Vec::new();
+    for entry in fs::read_dir(directory).map_err(|_| AgentContextError::UnsafePath)? {
+        *visited_entries = visited_entries
+            .checked_add(1)
+            .ok_or(AgentContextError::LimitExceeded)?;
+        if *visited_entries > MAX_AGENT_SKILL_ENTRIES {
+            return Err(AgentContextError::LimitExceeded);
+        }
+        entries.push(entry.map_err(|_| AgentContextError::UnsafePath)?);
+    }
+    entries.sort_by_key(|entry| entry.file_name());
+
+    for entry in entries {
+        let path = entry.path();
+        let name = entry.file_name().into_string().ok();
+        let Some(name) = name else {
+            continue;
+        };
+        if excluded_skill_entry(&name) {
+            continue;
+        }
+        let metadata = fs::symlink_metadata(&path).map_err(|_| AgentContextError::UnsafePath)?;
+        if metadata.file_type().is_symlink() {
+            continue;
+        }
+        if metadata.is_dir() {
+            collect_skill_assets(folder, &path, files, total_bytes, visited_entries)?;
+            continue;
+        }
+        if !metadata.is_file() {
+            continue;
+        }
+        let relative = path
+            .strip_prefix(folder)
+            .map_err(|_| AgentContextError::UnsafePath)?;
+        if !allowed_skill_asset(relative) {
+            continue;
+        }
+        let asset_path = skill_asset_path(relative)?;
+        if metadata.len() > MAX_AGENT_SKILL_FILE_BYTES as u64 {
+            return Err(AgentContextError::LimitExceeded);
+        }
+        let bytes = read_context_file(&path, MAX_AGENT_SKILL_FILE_BYTES)?;
+        let Ok(content) = String::from_utf8(bytes) else {
+            continue;
+        };
+        if !orchestrator_cloud::source::agent_context_text_is_safe(&content) {
+            return Err(AgentContextError::SecretPattern);
+        }
+        *total_bytes = total_bytes
+            .checked_add(content.len())
+            .ok_or(AgentContextError::LimitExceeded)?;
+        if *total_bytes > MAX_AGENT_SKILL_BYTES {
+            return Err(AgentContextError::LimitExceeded);
+        }
+        if files
+            .iter()
+            .any(|file: &SkillAsset| file.path == asset_path)
+        {
+            return Err(AgentContextError::UnsafePath);
+        }
+        files.push(SkillAsset {
+            path: asset_path,
+            content,
+        });
+        if files.len() > MAX_AGENT_SKILL_FILES {
+            return Err(AgentContextError::LimitExceeded);
+        }
+    }
+    Ok(())
+}
+
+fn read_context_file(path: &Path, limit: usize) -> Result<Vec<u8>, AgentContextError> {
+    let file = fs::File::open(path).map_err(|_| AgentContextError::UnsafePath)?;
+    let mut bytes = Vec::new();
+    file.take(limit as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| AgentContextError::UnsafePath)?;
+    if bytes.len() > limit {
+        return Err(AgentContextError::LimitExceeded);
+    }
+    Ok(bytes)
+}
+
+fn skill_asset_path(path: &Path) -> Result<String, AgentContextError> {
+    let mut segments = Vec::new();
+    for component in path.components() {
+        let std::path::Component::Normal(segment) = component else {
+            return Err(AgentContextError::UnsafePath);
+        };
+        let segment = segment.to_str().ok_or(AgentContextError::UnsafePath)?;
+        if segment.is_empty() || segment.starts_with('.') || segment.contains('\\') {
+            return Err(AgentContextError::UnsafePath);
+        }
+        segments.push(segment);
+    }
+    let path = segments.join("/");
+    if path.is_empty() || path.len() > 1024 || path.contains('\0') {
+        return Err(AgentContextError::UnsafePath);
+    }
+    Ok(path)
+}
+
+fn excluded_skill_entry(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower.starts_with('.')
+        || matches!(
+            lower.as_str(),
+            "__pycache__"
+                | "node_modules"
+                | "target"
+                | "dist"
+                | "cache"
+                | "caches"
+                | "venv"
+                | ".venv"
+                | "coverage"
+        )
+        || [
+            "credential",
+            "secret",
+            "password",
+            "passwd",
+            "token",
+            "private",
+            "auth",
+            "apikey",
+            "accesskey",
+            "id_rsa",
+            "id_ed25519",
+            "config.local",
+            "settings.local",
+            "config.json",
+            "settings.json",
+        ]
+        .iter()
+        .any(|needle| lower.contains(needle))
+}
+
+fn allowed_skill_asset(path: &Path) -> bool {
+    let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+        return false;
+    };
+    if excluded_skill_entry(name) {
+        return false;
+    }
+    if name == "SKILL.md" {
+        return true;
+    }
+    if matches!(name, "Makefile" | "Dockerfile" | "README" | "LICENSE") {
+        return true;
+    }
+    matches!(
+        path.extension()
+            .and_then(|extension| extension.to_str())
+            .map(str::to_ascii_lowercase)
+            .as_deref(),
+        Some(
+            "md" | "txt"
+                | "py"
+                | "sh"
+                | "js"
+                | "mjs"
+                | "cjs"
+                | "jsx"
+                | "ts"
+                | "tsx"
+                | "json"
+                | "yaml"
+                | "yml"
+                | "toml"
+                | "html"
+                | "htm"
+                | "css"
+                | "xml"
+                | "rs"
+                | "go"
+                | "rb"
+                | "java"
+                | "kt"
+                | "swift"
+                | "c"
+                | "h"
+                | "cc"
+                | "cpp"
+                | "sql"
+                | "lua"
+                | "r"
+                | "pl"
+                | "php"
+                | "ps1"
+                | "bat"
+        )
+    )
+}
+
+#[cfg(test)]
+mod agent_context_tests {
+    use super::*;
+
+    fn canonical_home() -> tempfile::TempDir {
+        let home = tempfile::tempdir().unwrap();
+        fs::create_dir_all(home.path().join("agent-canonical")).unwrap();
+        home
+    }
+
+    fn write_skill(home: &Path, name: &str) -> PathBuf {
+        let folder = home.join("agent-canonical/skills").join(name);
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(
+            folder.join("SKILL.md"),
+            format!("---\nname: {name}\ndescription: test\n---\n# Skill\n"),
+        )
+        .unwrap();
+        folder
+    }
+
+    fn document(bytes: &[u8]) -> serde_json::Value {
+        serde_json::from_slice(bytes).unwrap()
+    }
+
+    #[test]
+    fn missing_context_is_omitted() {
+        let home = tempfile::tempdir().unwrap();
+        assert_eq!(
+            collect_agent_context_from_home(home.path(), "plain task").unwrap(),
+            None
+        );
+    }
+
+    #[test]
+    fn transfers_only_the_invoked_canonical_skill() {
+        let home = canonical_home();
+        fs::write(
+            home.path().join("agent-canonical/AGENTS.md"),
+            "Follow these instructions.",
+        )
+        .unwrap();
+        let invoked_folder = write_skill(home.path(), "approved");
+        fs::create_dir_all(invoked_folder.join("scripts")).unwrap();
+        fs::write(
+            invoked_folder.join("scripts/example.py"),
+            "print('approved')",
+        )
+        .unwrap();
+        write_skill(home.path(), "not-invoked");
+        let external = home.path().join(".agents/skills/external");
+        fs::create_dir_all(&external).unwrap();
+        fs::write(
+            external.join("SKILL.md"),
+            "---\nname: external\ndescription: test\n---\n",
+        )
+        .unwrap();
+
+        let context = document(
+            &collect_agent_context_from_home(home.path(), "/approved run")
+                .unwrap()
+                .unwrap(),
+        );
+        assert_eq!(context["format"], "mcao-agent-context-v1");
+        assert_eq!(context["instructions"], "Follow these instructions.");
+        assert_eq!(context["skill"]["name"], "approved");
+        let files = context["skill"]["files"].as_array().unwrap();
+        assert!(files.iter().any(|file| file["path"] == "SKILL.md"));
+        assert!(files
+            .iter()
+            .any(|file| file["path"] == "scripts/example.py"));
+        assert!(!files.iter().any(|file| file["content"] == "not-invoked"));
+
+        fs::remove_file(home.path().join("agent-canonical/AGENTS.md")).unwrap();
+        let external_only = collect_agent_context_from_home(home.path(), "/external run").unwrap();
+        assert!(external_only.is_none());
+    }
+
+    #[test]
+    fn excludes_hidden_cache_credential_unsupported_and_non_utf8_assets() {
+        let home = canonical_home();
+        let folder = write_skill(home.path(), "approved");
+        fs::create_dir_all(folder.join("scripts/__pycache__")).unwrap();
+        fs::write(folder.join(".hidden.py"), "hidden").unwrap();
+        fs::write(folder.join("credentials.json"), "private").unwrap();
+        fs::write(folder.join("image.png"), "not approved").unwrap();
+        fs::write(folder.join("scripts/__pycache__/cache.pyc"), "cache").unwrap();
+        fs::create_dir_all(folder.join("scripts")).unwrap();
+        fs::write(folder.join("scripts/valid.py"), "print('ok')").unwrap();
+        fs::write(folder.join("scripts/invalid.py"), [0xff, 0xfe]).unwrap();
+
+        let context = document(
+            &collect_agent_context_from_home(home.path(), "/approved run")
+                .unwrap()
+                .unwrap(),
+        );
+        let files = context["skill"]["files"].as_array().unwrap();
+        let paths = files
+            .iter()
+            .map(|file| file["path"].as_str().unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(paths, vec!["SKILL.md", "scripts/valid.py"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn excludes_symlinked_assets() {
+        let home = canonical_home();
+        let folder = write_skill(home.path(), "approved");
+        let outside = home.path().join("outside.py");
+        fs::write(&outside, "must not transfer").unwrap();
+        std::os::unix::fs::symlink(&outside, folder.join("linked.py")).unwrap();
+
+        let context = document(
+            &collect_agent_context_from_home(home.path(), "/approved run")
+                .unwrap()
+                .unwrap(),
+        );
+        let files = context["skill"]["files"].as_array().unwrap();
+        assert!(!files.iter().any(|file| file["path"] == "linked.py"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn refuses_instructions_resolving_outside_the_canonical_root() {
+        let home = canonical_home();
+        let outside = home.path().join("outside.md");
+        fs::write(&outside, "must not transfer").unwrap();
+        std::os::unix::fs::symlink(&outside, home.path().join("agent-canonical/AGENTS.md"))
+            .unwrap();
+        assert_eq!(
+            collect_agent_context_from_home(home.path(), "task"),
+            Err(AgentContextError::UnsafePath)
+        );
+    }
+
+    #[test]
+    fn rejects_instruction_and_asset_limits() {
+        let home = canonical_home();
+        fs::write(
+            home.path().join("agent-canonical/AGENTS.md"),
+            vec![b'a'; MAX_AGENT_INSTRUCTIONS_BYTES + 1],
+        )
+        .unwrap();
+        assert_eq!(
+            collect_agent_context_from_home(home.path(), "task"),
+            Err(AgentContextError::LimitExceeded)
+        );
+
+        fs::remove_file(home.path().join("agent-canonical/AGENTS.md")).unwrap();
+        let folder = write_skill(home.path(), "approved");
+        fs::create_dir_all(folder.join("scripts")).unwrap();
+        fs::write(
+            folder.join("scripts/oversized.py"),
+            vec![b'a'; MAX_AGENT_SKILL_FILE_BYTES + 1],
+        )
+        .unwrap();
+        assert_eq!(
+            collect_agent_context_from_home(home.path(), "/approved run"),
+            Err(AgentContextError::LimitExceeded)
+        );
+    }
+
+    #[test]
+    fn rejects_skill_total_size_and_file_count_limits() {
+        let home = canonical_home();
+        let folder = write_skill(home.path(), "approved");
+        fs::create_dir_all(folder.join("scripts")).unwrap();
+        for index in 0..9 {
+            fs::write(
+                folder.join(format!("scripts/{index}.py")),
+                vec![b'a'; 500_000],
+            )
+            .unwrap();
+        }
+        assert_eq!(
+            collect_agent_context_from_home(home.path(), "/approved run"),
+            Err(AgentContextError::LimitExceeded)
+        );
+
+        for index in 9..MAX_AGENT_SKILL_FILES {
+            fs::write(folder.join(format!("scripts/{index}.py")), "x").unwrap();
+        }
+        assert_eq!(
+            collect_agent_context_from_home(home.path(), "/approved run"),
+            Err(AgentContextError::LimitExceeded)
+        );
+    }
+
+    #[test]
+    fn refuses_context_matching_secret_patterns() {
+        let candidates = [
+            format!("{}{}", "ghp_", "a".repeat(36)),
+            format!("{}{}", "github_pat_", "a".repeat(82)),
+            "password=not-a-real-credential".to_string(),
+        ];
+        let secret = candidates
+            .into_iter()
+            .find(|candidate| !orchestrator_cloud::source::agent_context_text_is_safe(candidate))
+            .expect("one synthetic candidate should match the existing secret rules");
+        let home = canonical_home();
+        fs::write(home.path().join("agent-canonical/AGENTS.md"), secret).unwrap();
+        assert_eq!(
+            collect_agent_context_from_home(home.path(), "task"),
+            Err(AgentContextError::SecretPattern)
+        );
     }
 }
 

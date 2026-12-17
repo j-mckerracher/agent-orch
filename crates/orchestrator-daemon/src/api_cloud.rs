@@ -2707,6 +2707,21 @@ fn run_source<U: Uploader>(
         }
         choice => choice,
     };
+    let agent_context =
+        super::skills::collect_agent_context(&derived.objective).map_err(|error| {
+            LaunchFailure::Refused(CloudRefusal::BundleRefused {
+                detail: error.public_detail().to_string(),
+            })
+        })?;
+    if agent_context
+        .as_deref()
+        .is_some_and(|context| !source::agent_context_is_safe(context))
+    {
+        return Err(LaunchFailure::Refused(CloudRefusal::BundleRefused {
+            detail: "Agent context failed security validation".to_string(),
+        }));
+    }
+
     match choice {
         // Do not substitute a repository upload for an authorized GitHub reference.
         SourceChoice::Reference if !repair && derived.delivery != DeliveryPolicy::PullRequest => {
@@ -2721,11 +2736,12 @@ fn run_source<U: Uploader>(
                     .map_err(|error| LaunchFailure::Fault(cloud_error(error)))?,
             };
             let task_file = write_task_file(&derived.objective, scratch)?;
-            let export = source::export_reference(
+            let export = source::export_reference_with_context(
                 &derived.origin_repository,
                 &derived.commit,
                 &task_file,
                 scratch,
+                agent_context.as_deref(),
             )
             .map_err(|error| LaunchFailure::Fault(cloud_error(error)))?;
             let source = submit::SubmitSource::Reference {
@@ -2748,7 +2764,8 @@ fn run_source<U: Uploader>(
             Ok((source, dependencies))
         }
         SourceChoice::Upload => {
-            let exported = export_run(derived, scratch, source_max_bytes)?;
+            let exported =
+                export_run(derived, scratch, source_max_bytes, agent_context.as_deref())?;
             let tree = match derived.tree.as_deref() {
                 Some(tree) => tree.to_vec(),
                 None => source::commit_paths(&derived.repo, &derived.commit)
@@ -3044,10 +3061,17 @@ fn export_run(
     derived: &Derived,
     scratch: &Path,
     source_max_bytes: u64,
+    agent_context: Option<&[u8]>,
 ) -> Result<source::SourceExport, LaunchFailure> {
     let task_file = write_task_file(&derived.objective, scratch)?;
-    let exported = source::export(&derived.repo, &derived.commit, &task_file, scratch)
-        .map_err(|error| LaunchFailure::Fault(cloud_error(error)))?;
+    let exported = source::export_with_context(
+        &derived.repo,
+        &derived.commit,
+        &task_file,
+        scratch,
+        agent_context,
+    )
+    .map_err(|error| LaunchFailure::Fault(cloud_error(error)))?;
     execution_guard::source_size(exported.archive_size, source_max_bytes)
         .map_err(LaunchFailure::Refused)?;
     Ok(exported)
