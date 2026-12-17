@@ -266,6 +266,68 @@ pub fn settle(lines: &[StatusLine]) -> Settlement {
     }
 }
 
+/// How far a worker is through the checklist the brief asks for on a whole-set task: the
+/// `<checked>/<total>` a `working` note starts with, such as `working 40/120 the CLI guides`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Progress {
+    pub checked: u32,
+    pub total: u32,
+}
+
+impl Progress {
+    pub const fn remaining(self) -> u32 {
+        self.total - self.checked
+    }
+}
+
+/// The progress a line reports, when it is a `working` line whose note starts with
+/// `<checked>/<total>` and the count is possible.
+pub fn progress(line: &StatusLine) -> Option<Progress> {
+    if line.verb != StatusVerb::Working {
+        return None;
+    }
+    let count = line.note.as_deref()?.split(' ').next()?;
+    let (checked, total) = count.split_once('/')?;
+    let number = |text: &str| -> Option<u32> {
+        (!text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit()))
+            .then(|| text.parse().ok())
+            .flatten()
+    };
+    let (checked, total) = (number(checked)?, number(total)?);
+    (total > 0 && checked <= total).then_some(Progress { checked, total })
+}
+
+/// Most times MCAO resumes one run's worker because it stopped with checklist items left.
+pub const MAX_CONTINUES: u32 = 12;
+
+/// Whether MCAO resumes a worker that ended its turn cleanly before finishing its checklist, and
+/// the progress it resumes from. `lines` are the session's own, `before` is the progress the
+/// session started from and `continues` how many times this run was resumed so already. A
+/// question for the user or an opened pull request is never skipped. An absent baseline counts
+/// as zero, and a session that checked nothing more than the one before it is settled as it
+/// reported, so a real block reaches the user after one try.
+pub fn continuation(
+    lines: &[StatusLine],
+    before: Option<Progress>,
+    continues: u32,
+) -> Option<Progress> {
+    if continues >= MAX_CONTINUES
+        || lines
+            .iter()
+            .any(|line| line.verb == StatusVerb::PullRequestOpened)
+        || matches!(
+            settle(lines),
+            Settlement::Wait(WaitReason::Decision | WaitReason::PullRequest)
+        )
+    {
+        return None;
+    }
+    let now = lines.iter().rev().find_map(progress)?;
+    let baseline = before.map_or(0, |before| before.checked);
+    let advanced = now.checked > baseline;
+    (now.remaining() > 0 && advanced).then_some(now)
+}
+
 /// The id of the question a `needs-decision` line raises: stable for the attempt and line, so
 /// reading the file again raises nothing twice. 39 characters, under the store's 128.
 pub fn question_id(attempt_id: &str, line: u32) -> String {
@@ -483,6 +545,92 @@ mod tests {
         assert_eq!(
             pull_request_report(&line(StatusVerb::Working, looks_like_one)),
             None
+        );
+    }
+
+    #[test]
+    fn a_working_line_reports_progress_only_as_a_leading_possible_count() {
+        let at = |note: &str| progress(&line(StatusVerb::Working, Some(note)));
+        assert_eq!(
+            at("40/120 checking the CLI guides"),
+            Some(Progress {
+                checked: 40,
+                total: 120
+            })
+        );
+        assert_eq!(
+            at("0/3"),
+            Some(Progress {
+                checked: 0,
+                total: 3
+            })
+        );
+        for note in [
+            "checking 40/120",
+            "121/120 over",
+            "1/0",
+            "-1/3",
+            "1 /3",
+            "a/3",
+            "99999999999/99999999999",
+        ] {
+            assert_eq!(at(note), None, "{note:?}");
+        }
+        assert_eq!(progress(&line(StatusVerb::Done, Some("3/3 all"))), None);
+    }
+
+    #[test]
+    fn a_worker_that_stops_with_items_left_is_continued_while_it_makes_progress() {
+        use StatusVerb::*;
+        let lines = |pairs: &[(StatusVerb, &str)]| -> Vec<StatusLine> {
+            pairs
+                .iter()
+                .map(|(verb, note)| line(*verb, Some(note)))
+                .collect()
+        };
+        let at = |checked, total| Progress { checked, total };
+        let stopped = lines(&[(Working, "2/5 batch one"), (Failed, "the rest is left")]);
+        assert_eq!(continuation(&stopped, None, 0), Some(at(2, 5)));
+        assert_eq!(continuation(&stopped, Some(at(1, 5)), 3), Some(at(2, 5)));
+        let blocked = lines(&[(Working, "3/5"), (Blocked, "the rest needs review")]);
+        assert_eq!(continuation(&blocked, Some(at(2, 5)), 1), Some(at(3, 5)));
+
+        assert_eq!(
+            continuation(&stopped, Some(at(2, 5)), 1),
+            None,
+            "no progress"
+        );
+        let no_initial_progress = lines(&[(Working, "0/353"), (Blocked, "permission denied")]);
+        assert_eq!(
+            continuation(&no_initial_progress, None, 0),
+            None,
+            "an absent baseline is zero"
+        );
+        assert_eq!(continuation(&stopped, None, MAX_CONTINUES), None, "bounded");
+        let finished = lines(&[(Working, "5/5"), (Done, "all checked")]);
+        assert_eq!(continuation(&finished, None, 0), None);
+        assert_eq!(continuation(&lines(&[(Failed, "gave up")]), None, 0), None);
+        let asks = lines(&[(Working, "2/5"), (NeedsDecision, "Which one?")]);
+        assert_eq!(continuation(&asks, None, 0), None);
+        let opened = lines(&[
+            (Working, "2/5"),
+            (PullRequestOpened, "https://github.com/a/b/pull/1 feat/x"),
+        ]);
+        assert_eq!(continuation(&opened, None, 0), None);
+        let blocked_after_opening = lines(&[
+            (Working, "2/5"),
+            (PullRequestOpened, "https://github.com/a/b/pull/1 feat/x"),
+            (Blocked, "waiting for review"),
+        ]);
+        assert_eq!(
+            settle(&blocked_after_opening),
+            Settlement::Wait(WaitReason::Blocker),
+            "settlement keeps its existing blocker precedence"
+        );
+        assert_eq!(
+            continuation(&blocked_after_opening, None, 0),
+            None,
+            "an opened pull request is never masked by settlement"
         );
     }
 

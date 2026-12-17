@@ -191,7 +191,7 @@ async fn check_delivery_replies(
     Ok(())
 }
 
-async fn add_delivery_session(
+pub(crate) async fn add_delivery_session(
     transaction: &mut Transaction<'_, Sqlite>,
     task_id: &str,
     session: &Session,
@@ -1864,7 +1864,7 @@ async fn held_tier_at_raise(
     ))
 }
 
-async fn set_session_state(
+pub(crate) async fn set_session_state(
     transaction: &mut Transaction<'_, Sqlite>,
     task_id: &str,
     session_id: &str,

@@ -74,8 +74,8 @@ use orchestrator_core::task::{
     Attempt, AttemptState, Session, SessionState, TaskEvent, TaskState, WaitReason,
 };
 use orchestrator_core::worker_status::{
-    self as status_rules, pull_request_report, PullRequestReport, Settlement, StatusVerb,
-    MAX_QUESTIONS_PER_WAIT,
+    self as status_rules, pull_request_report, Progress, PullRequestReport, Settlement, StatusLine,
+    StatusVerb, MAX_QUESTIONS_PER_WAIT,
 };
 use orchestrator_diagnostics::Diagnostics;
 use orchestrator_engine::candidate_stamp::{stamp_worktree_candidate, StampError};
@@ -2326,6 +2326,7 @@ impl Inner {
             in_place: false,
             owns_pull_request,
             babysit: None,
+            continued: Continued::default(),
             status_dir: worker_status::status_dir(&self.config.data_dir, &task_id, number),
             session: JobSession::New(uuid::Uuid::new_v4().hyphenated().to_string()),
             diag: self.config.diagnostics.clone(),
@@ -2964,6 +2965,7 @@ impl Inner {
             in_place: workspace.is_in_place(),
             owns_pull_request,
             babysit: None,
+            continued: Continued::default(),
             // A follow-up reports to the status file it was first told about.
             status_dir: worker_status::status_dir(
                 &self.config.data_dir,
@@ -3223,6 +3225,7 @@ impl Inner {
             diag: self.config.diagnostics.clone(),
             output: self.output.clone(),
             babysit: Some(Babysit { leased: lease }),
+            continued: Continued::default(),
         };
         let checkout = Checkout {
             path: PathBuf::from(&workspace.path),
@@ -3561,6 +3564,16 @@ struct Job {
     images: Arc<[orchestrator_agents::ImageInput]>,
     /// A babysit session of a finished task (DPES-1295). It changes no task state.
     babysit: Option<Babysit>,
+    /// How this run was continued after its worker stopped with checklist items left.
+    continued: Continued,
+}
+
+/// The checklist progress a continued session started from, and how many times its run was
+/// continued so far. A launch or a resume starts from nothing.
+#[derive(Clone, Copy, Debug, Default)]
+struct Continued {
+    from: Option<Progress>,
+    times: u32,
 }
 
 impl Job {
@@ -3685,25 +3698,35 @@ fn supervise_inner(inner: &Inner, job: &Job) {
             return;
         }
     };
-    match runtime.block_on(run_agent(inner, job)) {
-        // The cancellation owner is closed by now, so verification never races
-        // the agent's own settlement.
-        // A babysit never verifies a candidate: its task is finished, and the candidate path would publish again.
-        Ok(()) if job.babysit.is_some() => {}
-        Ok(()) => inner.verify_candidate(&job.task_id, &job.attempt_id),
-        Err(error) => {
-            let (worktree, uncommitted) = preserved_work(job);
-            job.diag.error(
-                LOG,
-                "supervision_error",
-                &job.event_fields(&[
-                    ("error", &error),
-                    ("worktree", &worktree),
-                    ("uncommitted_paths", &uncommitted),
-                ]),
-            );
-            // The agent may still run, so a babysit keeps its session and lease for reconciliation.
+    let mut job = job.clone();
+    // A worker that stopped with checklist items left runs again here, as a new session of the
+    // same attempt, until the run settles.
+    loop {
+        match runtime.block_on(run_agent(inner, &job)) {
+            Ok(Some(next)) => {
+                job = next;
+                continue;
+            }
+            // The cancellation owner is closed by now, so verification never races
+            // the agent's own settlement.
+            // A babysit never verifies a candidate: its task is finished, and the candidate path would publish again.
+            Ok(None) if job.babysit.is_some() => {}
+            Ok(None) => inner.verify_candidate(&job.task_id, &job.attempt_id),
+            Err(error) => {
+                let (worktree, uncommitted) = preserved_work(&job);
+                job.diag.error(
+                    LOG,
+                    "supervision_error",
+                    &job.event_fields(&[
+                        ("error", &error),
+                        ("worktree", &worktree),
+                        ("uncommitted_paths", &uncommitted),
+                    ]),
+                );
+                // The agent may still run, so a babysit keeps its session and lease for reconciliation.
+            }
         }
+        break;
     }
 }
 
@@ -4286,6 +4309,7 @@ pub(crate) async fn launch_harness_check(
         status_dir: scratch.status_dir.clone(),
         session: JobSession::New(session_id),
         babysit: None,
+        continued: Continued::default(),
         diag: config.diagnostics.clone(),
         output: Arc::new(OutputStore::default()),
     };
@@ -4414,11 +4438,13 @@ async fn spawn_omp(
     ))
 }
 
-async fn run_agent(inner: &Inner, job: &Job) -> Result<(), String> {
+/// Runs one session of `job` to its settlement. Returns the next session's job when the worker
+/// stopped with checklist items left and the run continues.
+async fn run_agent(inner: &Inner, job: &Job) -> Result<Option<Job>, String> {
     let store = &*inner.store;
     let Some(workflow) = launch_workflow_agent(job) else {
         fail_launch(inner, job, worker_environment::STAGED_PLUGIN_MISSING);
-        return Ok(());
+        return Ok(None);
     };
     let cli_guard = cli_guard_for_task_launch(store, job);
     let external_mcp = match external_mcp_for_task_launch(store, job.permission, &job.project_id) {
@@ -4430,7 +4456,7 @@ async fn run_agent(inner: &Inner, job: &Job) -> Result<(), String> {
                 &job.event_fields(&[("error", &error.to_string())]),
             );
             fail_launch(inner, job, MCP_SERVERS_UNREADABLE);
-            return Ok(());
+            return Ok(None);
         }
     };
     let (mut handle, support) = match spawn_agent(
@@ -4499,7 +4525,7 @@ async fn run_agent(inner: &Inner, job: &Job) -> Result<(), String> {
                     ("uncommitted_paths", &uncommitted),
                 ]),
             );
-            return Ok(());
+            return Ok(None);
         }
     };
     // The level and the argument mapping the run launched with. Recorded here,
@@ -5216,7 +5242,7 @@ fn finish(
     owner: &CancellationOwner,
     monitored: MonitorOutcome,
     tail: &StatusTail,
-) -> Result<(), String> {
+) -> Result<Option<Job>, String> {
     let (outcome, code, reason) = describe_exit(&monitored.exit);
     let final_message = last_message_of(&monitored.exit);
     job.diag.info(
@@ -5248,7 +5274,14 @@ fn finish(
     };
     if job.babysit.is_some() {
         settle_babysit(inner, store, job, &monitored);
-        return close(resolution);
+        return close(resolution).map(|()| None);
+    }
+    if let AgentExit::Completed { code: Some(0), .. } = monitored.exit {
+        if !monitored.cancellation_requested {
+            if let Some(next) = continue_unfinished(store, job, owner, tail) {
+                return Ok(Some(next));
+            }
+        }
     }
     if monitored.user_interrupted {
         let awaits_pull_request = store
@@ -5269,7 +5302,7 @@ fn finish(
         {
             inner.request_pass();
         }
-        return close(resolution);
+        return close(resolution).map(|()| None);
     }
     if let AgentExit::Cancelled { .. } = monitored.exit {
         if monitored.cancellation_requested && monitored.cancellation_succeeded {
@@ -5287,7 +5320,7 @@ fn finish(
                     ]),
                 );
             }
-            return confirmed;
+            return confirmed.map(|()| None);
         }
         fail_after_agent_exit(
             store,
@@ -5299,7 +5332,8 @@ fn finish(
             CancellationStatus::Failed
         } else {
             CancellationStatus::Rejected
-        });
+        })
+        .map(|()| None);
     }
     if let Some(supervision) = &monitored.supervision_error {
         fail_after_agent_exit(
@@ -5308,7 +5342,7 @@ fn finish(
             &format!("Supervision error: {supervision}"),
             final_message,
         );
-        return close(resolution);
+        return close(resolution).map(|()| None);
     }
     match monitored.exit {
         // A clean exit is settled by what the worker reported first: a wait parks the run and
@@ -5318,7 +5352,7 @@ fn finish(
             if !monitored.cancellation_requested
                 && settled_by_report(store, job, tail, final_message) =>
         {
-            close(resolution)
+            close(resolution).map(|()| None)
         }
         AgentExit::Completed {
             code: Some(0),
@@ -5338,7 +5372,7 @@ fn finish(
                     )
                     .map_err(|error| format!("cannot park task for queued messages: {error}"))?;
                 inner.request_pass();
-                return close(resolution);
+                return close(resolution).map(|()| None);
             }
             // An attempt that reported its pull request waits for that pull request, however its
             // last session ends. It never becomes a candidate: MCAO would verify and publish a
@@ -5353,7 +5387,7 @@ fn finish(
                         WaitReason::PullRequest,
                         last_message.as_deref(),
                     );
-                    return close(resolution);
+                    return close(resolution).map(|()| None);
                 }
                 Err(error) => {
                     fail_after_agent_exit(
@@ -5364,7 +5398,7 @@ fn finish(
                         ),
                         last_message.as_deref(),
                     );
-                    return close(resolution);
+                    return close(resolution).map(|()| None);
                 }
             }
             store
@@ -5428,7 +5462,7 @@ fn finish(
                 record_summary(store, job, final_message, Some(0));
                 let reason = no_change_reason(final_message);
                 fail_records(store, job, SessionState::Exited, Some(reason.as_str()));
-                return close(resolution);
+                return close(resolution).map(|()| None);
             }
             let changed_files = changed.map_or(0, |count| u32::try_from(count).unwrap_or(u32::MAX));
             record_summary(store, job, final_message, Some(changed_files));
@@ -5441,7 +5475,7 @@ fn finish(
             job.diag
                 .info(LOG, "candidate_ready", &job.event_fields(&[]));
             capture_report(store, job, last_message.as_deref());
-            close(resolution)
+            close(resolution).map(|()| None)
         }
         _ => {
             fail_after_agent_exit(
@@ -5454,7 +5488,7 @@ fn finish(
             if outcome == "failed" && provider_limit(&reason) {
                 hand_over_provider_limit(inner, store, job);
             }
-            Ok(())
+            Ok(None)
         }
     }
 }
@@ -5772,6 +5806,73 @@ fn abandon_babysit(inner: &Inner, job: &Job) {
     }
 }
 
+/// The session's status lines that count for its settlement: a `pr-opened` line only for a task
+/// that delivers by its worker's pull request.
+fn reported_lines(store: &SqliteStore, job: &Job, tail: &StatusTail) -> Vec<StatusLine> {
+    let reports = reports_pull_requests(store, &job.task_id);
+    tail.lines
+        .iter()
+        .map(|(_, line)| line.clone())
+        .filter(|line| reports || line.verb != StatusVerb::PullRequestOpened)
+        .collect()
+}
+
+/// The next session of a run whose worker ended its turn cleanly with checklist items left, as
+/// [`status_rules::continuation`] decides. `None` settles the run as the worker reported: a
+/// babysit, a run with messages waiting to be delivered, a run that cannot be resumed and a run
+/// whose next session cannot be recorded, as when a cancellation is requested, are never
+/// continued. The recording closes `owner`, the ended session's cancellation owner.
+fn continue_unfinished(
+    store: &SqliteStore,
+    job: &Job,
+    owner: &CancellationOwner,
+    tail: &StatusTail,
+) -> Option<Job> {
+    if job.babysit.is_some()
+        || store
+            .has_undelivered_task_messages(&job.task_id)
+            .unwrap_or(true)
+        || resume_refusal(&job.agent, job.permission).is_some()
+    {
+        return None;
+    }
+    let agent_session_id = tail.agent_session_id.clone()?;
+    let lines = reported_lines(store, job, tail);
+    let progress = status_rules::continuation(&lines, job.continued.from, job.continued.times)?;
+    let session_id = match store.continue_running_session(owner, &job.agent, &agent_session_id) {
+        Ok(session_id) => session_id,
+        Err(error) => {
+            job.diag.error(
+                LOG,
+                "continuation_not_recorded",
+                &job.event_fields(&[("error", &error.to_string())]),
+            );
+            return None;
+        }
+    };
+    let continued = Continued {
+        from: Some(progress),
+        times: job.continued.times + 1,
+    };
+    job.diag.info(
+        LOG,
+        "worker_continued",
+        &job.event_fields(&[
+            ("checked", &progress.checked.to_string()),
+            ("total", &progress.total.to_string()),
+            ("times", &continued.times.to_string()),
+        ]),
+    );
+    Some(Job {
+        session_id,
+        objective: orchestrator_core::brief::render_continuation(progress),
+        images: Arc::from(Vec::new()),
+        session: JobSession::Resume(agent_session_id),
+        continued,
+        ..job.clone()
+    })
+}
+
 /// Settles a clean exit from the worker's status lines when they decide it, and says whether
 /// they did. A wait parks the run (or fails it when it could not resume at the same level); a
 /// `failed` line fails it. Anything else is left to the candidate path.
@@ -5781,13 +5882,7 @@ fn settled_by_report(
     tail: &StatusTail,
     final_message: Option<&str>,
 ) -> bool {
-    let reports = reports_pull_requests(store, &job.task_id);
-    let lines: Vec<_> = tail
-        .lines
-        .iter()
-        .map(|(_, line)| line.clone())
-        .filter(|line| reports || line.verb != StatusVerb::PullRequestOpened)
-        .collect();
+    let lines = reported_lines(store, job, tail);
     match status_rules::settle(&lines) {
         Settlement::Ordinary => false,
         Settlement::ReportedFailure(note) => {

@@ -1199,6 +1199,15 @@ waits by ending its turn; a reply reaches it by resuming its own CLI session. Th
   fails the attempt with the worker's reason. A `done` line is only a claim: the candidate
   commit and verification decide, so an Implement task that changed nothing still fails. A
   pending cancel wins over all of these. A run that exited with an error fails as before.
+- **Continuing an unfinished checklist.** A `working` note may start with `<checked>/<total>`.
+  When a run exits cleanly, has no question or pull-request wait, has no message waiting, can
+  resume at its level, and its last count has items left and is higher than the count its
+  session started from, the daemon resumes the same CLI session instead of settling
+  (`worker_status::continuation`, `executor::continue_unfinished`). In one transaction
+  (`SqliteStore::continue_running_session`) it closes the session's cancellation owner, marks
+  the session `Exited` and adds a `Spawning` session of the same attempt; the task and the
+  attempt stay `Running`. A requested cancel refuses it. The prompt
+  (`brief::render_continuation`) names the unchecked count. At most 12 continuations a run.
 - **Waiting.** No process runs and no worker slot is counted; the worktree stays leased.
   Stall detection and work checks ignore the task. A restart keeps it waiting. It can be
   cancelled at once (`tasks.cancel`), and it cannot be archived. Wakes:

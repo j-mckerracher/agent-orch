@@ -1468,6 +1468,111 @@ impl SqliteStore {
             Ok(())
         })
     }
+
+    /// Continues a running attempt whose worker ended its turn with work left, in one
+    /// transaction: the ended session's cancellation owner is closed, the session goes `Exited`,
+    /// and a `Spawning` session of the same attempt and agent CLI session is added. The task and
+    /// the attempt stay `Running`. Returns the new session's id. Refused while a cancellation is
+    /// requested, so a cancel always wins over a continuation, and unless both are `Running`.
+    pub fn continue_running_session(
+        &self,
+        owner: &CancellationOwner,
+        adapter: &str,
+        agent_session_id: &str,
+    ) -> Result<String, StoreError> {
+        validate_cancellation_owner(owner)?;
+        let owner = owner.clone();
+        let (adapter, agent_session_id) = (adapter.to_owned(), agent_session_id.to_owned());
+        let owner_key = cancellation_owner_key(&owner);
+        let owner_method = cancellation_owner_method(&owner);
+        let request_key = cancellation_request_key(&owner);
+        let fingerprint = cancellation_fingerprint(&owner);
+        let running = encode(&AttemptState::Running)?;
+        self.call(move |pool| async move {
+            let mut transaction = pool.begin_with("BEGIN IMMEDIATE").await?;
+            let Some((stored_method, stored_fingerprint, owner_result)) =
+                read_idempotency_record(&mut transaction, &owner_key).await?
+            else {
+                return Err(StoreError::NoActiveCancellationOwner {
+                    task_id: owner.task_id,
+                    session_id: owner.session_id,
+                });
+            };
+            verify_cancellation_record(
+                &owner,
+                &owner_method,
+                &fingerprint,
+                &stored_method,
+                &stored_fingerprint,
+            )?;
+            if owner_result.is_some()
+                || read_idempotency_record(&mut transaction, &request_key)
+                    .await?
+                    .is_some()
+            {
+                return Err(StoreError::CancellationConflict {
+                    task_id: owner.task_id,
+                    detail: "a cancellation is requested or the owner is closed",
+                });
+            }
+            let task_state = current_task_state(&mut transaction, &owner.task_id).await?;
+            let attempt: Option<(String, i64)> = sqlx::query_as(
+                "SELECT state, attempt_number FROM attempts WHERE task_id = ? AND id = ?",
+            )
+            .bind(&owner.task_id)
+            .bind(&owner.attempt_id)
+            .fetch_optional(&mut *transaction)
+            .await?;
+            let number = match attempt {
+                Some((state, number)) if task_state == TaskState::Running && state == running => {
+                    number
+                }
+                _ => {
+                    return Err(StoreError::CancellationConflict {
+                        task_id: owner.task_id,
+                        detail: "the task or its attempt is no longer running",
+                    })
+                }
+            };
+            close_cancellation_owner(
+                &mut transaction,
+                &owner,
+                &owner_key,
+                &owner_method,
+                &fingerprint,
+            )
+            .await?;
+            crate::sqlite_worker_status::set_session_state(
+                &mut transaction,
+                &owner.task_id,
+                &owner.session_id,
+                SessionState::Exited,
+            )
+            .await?;
+            let sessions: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM sessions WHERE task_id = ? AND attempt_id = ?",
+            )
+            .bind(&owner.task_id)
+            .bind(&owner.attempt_id)
+            .fetch_one(&mut *transaction)
+            .await?;
+            let session = Session {
+                id: format!("{}-session-{number}-{}", owner.task_id, sessions + 1),
+                attempt_id: owner.attempt_id.clone(),
+                adapter,
+                state: SessionState::Spawning,
+            };
+            crate::sqlite_worker_status::add_delivery_session(
+                &mut transaction,
+                &owner.task_id,
+                &session,
+                Some(&agent_session_id),
+            )
+            .await?;
+            transaction.commit().await?;
+            Ok(session.id)
+        })
+    }
 }
 
 async fn read_open_cancellation_owners(

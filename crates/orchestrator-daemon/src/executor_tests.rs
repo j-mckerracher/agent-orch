@@ -2467,6 +2467,7 @@ fn the_git_guard_is_for_tasks_below_full_only() {
         status_dir: PathBuf::new(),
         session: JobSession::New(String::new()),
         babysit: None,
+        continued: Continued::default(),
         diag: orchestrator_diagnostics::Diagnostics::memory(),
         output: Default::default(),
     };
@@ -2531,6 +2532,7 @@ fn an_owner_of_its_pull_request_gets_the_push_guard_at_every_level_it_runs() {
         status_dir: PathBuf::new(),
         session: JobSession::New(String::new()),
         babysit: None,
+        continued: Continued::default(),
         diag: orchestrator_diagnostics::Diagnostics::memory(),
         output: Default::default(),
     };
@@ -4580,6 +4582,7 @@ mod usage_paths {
             status_dir: PathBuf::new(),
             session: JobSession::New(String::new()),
             babysit: None,
+            continued: Continued::default(),
             diag: orchestrator_diagnostics::Diagnostics::memory(),
             output: Default::default(),
         };
@@ -4811,6 +4814,7 @@ mod usage_paths {
             status_dir: PathBuf::new(),
             session: JobSession::New(String::new()),
             babysit: None,
+            continued: Continued::default(),
             diag: orchestrator_diagnostics::Diagnostics::memory(),
             output: Default::default(),
         };
@@ -5799,6 +5803,62 @@ fn a_failed_report_fails_the_attempt_and_a_done_claim_does_not_make_a_candidate(
     api.shutdown();
 }
 
+#[test]
+fn a_worker_that_stops_with_checklist_items_left_is_resumed_in_its_own_session() {
+    let fixture = Fixture::new();
+    let (first, resumed) = (fixture.marker("first-argv"), fixture.marker("resumed-argv"));
+    let program = status_agent(
+        &fixture,
+        &first,
+        &resumed,
+        &["working 1/3 first batch", "failed the rest is left"],
+    );
+    let api = fixture.api(&program);
+    let task_id = fixture.submit_restricted(&api, "continues", 0);
+
+    let done = wait_state(&api, &task_id, "Succeeded");
+    assert_eq!(done["attempts"].as_array().unwrap().len(), 1);
+    let sessions: Vec<_> = done["sessions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|session| session["state"].as_str().unwrap())
+        .collect();
+    assert_eq!(sessions, ["Exited", "Exited"]);
+    let resumed_argv = fs::read_to_string(&resumed).unwrap();
+    assert!(resumed_argv.contains(FIXTURE_THREAD), "{resumed_argv}");
+    assert!(
+        resumed_argv.contains("You ended your turn with 2 of the 3 items on your list unchecked."),
+        "{resumed_argv}"
+    );
+    api.shutdown();
+}
+
+#[test]
+fn a_continued_worker_that_checks_nothing_more_is_settled_as_it_reported() {
+    let fixture = Fixture::new();
+    let stuck = fixture.script(
+        "stuck-reporter",
+        &format!(
+            "dir=''\nprev=''\n\
+             for arg in \"$@\"; do if [ \"$prev\" = --add-dir ] && [ -z \"$dir\" ]; then dir=\"$arg\"; fi; prev=\"$arg\"; done\n\
+             if [ -n \"$dir\" ]; then printf '%s' \"$dir\" > '{remembered}'; else dir=$(cat '{remembered}'); fi\n\
+             {THREAD_STARTED}printf 'working 1/3 stuck\\nfailed nothing moves\\n' >> \"$dir/status\"\n{TURN_COMPLETED}",
+            remembered = fixture.marker("status-dir").display(),
+        ),
+    );
+    let api = fixture.api(&stuck);
+    let task_id = fixture.submit_restricted(&api, "stuck", 0);
+
+    let failed = wait_state(&api, &task_id, "Failed");
+    assert_eq!(
+        failed["attempts"][0]["failure_reason"],
+        "The agent reported that it failed: nothing moves."
+    );
+    assert_eq!(failed["sessions"].as_array().unwrap().len(), 2);
+    api.shutdown();
+}
+
 #[path = "api_models_tests.rs"]
 mod model_selection;
 
@@ -6106,6 +6166,7 @@ mod steer_paths {
                     status_dir: PathBuf::new(),
                     session: JobSession::New(String::new()),
                     babysit: None,
+                    continued: Continued::default(),
                     diag: orchestrator_diagnostics::Diagnostics::memory(),
                     output: Default::default(),
                 };
