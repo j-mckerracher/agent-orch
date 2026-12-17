@@ -2,11 +2,12 @@
 //! (`USER_ONLY_METHODS`), so only the desktop's approver session reaches these handlers. The
 //! control origin, the invoker, and the storage bucket come from the daemon's own configuration
 //! (`CloudConfig`), never from a call: the bearer is minted for the configured origin and sent
-//! nowhere else, and signed storage URLs must name the configured bucket. Archives and bundles that
-//! the call does not keep go into an owner-only scratch directory, removed on return.
+//! nowhere else, and signed storage URLs must name the configured bucket. Archives and bundles go into an owner-only
+//! scratch directory; an unresolved submission keeps a private replay snapshot until its outcome settles.
 
 use std::collections::BTreeSet;
 use std::fs;
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
 use std::thread::JoinHandle;
@@ -20,6 +21,7 @@ use orchestrator_git::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 use super::cloud_source::{choose_source, github_source_of, GithubSource, SourceChoice};
@@ -571,11 +573,7 @@ impl CloudSignInCheck {
         }
     }
 
-    fn sign_in_required(
-        cloud: &CloudConfig,
-        detail: String,
-        explicit_adc_override: bool,
-    ) -> Self {
+    fn sign_in_required(cloud: &CloudConfig, detail: String, explicit_adc_override: bool) -> Self {
         let command = sign_in_command(cloud, &detail, explicit_adc_override);
         Self {
             status: CloudSignInStatus::SignInRequired.as_str(),
@@ -926,6 +924,20 @@ impl DaemonApi {
         if active.iter().any(|id| uploads.contains(*id)) {
             return Err(cloud_refusal(CloudRefusal::UploadInFlight));
         }
+        for task_id in active {
+            if self
+                .store
+                .cloud_request_uuid(task_id)
+                .map_err(map_store_error)?
+                .is_some()
+                && self
+                    .store
+                    .cloud_outcome_unknown(task_id)
+                    .map_err(map_store_error)?
+            {
+                return Err(cloud_refusal(CloudRefusal::AwaitingSettlement));
+            }
+        }
         Ok(Some(uploads))
     }
 
@@ -959,6 +971,19 @@ impl DaemonApi {
         request: &SubmitParams,
         connect: impl FnOnce() -> Result<U, RpcError>,
     ) -> Result<Value, RpcError> {
+        self.submit_cloud_run_with_prepare(request, connect, prepare_dependencies)
+    }
+
+    pub(super) fn submit_cloud_run_with_prepare<U: Uploader>(
+        &self,
+        request: &SubmitParams,
+        connect: impl FnOnce() -> Result<U, RpcError>,
+        prepare: impl FnOnce(
+            &Derived,
+            &[String],
+            &Path,
+        ) -> Result<Option<DependencyBundle>, LaunchFailure>,
+    ) -> Result<Value, RpcError> {
         if let Some(receipt) = self.replayed_task_only_receipt(request)? {
             return Ok(receipt);
         }
@@ -973,16 +998,34 @@ impl DaemonApi {
             }));
         }
         self.cloud_grant(&task.contract.project_id, task.contract.kind)?;
-        // Derived and checked before the replay, so a replay that names a differing field is refused by name and
-        // uploads nothing (DPES-882 decision 008).
         let placement = self
             .store
             .cloud_placement(task_id)
             .map_err(map_store_error)?;
-        let derived = derive_submit(&self.store, &self.config, &task, placement.as_ref())
-            .map_err(LaunchFailure::into_rpc)?;
-        check_supplied(request, &derived).map_err(cloud_refusal)?;
-        if let Some(receipt) = self.replay_or_refuse(&task, supplied)? {
+        let receipt = self.replay_or_refuse(&task, supplied)?;
+        let saved = if receipt.is_some() {
+            None
+        } else {
+            match stored_replay(&self.store, &self.config.data_dir, task_id)
+                .map_err(LaunchFailure::into_rpc)?
+            {
+                Some(saved) => Some(saved),
+                None => placed_orphan_replay(&self.store, &self.config.data_dir, task_id)
+                    .map_err(LaunchFailure::into_rpc)?,
+            }
+        };
+        let derived = if let Some(saved) = saved {
+            check_replay_supplied(request, &saved).map_err(cloud_refusal)?;
+            check_saved_repair(&self.store, task_id, &saved.request)
+                .map_err(LaunchFailure::into_rpc)?;
+            None
+        } else {
+            let derived = derive_submit(&self.store, &self.config, &task, placement.as_ref())
+                .map_err(LaunchFailure::into_rpc)?;
+            check_supplied(request, &derived).map_err(cloud_refusal)?;
+            Some(derived)
+        };
+        if let Some(receipt) = receipt {
             return Ok(receipt);
         }
         // The fast refusal, in the protocol's order. The claim below decides the room again, under the lock.
@@ -1021,37 +1064,85 @@ impl DaemonApi {
             return Ok(receipt);
         }
         let candidate = supplied.map_or_else(submit::new_request_id, str::to_owned);
-        let request_uuid = match self.store.ensure_cloud_request(task_id, &candidate) {
-            Ok(uuid) => uuid,
-            Err(StoreError::AlreadyExists(_)) => {
-                return Err(cloud_refusal(CloudRefusal::InvalidRequest {
+        let caps = self.config.cloud_caps;
+        let mut admission_refused = false;
+        let started = with_scratch(|scratch| {
+            let uploader = connect()?;
+            let replay = match stored_replay(&self.store, &self.config.data_dir, task_id)? {
+                Some(saved) => Some(saved),
+                None => placed_orphan_replay(&self.store, &self.config.data_dir, task_id)?,
+            };
+            let mut upload = if let Some(replay) = replay {
+                if supplied.is_some_and(|sent| Some(sent) != replay.request.request_uuid.as_deref())
+                {
+                    admission_refused = true;
+                    return Err(LaunchFailure::Refused(CloudRefusal::InvalidRequest {
+                        field: "request_uuid",
+                    }));
+                }
+                check_replay_supplied(request, &replay).map_err(LaunchFailure::Refused)?;
+                check_saved_repair(&self.store, task_id, &replay.request)?;
+                replay.request
+            } else {
+                let derived = derived.ok_or(LaunchFailure::Fault(RpcError::Conflict))?;
+                let (source, dependencies) = run_source(
+                    &uploader,
+                    scratch,
+                    &derived,
+                    placement.is_some(),
+                    caps.source_max_bytes,
+                    &self.config.diagnostics,
+                    prepare,
+                )?;
+                let repo = derived.repo.clone();
+                let upload = run_request(derived, source, candidate.clone(), dependencies);
+                save_replay(&self.config.data_dir, &repo, &upload, None)
+                    .map_err(|error| internal("cloud-replay", &error))?
+            };
+            let request_uuid = upload
+                .request_uuid
+                .as_deref()
+                .ok_or(LaunchFailure::Fault(RpcError::Internal))?;
+            let stored = match self.store.ensure_cloud_request(task_id, request_uuid) {
+                Ok(stored) => stored,
+                Err(error)
+                    if matches!(error, StoreError::AlreadyExists(_))
+                        || WaitError::of(&error) == Some(WaitError::QuestionOpen) =>
+                {
+                    admission_refused = true;
+                    if self
+                        .store
+                        .cloud_request_uuid(task_id)
+                        .map_err(map_store_error)?
+                        .is_none()
+                    {
+                        remove_replay(&self.config.data_dir, task_id)
+                            .map_err(|error| internal("cloud-replay", &error))?;
+                    }
+                    return Err(if matches!(error, StoreError::AlreadyExists(_)) {
+                        LaunchFailure::Refused(CloudRefusal::InvalidRequest {
+                            field: "request_uuid",
+                        })
+                    } else {
+                        LaunchFailure::Fault(RpcError::Conflict)
+                    });
+                }
+                Err(error) => return Err(LaunchFailure::Fault(map_store_error(error))),
+            };
+            if stored != request_uuid || supplied.is_some_and(|sent| sent != stored) {
+                admission_refused = true;
+                return Err(LaunchFailure::Refused(CloudRefusal::InvalidRequest {
                     field: "request_uuid",
                 }));
             }
-            Err(error) if WaitError::of(&error) == Some(WaitError::QuestionOpen) => {
-                return Err(RpcError::Conflict);
-            }
-            Err(error) => return Err(map_store_error(error)),
-        };
-        if supplied.is_some_and(|sent| sent != request_uuid.as_str()) {
-            return Err(cloud_refusal(CloudRefusal::InvalidRequest {
-                field: "request_uuid",
-            }));
-        }
-        let caps = self.config.cloud_caps;
-        let started = with_scratch(|scratch| {
-            let uploader = connect()?;
-            let (source, dependencies) = run_source(
+            check_saved_repair(&self.store, task_id, &upload)?;
+            submit_with_retries(
+                &self.store,
+                &self.config.data_dir,
+                task_id,
+                &mut upload,
                 &uploader,
-                scratch,
-                &derived,
-                placement.is_some(),
-                caps.source_max_bytes,
-                &self.config.diagnostics,
-                prepare_dependencies,
-            )?;
-            let mut upload = run_request(derived, source, request_uuid.clone(), dependencies);
-            submit_with_retries(&self.store, task_id, &mut upload, &uploader)
+            )
         })
         .and_then(|answer| {
             let run_id = run_id_of(&answer)?;
@@ -1072,6 +1163,13 @@ impl DaemonApi {
             ))
         });
         started.map_err(|failure| {
+            if admission_refused {
+                return failure.into_rpc();
+            }
+            let failure = match preserve_unknown_outcome(&self.store, task_id, failure) {
+                Ok(failure) => failure,
+                Err(error) => return error,
+            };
             if !matches!(&failure, LaunchFailure::Refused(refusal) if refusal.retryable()) {
                 record_run_failure(&self.store, &self.config.diagnostics, task_id, &failure);
             }
@@ -1742,6 +1840,13 @@ pub(super) fn dispatch_cloud_queue(
 ) {
     let caps = config.cloud_caps;
     let diag = &config.diagnostics;
+    if let Err(error) = cleanup_replays(store, config) {
+        diag.warn(
+            "cloud",
+            "cloud_replay_cleanup_failed",
+            &[("error", &error.to_string())],
+        );
+    }
     // A finished task is never queued again, so its request row is released: one bounded page per tick (DPES-881).
     if let Err(error) = store.release_finished_cloud_requests(CLOUD_REQUEST_SWEEP_PAGE) {
         diag.error(
@@ -1820,7 +1925,9 @@ pub(super) fn dispatch_cloud_queue(
             // A task the scheduler holds back (a dependency not succeeded, an open question or a
             // suspended workstream) stays queued, and the pass goes on past it.
             if config.cloud_dispatch_hold.repair_is_backing_off()
-                && store.cloud_pr_repair(&task_id).is_ok_and(|repair| repair.is_some())
+                && store
+                    .cloud_pr_repair(&task_id)
+                    .is_ok_and(|repair| repair.is_some())
             {
                 continue;
             }
@@ -2315,6 +2422,18 @@ pub(super) fn submit_cloud_run_with<U: Uploader>(
     };
     match execution_guard::dispatch_gate(granted, running, caps.max_concurrent) {
         DispatchGate::Revoked => {
+            match store.cloud_request_uuid(task_id) {
+                Ok(Some(_)) if !matches!(store.cloud_outcome_unknown(task_id), Ok(false)) => return,
+                Err(error) => {
+                    diag.error(
+                        "cloud",
+                        "cloud_request_unreadable",
+                        &[("task_id", task_id), ("error", &error.to_string())],
+                    );
+                    return;
+                }
+                _ => {}
+            }
             // A placed task returns to the local queue: the cloud may no longer run it (DPES-1296).
             let outcome = if placement.is_some() {
                 store
@@ -2343,11 +2462,29 @@ pub(super) fn submit_cloud_run_with<U: Uploader>(
     let repair = match store.cloud_pr_repair(task_id) {
         Ok(repair) => repair,
         Err(error) => {
-            diag.error("cloud", "cloud_repair_unreadable", &[("task_id", task_id), ("error", &error.to_string())]);
+            diag.error(
+                "cloud",
+                "cloud_repair_unreadable",
+                &[("task_id", task_id), ("error", &error.to_string())],
+            );
             return;
         }
     };
-    let failure = match launch(store, config, task_id, &task, placement.as_ref(), connect) {
+    let launched = match launch(store, config, task_id, &task, placement.as_ref(), connect) {
+        Err(failure) => match preserve_unknown_outcome(store, task_id, failure) {
+            Ok(failure) => Err(failure),
+            Err(error) => {
+                diag.error(
+                    "cloud",
+                    "cloud_task_unreadable",
+                    &[("task_id", task_id), ("error", &format!("{error:?}"))],
+                );
+                return;
+            }
+        },
+        answer => answer,
+    };
+    let failure = match launched {
         Ok(None) => {
             config.cloud_dispatch_hold.clear();
             return;
@@ -2358,23 +2495,55 @@ pub(super) fn submit_cloud_run_with<U: Uploader>(
                 Ok(_) => {
                     if let Some(repair) = &repair {
                         config.cloud_dispatch_hold.clear_repair();
-                        if let Err(error) = store.set_cloud_pr_repair_admission_hold(&repair.parent_id, None) {
-                            diag.warn("cloud", "cloud_repair_hold_unrecorded", &[("task_id", task_id), ("error", &error.to_string())]);
+                        if let Err(error) =
+                            store.set_cloud_pr_repair_admission_hold(&repair.parent_id, None)
+                        {
+                            diag.warn(
+                                "cloud",
+                                "cloud_repair_hold_unrecorded",
+                                &[("task_id", task_id), ("error", &error.to_string())],
+                            );
                         }
                     }
                     return;
                 }
-                Err(error) => LaunchFailure::Fault(map_store_error(error)),
+                Err(error) => match preserve_unknown_outcome(
+                    store,
+                    task_id,
+                    LaunchFailure::Fault(map_store_error(error)),
+                ) {
+                    Ok(failure) => failure,
+                    Err(error) => {
+                        diag.error(
+                            "cloud",
+                            "cloud_task_unreadable",
+                            &[("task_id", task_id), ("error", &format!("{error:?}"))],
+                        );
+                        return;
+                    }
+                },
             }
         }
-        Err(LaunchFailure::Refused(refusal)) if repair.is_some() && repair_wait_reason(&refusal).is_some() => {
+        Err(LaunchFailure::Refused(refusal))
+            if repair.is_some() && repair_wait_reason(&refusal).is_some() =>
+        {
             if let (Some(repair), Some(reason)) = (&repair, repair_wait_reason(&refusal)) {
                 let code = refusal_code(&refusal);
                 config.cloud_dispatch_hold.record_repair(code);
-                if let Err(error) = store.set_cloud_pr_repair_admission_hold(&repair.parent_id, Some(reason)) {
-                    diag.warn("cloud", "cloud_repair_hold_unrecorded", &[("task_id", task_id), ("error", &error.to_string())]);
+                if let Err(error) =
+                    store.set_cloud_pr_repair_admission_hold(&repair.parent_id, Some(reason))
+                {
+                    diag.warn(
+                        "cloud",
+                        "cloud_repair_hold_unrecorded",
+                        &[("task_id", task_id), ("error", &error.to_string())],
+                    );
                 }
-                diag.info("cloud", "cloud_repair_waiting", &[("task_id", task_id), ("reason", code)]);
+                diag.info(
+                    "cloud",
+                    "cloud_repair_waiting",
+                    &[("task_id", task_id), ("reason", code)],
+                );
             }
             return;
         }
@@ -2428,7 +2597,7 @@ pub(super) fn submit_cloud_run_with<U: Uploader>(
 /// Launches the task's run (DPES-882 guard order, after the grant and the run slot): the transfer config, the run
 /// settings, the origin repository, the source choice and its export, then the submit under the retry rules. Nothing is
 /// uploaded unless every earlier step passes. Returns the run id the service issued.
-fn launch<U: Uploader>(
+pub(super) fn launch<U: Uploader>(
     store: &SqliteStore,
     config: &ExecutorConfig,
     task_id: &str,
@@ -2437,37 +2606,68 @@ fn launch<U: Uploader>(
     connect: impl FnOnce() -> Result<U, RpcError>,
 ) -> Result<Option<String>, LaunchFailure> {
     ensure_transfer_configured(&config.cloud)?;
-    let derived = derive_submit(store, config, task, placement)?;
-    if placement.is_some_and(CloudPlacement::is_cloud_first)
-        && !store
-            .record_delivery_repository(task_id, &derived.origin_repository)
-            .map_err(map_store_error)?
-    {
-        return Err(LaunchFailure::Fault(RpcError::InvalidParamsDetail(
-            "the Cloud First task's origin changed after dispatch was prepared".to_owned(),
-        )));
-    }
     with_scratch(|scratch| {
         let uploader = connect()?;
-        let (source, dependencies) = run_source(
-            &uploader,
-            scratch,
-            &derived,
-            placement.is_some(),
-            config.cloud_caps.source_max_bytes,
-            &config.diagnostics,
-            prepare_dependencies,
-        )?;
-        // The request id is durable before the first attempt: the first stored one wins, so a restart replays it.
-        let request_uuid = match store.ensure_cloud_request(task_id, &submit::new_request_id()) {
+        let replay = match stored_replay(store, &config.data_dir, task_id)? {
+            Some(saved) => Some(saved),
+            None => placed_orphan_replay(store, &config.data_dir, task_id)?,
+        };
+        let mut request = if let Some(replay) = replay {
+            check_saved_repair(store, task_id, &replay.request)?;
+            replay.request
+        } else {
+            let derived = derive_submit(store, config, task, placement)?;
+            if placement.is_some_and(CloudPlacement::is_cloud_first)
+                && !store
+                    .record_delivery_repository(task_id, &derived.origin_repository)
+                    .map_err(map_store_error)?
+            {
+                return Err(LaunchFailure::Fault(RpcError::InvalidParamsDetail(
+                    "the Cloud First task's origin changed after dispatch was prepared".to_owned(),
+                )));
+            }
+            let (source, dependencies) = run_source(
+                &uploader,
+                scratch,
+                &derived,
+                placement.is_some(),
+                config.cloud_caps.source_max_bytes,
+                &config.diagnostics,
+                prepare_dependencies,
+            )?;
+            let repo = derived.repo.clone();
+            let request = run_request(derived, source, submit::new_request_id(), dependencies);
+            let generation = store
+                .cloud_placement_generation(task_id)
+                .map_err(map_store_error)?;
+            save_replay(&config.data_dir, &repo, &request, generation)
+                .map_err(|error| internal("cloud-replay", &error))?
+        };
+        let request_uuid = request
+            .request_uuid
+            .as_deref()
+            .ok_or(LaunchFailure::Fault(RpcError::Internal))?;
+        let stored = match store.ensure_cloud_request(task_id, request_uuid) {
             Ok(uuid) => uuid,
             Err(error) if WaitError::of(&error) == Some(WaitError::QuestionOpen) => {
-                return Ok(None)
+                if store
+                    .cloud_request_uuid(task_id)
+                    .map_err(map_store_error)?
+                    .is_none()
+                {
+                    remove_replay(&config.data_dir, task_id)
+                        .map_err(|error| internal("cloud-replay", &error))?;
+                }
+                return Ok(None);
             }
             Err(error) => return Err(LaunchFailure::Fault(map_store_error(error))),
         };
-        let mut request = run_request(derived, source, request_uuid, dependencies);
-        let receipt = submit_with_retries(store, task_id, &mut request, &uploader)?;
+        if stored != request_uuid {
+            return Err(LaunchFailure::Refused(CloudRefusal::AwaitingSettlement));
+        }
+        check_saved_repair(store, task_id, &request)?;
+        let receipt =
+            submit_with_retries(store, &config.data_dir, task_id, &mut request, &uploader)?;
         Ok(Some(run_id_of(&receipt)?.to_owned()))
     })
 }
@@ -2489,8 +2689,12 @@ fn run_source<U: Uploader>(
         derived.publication,
         submit::ReferencePublication::CandidateOnly { .. }
     );
-    if repair && matches!(&status, Ok(orchestrator_cloud::github::GrantStatus::Connected(grant)) if !grant.candidate_repairs) {
-        return Err(LaunchFailure::Refused(CloudRefusal::RepairBackendUnavailable));
+    if repair
+        && matches!(&status, Ok(orchestrator_cloud::github::GrantStatus::Connected(grant)) if !grant.candidate_repairs)
+    {
+        return Err(LaunchFailure::Refused(
+            CloudRefusal::RepairBackendUnavailable,
+        ));
     }
     let github = github_source_of(status).map_err(LaunchFailure::Refused)?;
     let choice = match choose_source(placed || repair, github).map_err(LaunchFailure::Refused)? {
@@ -2558,7 +2762,7 @@ fn run_source<U: Uploader>(
 
 /// The values one cloud run is submitted with, derived from its task, the task's project and the daemon's run
 /// settings (DPES-882 decision 008). Deriving reads and never writes: nothing is exported or uploaded here.
-struct Derived {
+pub(super) struct Derived {
     /// The project's root: the repository the source is exported from.
     repo: PathBuf,
     /// The task's pinned base commit.
@@ -2592,22 +2796,7 @@ fn derive_submit(
     task: &TaskRecord,
     placement: Option<&CloudPlacement>,
 ) -> Result<Derived, LaunchFailure> {
-    let repair = store.cloud_pr_repair(&task.contract.id)
-        .map_err(|error| LaunchFailure::Fault(map_store_error(error)))?;
-    if let Some(repair) = &repair {
-        use orchestrator_store::CloudPrRepairDispatch;
-        match store.cloud_pr_repair_dispatch(repair).map_err(map_store_error)? {
-            CloudPrRepairDispatch::Ready => {}
-            CloudPrRepairDispatch::Paused => {
-                return Err(LaunchFailure::Refused(CloudRefusal::RepairPaused));
-            }
-            CloudPrRepairDispatch::TargetChanged => {
-                return Err(LaunchFailure::Fault(RpcError::InvalidParamsDetail(
-                    "the original pull request no longer authorizes this cloud repair".to_owned(),
-                )));
-            }
-        }
-    }
+    let repair = authorized_repair(store, &task.contract.id)?;
     let settings = config.cloud_run.as_ref().map_err(|error| {
         LaunchFailure::Refused(match error {
             CloudRunSettingsError::Missing(setting) => CloudRefusal::MissingSetting { setting },
@@ -2795,7 +2984,15 @@ fn start_submitted_run(
     } else {
         store.start_cloud_run(task_id, run_id)
     };
-    started.map(|_| ())
+    started.map(|_| {
+        if let Err(error) = remove_replay(&config.data_dir, task_id) {
+            config.diagnostics.warn(
+                "cloud",
+                "cloud_replay_cleanup_failed",
+                &[("error", &error.to_string())],
+            );
+        }
+    })
 }
 
 /// Refuses the first field the caller sent that differs from the derived value, naming it (DPES-882 decision 008).
@@ -2854,6 +3051,478 @@ fn export_run(
     execution_guard::source_size(exported.archive_size, source_max_bytes)
         .map_err(LaunchFailure::Refused)?;
     Ok(exported)
+}
+
+fn authorized_repair(
+    store: &SqliteStore,
+    task_id: &str,
+) -> Result<Option<orchestrator_store::CloudPrRepair>, LaunchFailure> {
+    let repair = store.cloud_pr_repair(task_id).map_err(map_store_error)?;
+    if let Some(repair) = &repair {
+        match store
+            .cloud_pr_repair_dispatch(repair)
+            .map_err(map_store_error)?
+        {
+            orchestrator_store::CloudPrRepairDispatch::Ready => {}
+            orchestrator_store::CloudPrRepairDispatch::Paused => {
+                return Err(LaunchFailure::Refused(CloudRefusal::RepairPaused))
+            }
+            orchestrator_store::CloudPrRepairDispatch::TargetChanged => {
+                return Err(repair_target_changed())
+            }
+        }
+    }
+    Ok(repair)
+}
+
+fn repair_target_changed() -> LaunchFailure {
+    LaunchFailure::Fault(RpcError::InvalidParamsDetail(
+        "the original pull request no longer authorizes this cloud repair".to_owned(),
+    ))
+}
+
+pub(super) fn check_saved_repair(
+    store: &SqliteStore,
+    task_id: &str,
+    request: &submit::SubmitRequest,
+) -> Result<(), LaunchFailure> {
+    let repair = authorized_repair(store, task_id)?;
+    let publication = match &request.source {
+        submit::SubmitSource::Reference {
+            repository,
+            export,
+            publication: submit::ReferencePublication::CandidateOnly { merge_from_sha },
+        } => Some((repository, export, merge_from_sha)),
+        _ => None,
+    };
+    match (repair, publication) {
+        (None, None) => Ok(()),
+        (Some(repair), Some((repository, export, merge_from_sha))) => {
+            let assignment = request.managed_assignment.as_ref();
+            if repository.eq_ignore_ascii_case(&repair.repository)
+                && request
+                    .origin_repository
+                    .eq_ignore_ascii_case(&repair.repository)
+                && export.base_sha == repair.head_sha
+                && *merge_from_sha == repair.merge_from_sha
+                && assignment.is_some_and(|assignment| {
+                    assignment.target_branch == repair.base_branch
+                        && assignment.delivery_mode == "no-mistakes"
+                        && assignment.helper_allowance.is_empty()
+                })
+            {
+                Ok(())
+            } else {
+                Err(repair_target_changed())
+            }
+        }
+        _ => Err(repair_target_changed()),
+    }
+}
+
+const REPLAY_ROOT: &str = "cloud-submit-replay";
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReplaySnapshot {
+    repo: PathBuf,
+    request: submit::SubmitRequest,
+    create_body: Value,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    placement_generation: Option<i64>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReplayEnvelope {
+    version: u8,
+    digest: String,
+    snapshot: ReplaySnapshot,
+}
+
+fn check_replay_supplied(
+    supplied: &SubmitParams,
+    saved: &ReplaySnapshot,
+) -> Result<(), CloudRefusal> {
+    let request = &saved.request;
+    let export = match &request.source {
+        submit::SubmitSource::Bundle(export) | submit::SubmitSource::Reference { export, .. } => {
+            export
+        }
+    };
+    fn agrees<T: PartialEq>(supplied: &Option<T>, original: &T) -> bool {
+        supplied.as_ref().is_none_or(|value| value == original)
+    }
+    let checks = [
+        ("repo", agrees(&supplied.repo, &saved.repo)),
+        ("commit", agrees(&supplied.commit, &export.base_sha)),
+        ("task_file", supplied.task_file.is_none()),
+        ("target", agrees(&supplied.target, &request.target)),
+        ("harness", agrees(&supplied.harness, &request.harness)),
+        ("model", agrees(&supplied.model, &request.model)),
+        ("thinking", agrees(&supplied.thinking, &request.thinking)),
+        (
+            "toolchain_profile",
+            agrees(&supplied.toolchain_profile, &request.toolchain_profile),
+        ),
+        (
+            "max_runtime_seconds",
+            agrees(&supplied.max_runtime_seconds, &request.max_runtime_seconds),
+        ),
+        (
+            "workflow_correlation",
+            agrees(
+                &supplied.workflow_correlation,
+                &request.workflow_correlation,
+            ),
+        ),
+        (
+            "origin_repository",
+            agrees(&supplied.origin_repository, &request.origin_repository),
+        ),
+        ("assignment_id", supplied.assignment_id.is_none()),
+    ];
+    match checks.into_iter().find(|(_, agrees)| !agrees) {
+        Some((field, _)) => Err(CloudRefusal::InvalidRequest { field }),
+        None => Ok(()),
+    }
+}
+
+fn replay_dir(data_dir: &Path, task_id: &str) -> PathBuf {
+    data_dir.join(REPLAY_ROOT).join(task_id)
+}
+
+fn stored_replay(
+    store: &SqliteStore,
+    data_dir: &Path,
+    task_id: &str,
+) -> Result<Option<ReplaySnapshot>, LaunchFailure> {
+    let Some(uuid) = store.cloud_request_uuid(task_id).map_err(map_store_error)? else {
+        return Ok(None);
+    };
+    match fs::symlink_metadata(replay_dir(data_dir, task_id)) {
+        Ok(_) => load_replay(data_dir, task_id, &uuid)
+            .map(Some)
+            .map_err(|_| LaunchFailure::Refused(CloudRefusal::AwaitingSettlement)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            Err(LaunchFailure::Refused(CloudRefusal::AwaitingSettlement))
+        }
+        Err(error) => Err(LaunchFailure::Fault(internal("cloud-replay", &error))),
+    }
+}
+
+fn orphan_replay(data_dir: &Path, task_id: &str) -> Result<Option<ReplaySnapshot>, LaunchFailure> {
+    let dir = replay_dir(data_dir, task_id);
+    match fs::symlink_metadata(&dir) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(LaunchFailure::Fault(internal("cloud-replay", &error))),
+        Ok(_) => {}
+    }
+    let file = fs::File::open(dir.join("request.json"))
+        .map_err(|_| LaunchFailure::Refused(CloudRefusal::AwaitingSettlement))?;
+    let envelope: ReplayEnvelope =
+        serde_json::from_reader(file).map_err(|error| internal("cloud-replay", &error))?;
+    let uuid = envelope
+        .snapshot
+        .request
+        .request_uuid
+        .as_deref()
+        .ok_or(LaunchFailure::Fault(RpcError::Internal))?;
+    if !is_request_uuid(uuid) {
+        return Err(LaunchFailure::Fault(RpcError::Internal));
+    }
+    load_replay(data_dir, task_id, uuid)
+        .map(Some)
+        .map_err(|_| LaunchFailure::Refused(CloudRefusal::AwaitingSettlement))
+}
+
+fn placed_orphan_replay(
+    store: &SqliteStore,
+    data_dir: &Path,
+    task_id: &str,
+) -> Result<Option<ReplaySnapshot>, LaunchFailure> {
+    let Some(saved) = orphan_replay(data_dir, task_id)? else {
+        return Ok(None);
+    };
+    let current = store
+        .cloud_placement_generation(task_id)
+        .map_err(map_store_error)?;
+    // Reversion deletes the request row, so only the placement event distinguishes its stale snapshot from a crash.
+    if saved.placement_generation != current {
+        return Ok(None);
+    }
+    Ok(Some(saved))
+}
+
+fn replay_export_mut(request: &mut submit::SubmitRequest) -> &mut source::SourceExport {
+    match &mut request.source {
+        submit::SubmitSource::Bundle(export) | submit::SubmitSource::Reference { export, .. } => {
+            export
+        }
+    }
+}
+
+fn replay_file_digest(path: &Path) -> io::Result<(u64, String)> {
+    let mut file = fs::File::open(path)?;
+    let mut hash = Sha256::new();
+    let mut buffer = [0; 32768];
+    let mut size = 0u64;
+    loop {
+        let count = file.read(&mut buffer)?;
+        if count == 0 {
+            return Ok((size, format!("{:x}", hash.finalize())));
+        }
+        size += count as u64;
+        hash.update(&buffer[..count]);
+    }
+}
+
+fn replay_file_matches(path: &Path, size: u64, hash: &str) -> io::Result<()> {
+    let (actual_size, actual_hash) = replay_file_digest(path)?;
+    if actual_size != size || actual_hash != hash {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "cloud replay artifact changed",
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn sync_replay_dir(path: &Path) -> io::Result<()> {
+    fs::File::open(path)?.sync_all()
+}
+
+#[cfg(not(unix))]
+fn sync_replay_dir(_path: &Path) -> io::Result<()> {
+    Ok(())
+}
+
+fn write_replay_manifest(dir: &Path, name: &str, snapshot: &ReplaySnapshot) -> io::Result<()> {
+    let bytes = serde_json::to_vec(snapshot)?;
+    let mut file = tempfile::NamedTempFile::new_in(dir)?;
+    orchestrator_private_fs::restrict_to_owner(file.path())?;
+    serde_json::to_writer(
+        &mut file,
+        &json!({"version": 1, "digest": format!("{:x}", Sha256::digest(&bytes)), "snapshot": snapshot}),
+    )?;
+    file.flush()?;
+    file.as_file().sync_all()?;
+    file.persist(dir.join(name)).map_err(|error| error.error)?;
+    sync_replay_dir(dir)
+}
+
+pub(super) fn save_replay(
+    data_dir: &Path,
+    repo: &Path,
+    request: &submit::SubmitRequest,
+    placement_generation: Option<i64>,
+) -> io::Result<submit::SubmitRequest> {
+    let root = data_dir.join(REPLAY_ROOT);
+    orchestrator_private_fs::create_private_dir(&root)?;
+    sync_replay_dir(data_dir)?;
+    let staged = tempfile::Builder::new()
+        .prefix(".stage-")
+        .tempdir_in(&root)?;
+    orchestrator_private_fs::restrict_to_owner(staged.path())?;
+    let mut snapshot = request.clone();
+    let export = replay_export_mut(&mut snapshot);
+    fs::copy(&export.archive_path, staged.path().join("source.tar"))?;
+    let source_path = staged.path().join("source.tar");
+    orchestrator_private_fs::restrict_to_owner(&source_path)?;
+    replay_file_matches(&source_path, export.archive_size, &export.archive_sha256)?;
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&source_path)?
+        .sync_all()?;
+    export.archive_path = PathBuf::from("source.tar");
+    if let Some(bundle) = &mut snapshot.dependencies {
+        let path = staged.path().join("dependencies.tar");
+        fs::copy(&bundle.archive, &path)?;
+        orchestrator_private_fs::restrict_to_owner(&path)?;
+        replay_file_matches(&path, bundle.size_bytes, &bundle.sha256)?;
+        fs::OpenOptions::new().write(true).open(&path)?.sync_all()?;
+        bundle.archive = PathBuf::from("dependencies.tar");
+    }
+    let create_body = submit::create_body(&snapshot).map_err(io::Error::other)?;
+    let snapshot = ReplaySnapshot {
+        repo: repo.to_owned(),
+        request: snapshot,
+        create_body,
+        placement_generation,
+    };
+    write_replay_manifest(staged.path(), "request.json", &snapshot)?;
+    let final_dir = replay_dir(data_dir, &snapshot.request.task_id);
+    // A replay row is never sent until its snapshot is published and the row is committed.
+    remove_replay(data_dir, &snapshot.request.task_id)?;
+    fs::rename(staged.path(), &final_dir)?;
+    sync_replay_dir(&root)?;
+    Ok(load_replay(
+        data_dir,
+        &snapshot.request.task_id,
+        snapshot.request.request_uuid.as_deref().unwrap_or_default(),
+    )?
+    .request)
+}
+
+fn load_replay(data_dir: &Path, task_id: &str, request_uuid: &str) -> io::Result<ReplaySnapshot> {
+    match load_replay_manifest(data_dir, task_id, request_uuid, "request.json") {
+        Ok(snapshot) => Ok(snapshot),
+        Err(first) => {
+            load_replay_manifest(data_dir, task_id, request_uuid, "next.json").map_err(|_| first)
+        }
+    }
+}
+
+fn load_replay_manifest(
+    data_dir: &Path,
+    task_id: &str,
+    request_uuid: &str,
+    name: &str,
+) -> io::Result<ReplaySnapshot> {
+    let dir = replay_dir(data_dir, task_id);
+    let envelope: ReplayEnvelope = serde_json::from_reader(fs::File::open(dir.join(name))?)?;
+    let bytes = serde_json::to_vec(&envelope.snapshot)?;
+    if envelope.version != 1 || envelope.digest != format!("{:x}", Sha256::digest(&bytes)) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "cloud replay record changed",
+        ));
+    }
+    let mut snapshot = envelope.snapshot;
+    let request = &mut snapshot.request;
+    if request.task_id != task_id || request.request_uuid.as_deref() != Some(request_uuid) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "cloud replay identity changed",
+        ));
+    }
+    if submit::create_body(request).map_err(io::Error::other)? != snapshot.create_body {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "cloud create body changed",
+        ));
+    }
+    let export = replay_export_mut(request);
+    if export.archive_path != Path::new("source.tar") {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "invalid cloud replay source path",
+        ));
+    }
+    export.archive_path = dir.join("source.tar");
+    replay_file_matches(
+        &export.archive_path,
+        export.archive_size,
+        &export.archive_sha256,
+    )?;
+    if let Some(bundle) = &mut request.dependencies {
+        if bundle.archive != Path::new("dependencies.tar") {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "invalid cloud replay dependency path",
+            ));
+        }
+        bundle.archive = dir.join("dependencies.tar");
+        replay_file_matches(&bundle.archive, bundle.size_bytes, &bundle.sha256)?;
+    }
+    Ok(snapshot)
+}
+
+pub(super) fn update_replay_uuid(
+    data_dir: &Path,
+    task_id: &str,
+    expired: &str,
+    fresh: &str,
+) -> io::Result<()> {
+    let mut snapshot = load_replay(data_dir, task_id, expired)?;
+    snapshot.request.request_uuid = Some(fresh.to_owned());
+    snapshot.create_body = submit::create_body(&snapshot.request).map_err(io::Error::other)?;
+    replay_export_mut(&mut snapshot.request).archive_path = PathBuf::from("source.tar");
+    if let Some(bundle) = &mut snapshot.request.dependencies {
+        bundle.archive = PathBuf::from("dependencies.tar");
+    }
+    write_replay_manifest(&replay_dir(data_dir, task_id), "next.json", &snapshot)
+}
+
+fn finish_replay_rotation(data_dir: &Path, task_id: &str, uuid: &str) -> io::Result<()> {
+    let dir = replay_dir(data_dir, task_id);
+    let next = dir.join("next.json");
+    match fs::symlink_metadata(&next) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error),
+        Ok(_) => {}
+    }
+    if load_replay_manifest(data_dir, task_id, uuid, "request.json").is_ok() {
+        fs::remove_file(next)?;
+    } else {
+        load_replay_manifest(data_dir, task_id, uuid, "next.json")?;
+        let staged = fs::read(&next)?;
+        let mut file = tempfile::NamedTempFile::new_in(&dir)?;
+        orchestrator_private_fs::restrict_to_owner(file.path())?;
+        file.write_all(&staged)?;
+        file.as_file().sync_all()?;
+        file.persist(dir.join("request.json"))
+            .map_err(|error| error.error)?;
+        sync_replay_dir(&dir)?;
+        fs::remove_file(next)?;
+    }
+    sync_replay_dir(&dir)
+}
+
+fn remove_replay(data_dir: &Path, task_id: &str) -> io::Result<()> {
+    match fs::remove_dir_all(replay_dir(data_dir, task_id)) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        result => result,
+    }
+}
+
+fn cleanup_replays(store: &SqliteStore, config: &ExecutorConfig) -> io::Result<()> {
+    let held = config
+        .cloud_uploads
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    let root = config.data_dir.join(REPLAY_ROOT);
+    let entries = match fs::read_dir(root) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error),
+    };
+    for entry in entries {
+        let entry = entry?;
+        let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+            continue;
+        };
+        if name.starts_with(".stage-") {
+            if held.is_empty() {
+                fs::remove_dir_all(entry.path())?;
+            }
+            continue;
+        }
+        if name.is_empty()
+            || !name
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
+            || held.contains(&name)
+        {
+            continue;
+        }
+        let snapshot = store
+            .cloud_submit_snapshot(&name)
+            .map_err(io::Error::other)?;
+        let removable = match snapshot {
+            None | Some((_, _, Some(_))) => true,
+            Some((state, None, _)) => state != TaskState::Queued,
+            Some((state, Some(_), None)) if state == TaskState::Cancelled => !store
+                .cloud_outcome_unknown(&name)
+                .map_err(io::Error::other)?,
+            _ => false,
+        };
+        if removable {
+            remove_replay(&config.data_dir, &name)?;
+        }
+    }
+    Ok(())
 }
 
 /// Writes the task text a run starts with into `scratch`, the file the archive export names.
@@ -2918,18 +3587,43 @@ fn run_request(
 /// replaced (DPES-881), so an expired id is rotated only when no earlier send can have started a run.
 fn submit_with_retries<U: Uploader>(
     store: &SqliteStore,
+    data_dir: &Path,
     task_id: &str,
     request: &mut submit::SubmitRequest,
     uploader: &U,
 ) -> Result<Value, LaunchFailure> {
+    let uuid = request
+        .request_uuid
+        .as_deref()
+        .ok_or(LaunchFailure::Fault(RpcError::Internal))?;
+    finish_replay_rotation(data_dir, task_id, uuid)
+        .map_err(|error| internal("cloud-replay", &error))?;
+    let repair_request = request.clone();
     let unknown_before = std::cell::Cell::new(false);
     let answer = submit_attempts(
         request,
         || store.begin_cloud_attempt(task_id).map_err(map_store_error),
-        || mark_outcome_unknown(store, task_id, &unknown_before),
+        || {
+            check_saved_repair(store, task_id, &repair_request)?;
+            mark_outcome_unknown(store, task_id, &unknown_before)
+        },
         |sent| uploader.upload(sent),
         |outcome| settle_outcome(store, task_id, unknown_before.get(), outcome),
-        |expired, fresh| rotate_request_uuid(store, task_id, expired, fresh),
+        |expired, fresh| {
+            if store
+                .cloud_outcome_unknown(task_id)
+                .map_err(map_store_error)?
+            {
+                return Err(LaunchFailure::Refused(CloudRefusal::AwaitingSettlement));
+            }
+            // Either UUID must recover after a crash between the filesystem and SQLite commits.
+            update_replay_uuid(data_dir, task_id, expired, fresh)
+                .map_err(|error| internal("cloud-replay", &error))?;
+            let rotated = rotate_request_uuid(store, task_id, expired, fresh)?;
+            finish_replay_rotation(data_dir, task_id, &rotated)
+                .map_err(|error| internal("cloud-replay", &error))?;
+            Ok(rotated)
+        },
         |pause| uploader.pause(pause),
     );
     // A stored unknown outcome means an earlier send may have started a run, so neither exhausted attempts nor a
@@ -3007,8 +3701,29 @@ fn run_id_of(receipt: &Value) -> Result<&str, LaunchFailure> {
         .ok_or(LaunchFailure::Fault(RpcError::Internal))
 }
 
-/// Fails a cloud task whose run did not start (DPES-882). The failure journals its reason and, when one is stored,
-/// the request id the task was submitted under. A failure that cannot be recorded is reported, not hidden.
+fn preserve_unknown_outcome(
+    store: &SqliteStore,
+    task_id: &str,
+    failure: LaunchFailure,
+) -> Result<LaunchFailure, RpcError> {
+    if matches!(&failure, LaunchFailure::Refused(refusal) if refusal.retryable()) {
+        return Ok(failure);
+    }
+    if store
+        .cloud_request_uuid(task_id)
+        .map_err(map_store_error)?
+        .is_some()
+        && store
+            .cloud_outcome_unknown(task_id)
+            .map_err(map_store_error)?
+    {
+        Ok(LaunchFailure::Refused(CloudRefusal::AwaitingSettlement))
+    } else {
+        Ok(failure)
+    }
+}
+
+/// Journals a launch failure and its request id, including when a prior outcome remains unknown.
 fn record_run_failure(
     store: &SqliteStore,
     diag: &orchestrator_diagnostics::Diagnostics,
@@ -3016,9 +3731,17 @@ fn record_run_failure(
     failure: &LaunchFailure,
 ) {
     let reason = failure.reason();
+    let event = if matches!(
+        failure,
+        LaunchFailure::Refused(CloudRefusal::AwaitingSettlement)
+    ) {
+        "cloud_run_awaiting_settlement"
+    } else {
+        "cloud_run_not_started"
+    };
     diag.warn(
         "cloud",
-        "cloud_run_not_started",
+        event,
         &[("task_id", task_id), ("error", reason.as_str())],
     );
     // The request uuid, when a submit minted one, is already on the row: the failure records it too.
@@ -3316,6 +4039,203 @@ mod tests {
     const INVOKER: &str = "invoker@project.iam.gserviceaccount.com";
     const RUN_ID: &str = "run_0123456789abcdef0123456789abcdef";
 
+    #[test]
+    fn rotation_snapshot_keeps_both_request_ids_until_either_can_be_recovered() {
+        let root = tempfile::tempdir().unwrap();
+        let archive = root.path().join("source");
+        fs::write(&archive, b"source").unwrap();
+        let request = submit::SubmitRequest {
+            source: submit::SubmitSource::Reference {
+                repository: "octo/demo".into(),
+                export: source::SourceExport {
+                    base_sha: "a".repeat(40),
+                    source_digest: "b".repeat(64),
+                    task_digest: "c".repeat(64),
+                    archive_path: archive.clone(),
+                    archive_sha256: replay_file_digest(&archive).unwrap().1,
+                    archive_size: 6,
+                },
+                publication: submit::ReferencePublication::NewPullRequest,
+            },
+            target: "target".into(),
+            harness: "deepagents".into(),
+            model: "gemini-3.8-flash".into(),
+            thinking: "low".into(),
+            toolchain_profile: "profile".into(),
+            max_runtime_seconds: 60,
+            task_id: "task-1".into(),
+            workflow_correlation: "correlation".into(),
+            origin_repository: "octo/demo".into(),
+            managed_assignment: None,
+            assignment_id: None,
+            request_uuid: Some("018f0000-0000-7000-8000-000000000001".into()),
+            requester: None,
+            dependencies: None,
+        };
+        let old = request.request_uuid.as_deref().unwrap();
+        let fresh = "018f0000-0000-7000-8000-000000000002";
+        save_replay(root.path(), root.path(), &request, None).unwrap();
+        update_replay_uuid(root.path(), "task-1", old, fresh).unwrap();
+        assert_eq!(
+            load_replay(root.path(), "task-1", old)
+                .unwrap()
+                .request
+                .request_uuid
+                .as_deref(),
+            Some(old)
+        );
+        assert_eq!(
+            load_replay(root.path(), "task-1", fresh)
+                .unwrap()
+                .request
+                .request_uuid
+                .as_deref(),
+            Some(fresh)
+        );
+        assert!(load_replay(
+            root.path(),
+            "task-1",
+            "018f0000-0000-7000-8000-000000000003"
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn replay_snapshot_survives_restart_and_refuses_missing_or_changed_artifacts() {
+        let root = tempfile::tempdir().unwrap();
+        let scratch = tempfile::tempdir().unwrap();
+        let archive = scratch.path().join("source.tar");
+        let dependency = scratch.path().join("dependency.tar");
+        fs::write(&archive, b"original source").unwrap();
+        fs::write(&dependency, b"original dependency").unwrap();
+        let source = source::SourceExport {
+            base_sha: "a".repeat(40),
+            source_digest: "b".repeat(64),
+            task_digest: "c".repeat(64),
+            archive_sha256: replay_file_digest(&archive).unwrap().1,
+            archive_path: archive,
+            archive_size: 15,
+        };
+        let request = submit::SubmitRequest {
+            source: submit::SubmitSource::Reference {
+                repository: "octo/demo".into(),
+                export: source,
+                publication: submit::ReferencePublication::NewPullRequest,
+            },
+            target: "target".into(),
+            harness: "deepagents".into(),
+            model: "gemini-3.8-flash".into(),
+            thinking: "low".into(),
+            toolchain_profile: "profile".into(),
+            max_runtime_seconds: 60,
+            task_id: "task-1".into(),
+            workflow_correlation: "correlation".into(),
+            origin_repository: "octo/demo".into(),
+            managed_assignment: None,
+            assignment_id: None,
+            request_uuid: Some("018f0000-0000-7000-8000-000000000001".into()),
+            requester: None,
+            dependencies: Some(DependencyBundle {
+                sha256: replay_file_digest(&dependency).unwrap().1,
+                archive: dependency,
+                size_bytes: 19,
+                manifest_digest: "f".repeat(64),
+            }),
+        };
+        save_replay(root.path(), scratch.path(), &request, None).unwrap();
+        let replay = replay_dir(root.path(), "task-1");
+        for path in [
+            &replay,
+            &replay.join("request.json"),
+            &replay.join("source.tar"),
+            &replay.join("dependencies.tar"),
+        ] {
+            assert!(orchestrator_private_fs::is_owner_only(path).unwrap());
+        }
+        drop(request);
+        let restored = load_replay(
+            root.path(),
+            "task-1",
+            "018f0000-0000-7000-8000-000000000001",
+        )
+        .unwrap()
+        .request;
+        let submit::SubmitSource::Reference { export, .. } = restored.source else {
+            panic!("reference changed")
+        };
+        assert_eq!(fs::read(export.archive_path).unwrap(), b"original source");
+        assert_eq!(
+            fs::read(restored.dependencies.unwrap().archive).unwrap(),
+            b"original dependency"
+        );
+        assert!(load_replay(
+            root.path(),
+            "task-1",
+            "018f0000-0000-7000-8000-000000000002"
+        )
+        .is_err());
+        fs::write(
+            replay_dir(root.path(), "task-1").join("dependencies.tar"),
+            b"altered dependency!",
+        )
+        .unwrap();
+        assert!(load_replay(
+            root.path(),
+            "task-1",
+            "018f0000-0000-7000-8000-000000000001"
+        )
+        .is_err());
+        fs::write(
+            replay_dir(root.path(), "task-1").join("dependencies.tar"),
+            b"original dependency",
+        )
+        .unwrap();
+        let manifest = replay_dir(root.path(), "task-1").join("request.json");
+        let original_manifest = fs::read(&manifest).unwrap();
+        let mut altered: Value = serde_json::from_slice(&original_manifest).unwrap();
+        altered["snapshot"]["request"]["target"] = json!("different");
+        fs::write(&manifest, serde_json::to_vec(&altered).unwrap()).unwrap();
+        assert!(load_replay(
+            root.path(),
+            "task-1",
+            "018f0000-0000-7000-8000-000000000001"
+        )
+        .is_err());
+        fs::write(manifest, original_manifest).unwrap();
+        update_replay_uuid(
+            root.path(),
+            "task-1",
+            "018f0000-0000-7000-8000-000000000001",
+            "018f0000-0000-7000-8000-000000000002",
+        )
+        .unwrap();
+        assert!(load_replay(
+            root.path(),
+            "task-1",
+            "018f0000-0000-7000-8000-000000000001"
+        )
+        .is_ok());
+        assert!(load_replay(
+            root.path(),
+            "task-1",
+            "018f0000-0000-7000-8000-000000000002"
+        )
+        .is_ok());
+        finish_replay_rotation(
+            root.path(),
+            "task-1",
+            "018f0000-0000-7000-8000-000000000002",
+        )
+        .unwrap();
+        fs::remove_file(replay_dir(root.path(), "task-1").join("source.tar")).unwrap();
+        assert!(load_replay(
+            root.path(),
+            "task-1",
+            "018f0000-0000-7000-8000-000000000002"
+        )
+        .is_err());
+    }
+
     fn new_api(cloud: CloudConfig) -> (tempfile::TempDir, DaemonApi) {
         let directory = tempfile::tempdir().unwrap();
         let mut config = ExecutorConfig::for_data_dir(directory.path());
@@ -3376,12 +4296,15 @@ mod tests {
         let diag = orchestrator_diagnostics::Diagnostics::memory();
         for (status, expected) in [
             (GrantStatus::Disconnected, CloudRefusal::GithubNotConnected),
-            (GrantStatus::Connected(Grant {
-                login: "octocat".into(),
-                github_user_id: 1,
-                refresh_expires_at: "2027-01-01T00:00:00Z".into(),
-                candidate_repairs: false,
-            }), CloudRefusal::RepairBackendUnavailable),
+            (
+                GrantStatus::Connected(Grant {
+                    login: "octocat".into(),
+                    github_user_id: 1,
+                    refresh_expires_at: "2027-01-01T00:00:00Z".into(),
+                    candidate_repairs: false,
+                }),
+                CloudRefusal::RepairBackendUnavailable,
+            ),
         ] {
             assert!(matches!(
                 run_source(

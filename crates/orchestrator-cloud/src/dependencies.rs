@@ -161,7 +161,7 @@ impl ProcessRunner for SystemRunner {
 }
 
 /// A dependency archive that `mao-cloud prepare` built, checked against the record it wrote.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct DependencyBundle {
     /// The archive on disk, under the caller's scratch directory.
     pub archive: PathBuf,

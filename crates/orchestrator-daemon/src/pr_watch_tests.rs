@@ -15,7 +15,7 @@ use orchestrator_core::pr_feedback::{
 use orchestrator_core::question::MAX_QUESTION_BYTES;
 use orchestrator_core::records::Workspace;
 use orchestrator_core::task::{Session, SessionState, TaskEvent, TaskState, WaitReason};
-use orchestrator_engine::verify::{Verified, verify_attempt_bound};
+use orchestrator_engine::verify::{verify_attempt_bound, Verified};
 use orchestrator_git::github::{CheckDetail, GitHubError, PullRequestView};
 use orchestrator_git::github_fake::Method;
 use orchestrator_ipc::RpcHandler;
@@ -25,12 +25,12 @@ use orchestrator_store::{
 };
 use serde_json::json;
 
-use super::landing_tests::{Landing, NUMBER, landing, now, view};
+use super::landing_tests::{landing, now, view, Landing, NUMBER};
 use super::monitoring::rfc3339;
-use super::pr_adopt_tests::{URL, WORKER_BRANCH, harness, question_with_key};
+use super::pr_adopt_tests::{harness, question_with_key, URL, WORKER_BRANCH};
 use super::pr_watch::{
-    CANCEL_TASK, CAP_QUESTION_KEY, Cap, KEEP_GOING, Observed, PR_WATCH_INTERVAL_MS, Plan,
-    STOP_WATCHING, build_message, plain, plan,
+    build_message, plain, plan, Cap, Observed, Plan, CANCEL_TASK, CAP_QUESTION_KEY, KEEP_GOING,
+    PR_WATCH_INTERVAL_MS, STOP_WATCHING,
 };
 use orchestrator_store::Store;
 
@@ -736,16 +736,12 @@ fn cloud_repair_fixture_with_check(l: &Landing, head: &str, at: u64, check: &[&s
         .create_from_orchestrator(&contract, &assignment)
         .unwrap();
     store.transition(&task, TaskEvent::Admit).unwrap();
-    assert!(
-        store
-            .place_on_cloud(&task, &CloudPlacement::cloud_first(head.into()))
-            .unwrap()
-    );
-    assert!(
-        store
-            .record_delivery_repository(&task, &l.repo.to_string())
-            .unwrap()
-    );
+    assert!(store
+        .place_on_cloud(&task, &CloudPlacement::cloud_first(head.into()))
+        .unwrap());
+    assert!(store
+        .record_delivery_repository(&task, &l.repo.to_string())
+        .unwrap());
     store.ensure_cloud_request(&task, "parent-request").unwrap();
     store.start_cloud_run(&task, "parent-run").unwrap();
     store
@@ -823,11 +819,9 @@ fn admit_cloud_repair(l: &Landing, task: &str, head: &str) -> CloudPrRepair {
     contract.parent_id = Some(task.into());
     contract.execution_target = Some(ExecutionTarget::Cloud);
     let assignment = TaskAssignment::provisional(profile, &contract, head).unwrap();
-    assert!(
-        store
-            .queue_cloud_pr_repair(&repair, &contract, &assignment, 4)
-            .unwrap()
-    );
+    assert!(store
+        .queue_cloud_pr_repair(&repair, &contract, &assignment, 4)
+        .unwrap());
     repair
 }
 
@@ -836,13 +830,159 @@ fn finish_cloud_repair(l: &Landing, repair: &CloudPrRepair, candidate: &str) {
     store
         .ensure_cloud_request(&repair.task_id, "repair-request")
         .unwrap();
-    store.start_cloud_run(&repair.task_id, "repair-run").unwrap();
+    store
+        .start_cloud_run(&repair.task_id, "repair-run")
+        .unwrap();
     store
         .record_cloud_candidate(&repair.task_id, "repair-run", candidate)
         .unwrap();
     store
         .transition(&repair.task_id, TaskEvent::VerificationNotRun)
         .unwrap();
+}
+
+#[test]
+fn a_saved_repair_rechecks_current_authorization_before_each_replay() {
+    use super::cloud::{LaunchFailure, Uploader};
+    use orchestrator_cloud::{submit, Error as CloudError};
+    use orchestrator_core::execution_guard::CloudRefusal;
+
+    struct NeverSend;
+    impl Uploader for NeverSend {
+        fn upload(&self, _: &submit::SubmitRequest) -> Result<serde_json::Value, CloudError> {
+            panic!("a revoked repair must not send")
+        }
+        fn github_status(&self) -> Result<orchestrator_cloud::github::GrantStatus, CloudError> {
+            panic!("a replay must not reselect its source")
+        }
+    }
+
+    let mut l = landing();
+    l.api.config.cloud = crate::executor::CloudConfig {
+        origin: Some("https://control.example.invalid".into()),
+        invoker: Some("invoker@project.iam.gserviceaccount.com".into()),
+        bucket: Some("bucket-one".into()),
+    };
+    let head = sha('a');
+    let parent = cloud_repair_fixture(&l, &head, now());
+    let repair = admit_cloud_repair(&l, &parent, &head);
+    let stored = "018f0000-0000-7000-8000-000000000001";
+    l.api
+        .store
+        .ensure_cloud_request(&repair.task_id, stored)
+        .unwrap();
+    let archive = l.data.path().join("source.tar");
+    std::fs::write(&archive, b"source").unwrap();
+    let export = orchestrator_cloud::source::SourceExport {
+        base_sha: head,
+        source_digest: "b".repeat(64),
+        task_digest: "c".repeat(64),
+        archive_path: archive.clone(),
+        archive_sha256: format!("{:x}", <sha2::Sha256 as sha2::Digest>::digest(b"source")),
+        archive_size: 6,
+    };
+    let request = submit::SubmitRequest {
+        source: submit::SubmitSource::Reference {
+            repository: repair.repository.clone(),
+            export,
+            publication: submit::ReferencePublication::CandidateOnly {
+                merge_from_sha: None,
+            },
+        },
+        target: "target-one".into(),
+        harness: "deepagents".into(),
+        model: "gemini-3.8-flash".into(),
+        thinking: "low".into(),
+        toolchain_profile: "profile-one".into(),
+        max_runtime_seconds: 60,
+        task_id: repair.task_id.clone(),
+        workflow_correlation: repair.task_id.clone(),
+        origin_repository: repair.repository.clone(),
+        managed_assignment: Some(submit::ManagedAssignment {
+            target_branch: repair.base_branch.clone(),
+            delivery_mode: "no-mistakes".into(),
+            helper_allowance: vec![],
+        }),
+        assignment_id: None,
+        request_uuid: Some(stored.into()),
+        requester: None,
+        dependencies: None,
+    };
+    super::cloud::save_replay(l.data.path(), l.repo_dir.path(), &request, None).unwrap();
+    l.api
+        .store
+        .set_cloud_outcome_unknown(&repair.task_id, true)
+        .unwrap();
+    assert!(super::cloud::check_saved_repair(&l.api.store, &repair.task_id, &request).is_ok());
+    l.api
+        .store
+        .update_orchestrator_settings(&SettingsPatch {
+            autonomous_actions: Some(false),
+            ..SettingsPatch::default()
+        })
+        .unwrap();
+    assert!(matches!(
+        super::cloud::check_saved_repair(&l.api.store, &repair.task_id, &request),
+        Err(LaunchFailure::Refused(CloudRefusal::RepairPaused))
+    ));
+    let params = serde_json::from_value(json!({"task_id": repair.task_id})).unwrap();
+    assert!(
+        matches!(l.api.submit_cloud_run_for_task_with(&params, || Ok(NeverSend)),
+        Err(orchestrator_ipc::RpcError::InvalidParamsDetail(reason)) if reason == "cloud_repair_paused")
+    );
+    let task = l.api.store.get(&repair.task_id).unwrap();
+    assert!(matches!(
+        super::cloud::launch(
+            &l.api.store,
+            &l.api.config,
+            &repair.task_id,
+            &task,
+            None,
+            || Ok(NeverSend)
+        ),
+        Err(LaunchFailure::Refused(CloudRefusal::RepairPaused))
+    ));
+    super::cloud::submit_cloud_run_with(&l.api.store, &l.api.config, &repair.task_id, || {
+        Ok(NeverSend)
+    });
+    assert_eq!(
+        l.api.store.get(&repair.task_id).unwrap().state,
+        TaskState::Queued
+    );
+    assert_eq!(
+        l.api
+            .store
+            .cloud_request_uuid(&repair.task_id)
+            .unwrap()
+            .as_deref(),
+        Some(stored)
+    );
+    assert!(l.api.store.cloud_outcome_unknown(&repair.task_id).unwrap());
+    l.api
+        .store
+        .update_orchestrator_settings(&SettingsPatch {
+            autonomous_actions: Some(true),
+            ..SettingsPatch::default()
+        })
+        .unwrap();
+    l.api
+        .stop_pr_watch_for_user(&parent, NUMBER, now())
+        .unwrap();
+    assert!(super::cloud::check_saved_repair(&l.api.store, &repair.task_id, &request).is_err());
+    assert!(l
+        .api
+        .submit_cloud_run_for_task_with(&params, || Ok(NeverSend))
+        .is_err());
+    let task = l.api.store.get(&repair.task_id).unwrap();
+    assert!(super::cloud::launch(
+        &l.api.store,
+        &l.api.config,
+        &repair.task_id,
+        &task,
+        None,
+        || Ok(NeverSend)
+    )
+    .is_err());
 }
 
 #[test]
@@ -871,12 +1011,11 @@ fn the_cloud_watch_caps_the_next_batch_only_after_the_first_repair_settles() {
     assert!(question_with_key(&l, CAP_QUESTION_KEY).is_none());
     assert!(l.api.store.cloud_pr_repair_authorized(&repair).unwrap());
 
-    assert!(
-        l.api
-            .store
-            .settle_cloud_pr_repair(&repair.task_id, "unchanged")
-            .unwrap()
-    );
+    assert!(l
+        .api
+        .store
+        .settle_cloud_pr_repair(&repair.task_id, "unchanged")
+        .unwrap());
     pass(&l, at + 3 * PR_WATCH_INTERVAL_MS);
     let cap = question_with_key(&l, CAP_QUESTION_KEY).unwrap();
     assert_eq!(cap.task_id.as_deref(), Some(task.as_str()));
@@ -904,11 +1043,9 @@ fn pause_and_stop_revoke_publication_before_the_claim() {
         let mut request = patch;
         request["idempotency_key"] = json!(key);
         l.api.dispatch("settings.set", request).unwrap();
-        assert!(
-            !store
-                .claim_cloud_pr_repair_publication(&repair, &candidate)
-                .unwrap()
-        );
+        assert!(!store
+            .claim_cloud_pr_repair_publication(&repair, &candidate)
+            .unwrap());
     }
     l.api
         .dispatch(
@@ -921,11 +1058,9 @@ fn pause_and_stop_revoke_publication_before_the_claim() {
         .unwrap();
 
     l.api.stop_pr_watch_for_user(&task, NUMBER, now()).unwrap();
-    assert!(
-        !store
-            .claim_cloud_pr_repair_publication(&repair, &candidate)
-            .unwrap()
-    );
+    assert!(!store
+        .claim_cloud_pr_repair_publication(&repair, &candidate)
+        .unwrap());
     let watch = store.pull_request_watch(&task).unwrap().unwrap();
     assert_eq!(watch.watch_state, WatchState::Stopped);
 }
@@ -940,16 +1075,12 @@ fn a_publication_claim_keeps_one_exact_candidate_when_the_watch_stops() {
     let candidate = sha('b');
     finish_cloud_repair(&l, &repair, &candidate);
 
-    assert!(
-        store
-            .claim_cloud_pr_repair_publication(&repair, &candidate)
-            .unwrap()
-    );
-    assert!(
-        !store
-            .claim_cloud_pr_repair_publication(&repair, &sha('c'))
-            .unwrap()
-    );
+    assert!(store
+        .claim_cloud_pr_repair_publication(&repair, &candidate)
+        .unwrap());
+    assert!(!store
+        .claim_cloud_pr_repair_publication(&repair, &sha('c'))
+        .unwrap());
     l.api.stop_pr_watch_for_user(&task, NUMBER, now()).unwrap();
     assert_eq!(
         store
@@ -969,11 +1100,9 @@ fn a_recovered_publication_claim_stops_the_watch_when_the_write_cannot_be_confir
     let candidate = sha('b');
     let store = &l.api.store;
     finish_cloud_repair(&l, &repair, &candidate);
-    assert!(
-        store
-            .claim_cloud_pr_repair_publication(&repair, &candidate)
-            .unwrap()
-    );
+    assert!(store
+        .claim_cloud_pr_repair_publication(&repair, &candidate)
+        .unwrap());
 
     l.api.cloud_pr_repair_pass();
     let watch = store.pull_request_watch(&task).unwrap().unwrap();
@@ -992,11 +1121,9 @@ fn a_recovered_publication_claim_checks_the_exact_candidate_even_while_paused() 
     let candidate = sha('b');
     let store = &l.api.store;
     finish_cloud_repair(&l, &repair, &candidate);
-    assert!(
-        store
-            .claim_cloud_pr_repair_publication(&repair, &candidate)
-            .unwrap()
-    );
+    assert!(store
+        .claim_cloud_pr_repair_publication(&repair, &candidate)
+        .unwrap());
     store
         .update_orchestrator_settings(&SettingsPatch {
             work_paused: Some(true),
@@ -1115,7 +1242,9 @@ impl RepairRepository {
         store
             .ensure_cloud_request(&repair.task_id, "repair-request")
             .unwrap();
-        store.start_cloud_run(&repair.task_id, "repair-run").unwrap();
+        store
+            .start_cloud_run(&repair.task_id, "repair-run")
+            .unwrap();
         let attempt = store
             .record_cloud_candidate(&repair.task_id, "repair-run", candidate)
             .unwrap();
@@ -1278,7 +1407,8 @@ fn a_verified_repair_cannot_publish_if_the_forge_head_moves_after_the_first_read
     let candidate = repo.commit("code.txt", "after\n");
     repo.verify_passed(&repair, &candidate);
     let l = &repo.landing;
-    l.github.move_head_after_next_view(&l.repo, NUMBER, &sha('f'));
+    l.github
+        .move_head_after_next_view(&l.repo, NUMBER, &sha('f'));
 
     repo.pass(true);
 

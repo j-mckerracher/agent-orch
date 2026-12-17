@@ -62,6 +62,7 @@ const FILES: &[&str] = &[
     STORE,
 ];
 const DIRECTORIES: &[&str] = &[
+    "cloud-submit-replay",
     "task-status",
     "conversation-scratch",
     CONVERSATION_AGENTS,
@@ -306,7 +307,9 @@ fn is_work_classes_stage(name: &str) -> bool {
 fn target_is_directory(name: &str) -> Result<bool, String> {
     if DIRECTORIES.contains(&name) {
         Ok(true)
-    } else if FILES.contains(&name) || SQLITE_SIDECARS.contains(&name) || is_work_classes_stage(name)
+    } else if FILES.contains(&name)
+        || SQLITE_SIDECARS.contains(&name)
+        || is_work_classes_stage(name)
     {
         Ok(false)
     } else {

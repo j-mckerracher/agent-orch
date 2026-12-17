@@ -144,6 +144,29 @@ impl SqliteStore {
         })
     }
 
+    /// The persisted journal sequence of the current cloud placement, or `None` for an explicitly
+    /// cloud-targeted task. This remains available after audit rotation; a legacy placement whose
+    /// event was already rotated cannot be safely identified and returns an error.
+    pub fn cloud_placement_generation(&self, task_id: &str) -> Result<Option<i64>, StoreError> {
+        let task_id = task_id.to_owned();
+        self.call_read(move |pool| async move {
+            let (placed, generation): (bool, Option<i64>) = sqlx::query_as(
+                "SELECT COALESCE(t.placement = 'cloud', 0), t.placement_generation \
+                 FROM tasks t WHERE t.id = ?",
+            )
+            .bind(&task_id)
+            .fetch_one(&pool)
+            .await?;
+            if placed {
+                generation.map(Some).ok_or_else(|| {
+                    std::io::Error::other("cloud placement has no generation").into()
+                })
+            } else {
+                Ok(None)
+            }
+        })
+    }
+
     /// The request uuid every submit of `task_id` replays, or `None` before its first submit.
     pub fn cloud_request_uuid(&self, task_id: &str) -> Result<Option<String>, StoreError> {
         let task_id = task_id.to_owned();
@@ -863,7 +886,8 @@ impl SqliteStore {
                 return Ok(false);
             }
             let placed = sqlx::query(
-                "UPDATE tasks SET placement = 'cloud', placement_base = ?, placement_reason_json = ?, placement_wait = NULL \
+                "UPDATE tasks SET placement = 'cloud', placement_base = ?, placement_reason_json = ?, \
+                 placement_wait = NULL \
                  WHERE id = ? AND state = ? AND placement IS NULL AND overflow_ineligible = 0 \
                  AND json_extract(contract_json, '$.execution_target') = 'local' \
                  AND CASE WHEN ? THEN \
@@ -903,10 +927,38 @@ impl SqliteStore {
                 &mut transaction,
                 &task_id,
                 None,
-                if cloud_first { "placement.cloud_first" } else { "placement.overflowed" },
+                if cloud_first {
+                    "placement.cloud_first"
+                } else {
+                    "placement.overflowed"
+                },
                 &payload,
             )
             .await?;
+            let generation: i64 = sqlx::query_scalar(
+                "SELECT sequence FROM durable_events WHERE task_id = ? AND kind = ? \
+                 ORDER BY sequence DESC LIMIT 1",
+            )
+            .bind(&task_id)
+            .bind(if cloud_first {
+                "placement.cloud_first"
+            } else {
+                "placement.overflowed"
+            })
+            .fetch_one(&mut *transaction)
+            .await?;
+            let recorded = sqlx::query(
+                "UPDATE tasks SET placement_generation = ? WHERE id = ? AND placement = 'cloud'",
+            )
+            .bind(generation)
+            .bind(&task_id)
+            .execute(&mut *transaction)
+            .await?;
+            if recorded.rows_affected() != 1 {
+                return Err(
+                    std::io::Error::other("cloud placement generation was not recorded").into(),
+                );
+            }
             transaction.commit().await?;
             Ok(true)
         })
@@ -1231,7 +1283,9 @@ impl SqliteStore {
         validate_task_id(task_id)?;
         let valid = repository.split_once('/').is_some_and(|(owner, name)| {
             (1..=39).contains(&owner.len())
-                && owner.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                && owner
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-')
                 && (1..=100).contains(&name.len())
                 && name
                     .bytes()

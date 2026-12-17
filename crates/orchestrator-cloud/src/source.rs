@@ -19,7 +19,7 @@ use uuid::Uuid;
 use crate::{Error, Result};
 
 /// A commit exported to an archive on disk, with the digests a run binds to.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct SourceExport {
     pub base_sha: String,
     /// Lowercase hex SHA-256 of the bundle bytes, or for a GitHub reference the digest that names its commit.

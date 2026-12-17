@@ -52,7 +52,7 @@ pub const IDEMPOTENCY_EXPIRED: &str = "idempotency_expired";
 
 /// Where a run's source comes from. An archive exports the repository and the task text. A reference names a commit
 /// pushed to GitHub, which the cloud clones with the owner's GitHub grant, so only the task text is uploaded (DPES-1292).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum SubmitSource {
     Bundle(SourceExport),
     /// `export` is the task text alone. Its base commit and source digest name the commit on `repository`.
@@ -63,14 +63,14 @@ pub enum SubmitSource {
     },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ReferencePublication {
     NewPullRequest,
     CandidateOnly { merge_from_sha: Option<String> },
 }
 
 /// Managed HVE v2 assignment fields. Protocol v2 requires all three together.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ManagedAssignment {
     pub target_branch: String,
     pub delivery_mode: String,
@@ -79,7 +79,7 @@ pub struct ManagedAssignment {
 
 /// One exported source, submitted as one run. Keep `request_uuid` to retry a submit whose answer was
 /// lost. Without one, a fresh id is minted, so a lost answer cannot be retried safely.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SubmitRequest {
     pub source: SubmitSource,
     pub target: String,
@@ -106,13 +106,15 @@ pub struct SubmitRequest {
     pub dependencies: Option<DependencyBundle>,
 }
 
+/// Builds the validated create body, including its canonical digest, without sending it.
+pub fn create_body(request: &SubmitRequest) -> Result<Value> {
+    Ok(plan(request)?.body)
+}
+
 /// Creates the run, uploads its source and any dependency bundle, and starts it. Returns `{run_id, request_uuid, status}`.
 ///
-/// Retry with the same `request_uuid` after `Error::NoAnswer`. The create replays the same run, so no
-/// second run is made, and a run past upload comes back with its current status. A request id past
-/// its seven-day window is refused as `idempotency_expired`: submit with a new one.
-/// shortcut: no submit record is persisted, so a crash between the upload and the start strands the
-/// run awaiting upload until it expires; upgrade: persist the submit record across restarts.
+/// Retry with the same `request_uuid` and unchanged create fields and artifacts after `Error::NoAnswer`.
+/// This function does not persist the request; callers are responsible for restart-safe replay.
 pub fn submit(client: &Client, request: &SubmitRequest) -> Result<Value> {
     let plan = plan(request)?;
     let export = match &request.source {
@@ -229,7 +231,10 @@ pub(crate) fn submit_work_archive(
                 return Ok(work_submission_state(&run.state));
             }
             if let Some(generation) = run.work_upload_generation {
-                rule(run.status == 200 && generation > 0, "invalid work upload generation")?;
+                rule(
+                    run.status == 200 && generation > 0,
+                    "invalid work upload generation",
+                )?;
                 break generation;
             }
             let Some(upload) = run.upload.as_ref().filter(|_| may_put) else {
@@ -258,18 +263,13 @@ pub(crate) fn submit_work_archive(
             None,
         );
         Ok(match started {
-            Ok(receipt) if receipt.run_id == run_id => {
-                work_submission_state(&receipt.state)
-            }
+            Ok(receipt) if receipt.run_id == run_id => work_submission_state(&receipt.state),
             // Auth and timeout responses cannot settle an admitted run; a direct start refusal can.
             Err(Error::Http {
                 status: status @ 400..=499,
                 retryable: false,
                 ..
-            }) if !matches!(status, 401 | 403 | 408 | 412) =>
-            {
-                "start_not_accepted"
-            }
+            }) if !matches!(status, 401 | 403 | 408 | 412) => "start_not_accepted",
             _ => WORK_SUBMISSION_UNCONFIRMED,
         })
     })();
@@ -586,7 +586,10 @@ fn load_dependencies(bundle: &DependencyBundle) -> Result<Vec<u8>> {
     use std::io::Read;
     let mut bytes = Vec::new();
     std::fs::File::open(&bundle.archive)
-        .and_then(|file| file.take(bundle.size_bytes.saturating_add(1)).read_to_end(&mut bytes))
+        .and_then(|file| {
+            file.take(bundle.size_bytes.saturating_add(1))
+                .read_to_end(&mut bytes)
+        })
         .map_err(|_| Error::Local("the dependency archive could not be read".to_owned()))?;
     rule(
         bytes.len() as u64 == bundle.size_bytes && sha256_hex(&bytes) == bundle.sha256,
@@ -675,7 +678,11 @@ fn put_object(
     if !matches!(reply.status, 401 | 403) {
         return Ok(Some(reply));
     }
-    *run = create(client, plan)?;
+    let refreshed = create(client, plan)?;
+    if refreshed.run_id != run.run_id {
+        return Err(mismatch());
+    }
+    *run = refreshed;
     let Some(fresh) = capability(run) else {
         return Ok(None);
     };
@@ -1169,11 +1176,9 @@ mod tests {
             publication: ReferencePublication::NewPullRequest,
         };
         let planned = plan(&request).unwrap();
-        assert!(
-            planned.body["source_reference"]
-                .get("publication")
-                .is_none()
-        );
+        assert!(planned.body["source_reference"]
+            .get("publication")
+            .is_none());
         let SubmitSource::Reference { publication, .. } = &mut request.source else {
             unreachable!();
         };
@@ -1907,6 +1912,81 @@ mod tests {
             start_body["canonical_digest"],
             create_body["canonical_digest"]
         );
+    }
+
+    #[test]
+    fn refreshed_uploads_are_used_only_for_the_original_run() {
+        for dependency in [false, true] {
+            for same_run in [false, true] {
+                let dir = tempfile::tempdir().expect("a scratch directory");
+                let mut request = submit_request(export(&dir), Some(REQUEST_ID));
+                request.dependencies = Some(dependency_bundle(&dir));
+                let mut creates = 0;
+                let mut refused = false;
+                let server = fake::serve(move |request| {
+                    if let Some(reply) = auth(request) {
+                        return reply;
+                    }
+                    let base = base_of(request);
+                    match (request.method.as_str(), request.target.as_str()) {
+                        ("POST", "/v1/runs") => {
+                            creates += 1;
+                            let id = if creates == 1 || same_run {
+                                RUN_ID
+                            } else {
+                                "run_ffffffffffffffffffffffffffffffff"
+                            };
+                            Response::json(
+                                200,
+                                json!({
+                                    "run": {"run_id": id, "state": "awaiting_upload"},
+                                    "upload": upload_capability(&base),
+                                    "dependency_upload": dependency_capability(&base),
+                                }),
+                            )
+                        }
+                        ("PUT", target)
+                            if !refused && (target.ends_with("dependencies.tar") == dependency) =>
+                        {
+                            refused = true;
+                            Response::empty(403)
+                        }
+                        ("PUT", "/storage/source.tar") => stored(7),
+                        ("PUT", "/storage/dependencies.tar") => stored(8),
+                        ("POST", target) if target.ends_with(":start") => {
+                            Response::json(200, json!({"run_id": RUN_ID, "state": "queued"}))
+                        }
+                        _ => not_found(),
+                    }
+                });
+
+                let result = submit(&test_client(&server.base), &request);
+                assert_eq!(
+                    result.is_ok(),
+                    same_run,
+                    "dependency={dependency}: {result:?}"
+                );
+                let seen = server.requests.lock().expect("recorded requests");
+                let creates: Vec<_> = seen.iter().filter(|r| r.target == "/v1/runs").collect();
+                assert_eq!(creates.len(), 2);
+                assert_eq!(creates[0].body, creates[1].body);
+                let retried = if dependency {
+                    "/storage/dependencies.tar"
+                } else {
+                    "/storage/source.tar"
+                };
+                assert_eq!(
+                    seen.iter()
+                        .filter(|r| r.method == "PUT" && r.target == retried)
+                        .count(),
+                    if same_run { 2 } else { 1 }
+                );
+                assert_eq!(
+                    seen.iter().filter(|r| r.target.ends_with(":start")).count(),
+                    usize::from(same_run)
+                );
+            }
+        }
     }
 
     #[test]

@@ -866,6 +866,7 @@ type Sent = Rc<RefCell<Vec<submit::SubmitRequest>>>;
 #[derive(Clone)]
 struct Recorder {
     sent: Sent,
+    artifacts: Rc<RefCell<Vec<(Vec<u8>, Option<Vec<u8>>)>>>,
     answer: fn() -> Result<Value, CloudError>,
     /// Refuses the next upload as an expired request id, once.
     expire_next: Rc<RefCell<bool>>,
@@ -877,6 +878,7 @@ impl Recorder {
     fn answering(answer: fn() -> Result<Value, CloudError>) -> Self {
         Self {
             sent: Rc::default(),
+            artifacts: Rc::default(),
             answer,
             expire_next: Rc::default(),
             github_connected: false,
@@ -900,6 +902,17 @@ impl Recorder {
 
 impl Uploader for Recorder {
     fn upload(&self, request: &submit::SubmitRequest) -> Result<Value, CloudError> {
+        let source = match &request.source {
+            submit::SubmitSource::Bundle(source)
+            | submit::SubmitSource::Reference { export: source, .. } => source,
+        };
+        self.artifacts.borrow_mut().push((
+            std::fs::read(&source.archive_path).unwrap(),
+            request
+                .dependencies
+                .as_ref()
+                .map(|dependency| std::fs::read(&dependency.archive).unwrap()),
+        ));
         self.sent.borrow_mut().push(request.clone());
         if self.expire_next.replace(false) {
             return Err(http(submit::IDEMPOTENCY_EXPIRED));
@@ -2199,23 +2212,24 @@ fn a_stored_request_id_is_kept_and_a_different_caller_id_is_refused_by_name() {
         api.store.cloud_request_uuid(held).unwrap().as_deref(),
         Some(stored.as_str())
     );
-    // The id the task holds is the one it runs under, when the caller repeats it...
-    let repeated = submit_with(
-        &api,
-        json!({"task_id": held, "request_uuid": &stored}),
-        &uploader,
-    )
-    .unwrap();
-    assert_eq!(repeated["request_uuid"], stored);
-    // ...and when the caller omits it. The second task holds its own stored id, which its upload carries.
+    let awaiting = Err(RpcError::InvalidParamsDetail(
+        orchestrator_core::execution_guard::AWAITING_SETTLEMENT.to_owned(),
+    ));
+    assert_eq!(
+        submit_with(
+            &api,
+            json!({"task_id": held, "request_uuid": &stored}),
+            &uploader
+        ),
+        awaiting
+    );
     let kept = submit::new_request_id();
     api.store.ensure_cloud_request(other, &kept).unwrap();
-    let omitted = submit_with(&api, json!({"task_id": other}), &uploader).unwrap();
-    assert_eq!(omitted["request_uuid"], kept);
-    let sent = uploader.sent.borrow();
-    assert_eq!(sent.len(), 2);
-    assert_eq!(sent[0].request_uuid.as_deref(), Some(stored.as_str()));
-    assert_eq!(sent[1].request_uuid.as_deref(), Some(kept.as_str()));
+    assert_eq!(
+        submit_with(&api, json!({"task_id": other}), &uploader),
+        awaiting
+    );
+    assert!(uploader.sent.borrow().is_empty());
 }
 
 #[test]
@@ -2514,7 +2528,7 @@ fn a_permanent_refusal_fails_the_task_and_releases_its_claim() {
 }
 
 #[test]
-fn an_oversized_source_fails_the_task_and_keeps_the_request_id_it_was_given() {
+fn an_oversized_source_fails_the_task_without_reserving_a_request_id() {
     let (_repository, _directory, mut api) = granted_repository();
     api.config.cloud_caps.source_max_bytes = 0;
     api.submit_task(submit_params(Some("cloud"))).unwrap();
@@ -2526,8 +2540,8 @@ fn an_oversized_source_fails_the_task_and_keeps_the_request_id_it_was_given() {
         "{error:?}"
     );
     assert_eq!(api.store.get(&id).unwrap().state, TaskState::Failed);
-    // The request id is stored before the export, so the failure records the id it was submitted under.
-    assert!(api.store.cloud_request_uuid(&id).unwrap().is_some());
+    // Export must succeed before a request id is reserved.
+    assert!(api.store.cloud_request_uuid(&id).unwrap().is_none());
     assert!(uploader.sent.borrow().is_empty());
     assert!(api.config.cloud_uploads.lock().unwrap().is_empty());
 }
@@ -2564,6 +2578,45 @@ fn a_local_task_handed_to_the_dispatch_path_is_not_claimed_or_uploaded() {
     assert_eq!(api.store.get(&id).unwrap().state, before);
     assert_eq!(api.store.cloud_request_uuid(&id).unwrap(), None);
     assert!(api.config.cloud_uploads.lock().unwrap().is_empty());
+}
+
+#[test]
+fn a_failed_export_after_an_unknown_submit_waits_for_settlement() {
+    for manual in [false, true] {
+        let (_repository, _directory, mut api) = granted_repository();
+        api.config.cloud_caps.source_max_bytes = 0;
+        api.submit_task(submit_params(Some("cloud"))).unwrap();
+        let id = cloud_task_id(&api);
+        let uuid = "0190f000-0000-7000-8000-00000000000a";
+        api.store.ensure_cloud_request(&id, uuid).unwrap();
+        api.store.set_cloud_outcome_unknown(&id, true).unwrap();
+        let uploader = Recorder::answering(|| Ok(json!({"run_id": RUN_ID})));
+        if manual {
+            assert_eq!(
+                submit_with(&api, json!({"task_id": id}), &uploader),
+                Err(RpcError::InvalidParamsDetail(
+                    orchestrator_core::execution_guard::AWAITING_SETTLEMENT.to_owned()
+                ))
+            );
+        } else {
+            submit_cloud_run_with(&api.store, &api.config, &id, || Ok(uploader.clone()));
+        }
+        assert!(uploader.sent.borrow().is_empty());
+        assert!(api.store.cloud_outcome_unknown(&id).unwrap());
+        assert_eq!(
+            api.store.cloud_request_uuid(&id).unwrap().as_deref(),
+            Some(uuid)
+        );
+        let task = api.store.get(&id).unwrap();
+        if !manual {
+            assert_eq!(
+                task.attempts
+                    .last()
+                    .and_then(|attempt| attempt.failure_reason.as_deref()),
+                Some(orchestrator_core::execution_guard::AWAITING_SETTLEMENT)
+            );
+        }
+    }
 }
 
 #[test]
@@ -2685,18 +2738,117 @@ fn a_submit_that_names_no_request_id_replays_the_run_its_task_already_has() {
     assert_eq!(uploader.sent.borrow().len(), 1);
 }
 
+#[derive(Clone)]
+struct UnreachableGithub;
+
+impl Uploader for UnreachableGithub {
+    fn upload(&self, _: &submit::SubmitRequest) -> Result<Value, CloudError> {
+        panic!("a source lookup failure must not submit")
+    }
+
+    fn github_status(&self) -> Result<orchestrator_cloud::github::GrantStatus, CloudError> {
+        Err(CloudError::NoAnswer)
+    }
+}
+
 #[test]
-fn a_submit_that_names_no_request_id_resumes_under_the_id_its_task_stores() {
+fn retryable_source_failure_before_snapshot_can_be_retried_after_restart() {
+    let (_repository, directory, api) = granted_repository();
+    api.submit_task(submit_params(Some("cloud"))).unwrap();
+    let id = cloud_task_id(&api);
+    let params = serde_json::from_value(json!({"task_id": id})).unwrap();
+    assert!(api
+        .submit_cloud_run_for_task_with(&params, || Ok(UnreachableGithub))
+        .is_err());
+    assert!(api.store.cloud_request_uuid(&id).unwrap().is_none());
+    let config = api.config.clone();
+    let resolver = api.base_resolver.clone();
+    drop(api);
+    let restarted = DaemonApi::with_config(
+        directory.path(),
+        config,
+        Arc::new(orchestrator_git::github_fake::FakeGitHub::new()),
+        resolver,
+        Arc::new(crate::api::project_root::FakeRoots::new()),
+    )
+    .unwrap();
+    let uploader = Recorder::answering(|| Ok(json!({"run_id": RUN_ID})));
+    submit_with(&restarted, json!({"task_id": id}), &uploader).unwrap();
+    assert_eq!(uploader.sent.borrow().len(), 1);
+}
+
+#[test]
+fn restart_reuses_a_published_snapshot_without_a_request_row() {
+    let (repository, directory, api) = granted_repository();
+    api.submit_task(submit_params(Some("cloud"))).unwrap();
+    let id = cloud_task_id(&api);
+    let old = submit::new_request_id();
+    let archive = directory.path().join("orphan-source");
+    std::fs::write(&archive, b"source").unwrap();
+    let mut request = submit_request();
+    request.task_id = id.clone();
+    request.workflow_correlation = id.clone();
+    request.request_uuid = Some(old.clone());
+    request.model = "gemini-3.8-flash".into();
+    let source = match &mut request.source {
+        submit::SubmitSource::Bundle(source) => source,
+        _ => unreachable!(),
+    };
+    source.archive_path = archive;
+    source.archive_size = 6;
+    source.archive_sha256 = format!("{:x}", <sha2::Sha256 as sha2::Digest>::digest(b"source"));
+    super::cloud::save_replay(directory.path(), repository.path(), &request, None).unwrap();
+    dispatch_cloud_queue(&api.store, &api.config, &|_| false, &|work| {
+        drop(work);
+        Ok(std::thread::spawn(|| {}))
+    });
+    let config = api.config.clone();
+    let resolver = api.base_resolver.clone();
+    drop(api);
+    let restarted = DaemonApi::with_config(
+        directory.path(),
+        config,
+        Arc::new(orchestrator_git::github_fake::FakeGitHub::new()),
+        resolver,
+        Arc::new(crate::api::project_root::FakeRoots::new()),
+    )
+    .unwrap();
+    let uploader = Recorder::answering(|| Ok(json!({"run_id": RUN_ID})));
+    submit_with(&restarted, json!({"task_id": id}), &uploader).unwrap();
+    assert_eq!(
+        uploader.sent.borrow()[0].request_uuid.as_deref(),
+        Some(old.as_str())
+    );
+    assert_eq!(uploader.artifacts.borrow()[0].0, b"source");
+}
+
+#[test]
+fn dispatcher_retries_a_source_failure_without_stranding_a_request() {
+    let (_repository, _directory, api) = granted_repository();
+    api.submit_task(submit_params(Some("cloud"))).unwrap();
+    let id = cloud_task_id(&api);
+    submit_cloud_run_with(&api.store, &api.config, &id, || Ok(UnreachableGithub));
+    assert!(api.store.cloud_request_uuid(&id).unwrap().is_none());
+    let uploader = Recorder::answering(|| Ok(json!({"run_id": RUN_ID})));
+    submit_cloud_run_with(&api.store, &api.config, &id, || Ok(uploader.clone()));
+    assert_eq!(uploader.sent.borrow().len(), 1);
+}
+
+#[test]
+fn a_stored_request_without_its_snapshot_is_not_regenerated() {
     let (_repository, _directory, api) = granted_repository();
     api.submit_task(submit_params(Some("cloud"))).unwrap();
     let id = api.store.list().unwrap()[0].contract.id.clone();
     let stored = "0190f000-0000-7000-8000-00000000000a";
     api.store.ensure_cloud_request(&id, stored).unwrap();
     let uploader = Recorder::answering(|| Ok(json!({"run_id": RUN_ID})));
-    submit_with(&api, json!({"task_id": id}), &uploader).unwrap();
-    let sent = uploader.sent.borrow();
-    assert_eq!(sent.len(), 1);
-    assert_eq!(sent[0].request_uuid.as_deref(), Some(stored));
+    assert_eq!(
+        submit_with(&api, json!({"task_id": id}), &uploader),
+        Err(RpcError::InvalidParamsDetail(
+            orchestrator_core::execution_guard::AWAITING_SETTLEMENT.to_owned()
+        ))
+    );
+    assert!(uploader.sent.borrow().is_empty());
 }
 
 #[test]
@@ -2720,6 +2872,215 @@ fn a_submit_that_names_a_different_id_than_its_task_holds_is_refused_and_uploads
         ))
     );
     assert!(uploader.sent.borrow().is_empty());
+}
+
+#[test]
+fn restart_replays_the_original_reference_even_if_settings_and_origin_change() {
+    let (repository, directory, api) = granted_repository();
+    let base = Repository::new(repository.path())
+        .unwrap()
+        .resolve_base_ref("HEAD")
+        .unwrap();
+    git(
+        repository.path(),
+        &["update-ref", "refs/remotes/origin/main", &base],
+    );
+    api.submit_task(submit_params(Some("cloud"))).unwrap();
+    let id = cloud_task_id(&api);
+    let lost = Recorder::answering(|| Err(CloudError::NoAnswer)).connected();
+    assert!(submit_with(&api, json!({"task_id": id}), &lost).is_err());
+    let original = serde_json::to_value(&lost.sent.borrow()[0]).unwrap();
+    let original_artifacts = lost.artifacts.borrow()[0].clone();
+    api.store.retry_cloud_task(&id, "guard").unwrap();
+    let mut config = api.config.clone();
+    config.cloud_run.as_mut().unwrap().target = "different-target".into();
+    let resolver = api.base_resolver.clone();
+    drop(api);
+    git(repository.path(), &["remote", "remove", "origin"]);
+    let restarted = DaemonApi::with_config(
+        directory.path(),
+        config,
+        Arc::new(orchestrator_git::github_fake::FakeGitHub::new()),
+        resolver,
+        Arc::new(crate::api::project_root::FakeRoots::new()),
+    )
+    .unwrap();
+    let replayed = Recorder::answering(|| Ok(json!({"run_id": RUN_ID})));
+    submit_with(&restarted, json!({"task_id": id}), &replayed).unwrap();
+    assert_eq!(
+        serde_json::to_value(&replayed.sent.borrow()[0]).unwrap(),
+        original
+    );
+    assert_eq!(replayed.artifacts.borrow()[0], original_artifacts);
+}
+
+#[test]
+fn restart_replays_the_original_prepared_dependency_bytes() {
+    use sha2::{Digest, Sha256};
+    let (repository, directory, mut api) = granted_repository();
+    let base = Repository::new(repository.path())
+        .unwrap()
+        .resolve_base_ref("HEAD")
+        .unwrap();
+    git(
+        repository.path(),
+        &["update-ref", "refs/remotes/origin/main", &base],
+    );
+    api.config.cloud_reference_dependencies = true;
+    api.submit_task(submit_params(Some("cloud"))).unwrap();
+    let id = cloud_task_id(&api);
+    let lost = Recorder::answering(|| Err(CloudError::NoAnswer)).connected();
+    let params = serde_json::from_value(json!({"task_id": id})).unwrap();
+    let bytes = b"original prepared dependencies";
+    assert!(api
+        .submit_cloud_run_with_prepare(
+            &params,
+            || Ok(lost.clone()),
+            |_, _, scratch| {
+                let archive = scratch.join("prepared.tar");
+                std::fs::write(&archive, bytes).unwrap();
+                Ok(Some(orchestrator_cloud::dependencies::DependencyBundle {
+                    archive,
+                    sha256: format!("{:x}", Sha256::digest(bytes)),
+                    size_bytes: bytes.len() as u64,
+                    manifest_digest: "f".repeat(64),
+                }))
+            }
+        )
+        .is_err());
+    let original = serde_json::to_value(&lost.sent.borrow()[0]).unwrap();
+    let artifacts = lost.artifacts.borrow()[0].clone();
+    api.store.retry_cloud_task(&id, "guard").unwrap();
+    let config = api.config.clone();
+    let resolver = api.base_resolver.clone();
+    drop(api);
+    let restarted = DaemonApi::with_config(
+        directory.path(),
+        config,
+        Arc::new(orchestrator_git::github_fake::FakeGitHub::new()),
+        resolver,
+        Arc::new(crate::api::project_root::FakeRoots::new()),
+    )
+    .unwrap();
+    let replayed = Recorder::answering(|| Ok(json!({"run_id": RUN_ID})));
+    submit_with(&restarted, json!({"task_id": id}), &replayed).unwrap();
+    assert_eq!(
+        serde_json::to_value(&replayed.sent.borrow()[0]).unwrap(),
+        original
+    );
+    assert_eq!(replayed.artifacts.borrow()[0], artifacts);
+    assert_eq!(
+        replayed.artifacts.borrow()[0].1.as_deref(),
+        Some(bytes.as_slice())
+    );
+}
+
+#[test]
+fn restart_recovers_either_side_of_a_staged_uuid_rotation() {
+    for commit_rotation in [false, true] {
+        let (_repository, directory, api) = granted_repository();
+        api.submit_task(submit_params(Some("cloud"))).unwrap();
+        let id = cloud_task_id(&api);
+        let refused = Recorder::answering(|| Err(http("invalid_request")));
+        assert!(submit_with(&api, json!({"task_id": id}), &refused).is_err());
+        let old = api.store.cloud_request_uuid(&id).unwrap().unwrap();
+        let fresh = submit::new_request_id();
+        super::cloud::update_replay_uuid(directory.path(), &id, &old, &fresh).unwrap();
+        if commit_rotation {
+            assert!(api
+                .store
+                .rotate_cloud_request_uuid(&id, &old, &fresh)
+                .unwrap());
+        }
+        api.store.retry_cloud_task(&id, "guard").unwrap();
+        let config = api.config.clone();
+        let resolver = api.base_resolver.clone();
+        drop(api);
+        let restarted = DaemonApi::with_config(
+            directory.path(),
+            config,
+            Arc::new(orchestrator_git::github_fake::FakeGitHub::new()),
+            resolver,
+            Arc::new(crate::api::project_root::FakeRoots::new()),
+        )
+        .unwrap();
+        let uploader = Recorder::answering(|| Ok(json!({"run_id": RUN_ID})));
+        submit_with(&restarted, json!({"task_id": id}), &uploader).unwrap();
+        let expected = if commit_rotation { &fresh } else { &old };
+        assert_eq!(
+            uploader.sent.borrow()[0].request_uuid.as_deref(),
+            Some(expected.as_str())
+        );
+        assert_eq!(
+            uploader.artifacts.borrow()[0],
+            refused.artifacts.borrow()[0]
+        );
+    }
+}
+
+#[test]
+fn legacy_unknown_request_without_snapshot_sends_nothing() {
+    let (_repository, _directory, api) = granted_repository();
+    api.submit_task(submit_params(Some("cloud"))).unwrap();
+    let id = cloud_task_id(&api);
+    api.store
+        .ensure_cloud_request(&id, "018f0000-0000-7000-8000-000000000001")
+        .unwrap();
+    api.store.set_cloud_outcome_unknown(&id, true).unwrap();
+    let uploader = Recorder::answering(|| Ok(json!({"run_id": RUN_ID})));
+    assert_eq!(
+        submit_with(&api, json!({"task_id": id}), &uploader),
+        Err(RpcError::InvalidParamsDetail(
+            orchestrator_core::execution_guard::AWAITING_SETTLEMENT.to_owned()
+        ))
+    );
+    assert!(uploader.sent.borrow().is_empty());
+    assert_eq!(
+        api.cancel_task_inner(&id),
+        Err(RpcError::InvalidParamsDetail(
+            orchestrator_core::execution_guard::AWAITING_SETTLEMENT.to_owned()
+        ))
+    );
+}
+
+#[test]
+fn missing_snapshot_after_retry_never_creates_a_different_request() {
+    let (_repository, directory, api) = granted_repository();
+    api.submit_task(submit_params(Some("cloud"))).unwrap();
+    let id = cloud_task_id(&api);
+    let lost = Recorder::answering(|| Err(CloudError::NoAnswer));
+    assert!(submit_with(&api, json!({"task_id": id}), &lost).is_err());
+    let uuid = api.store.cloud_request_uuid(&id).unwrap();
+    api.store.retry_cloud_task(&id, "guard").unwrap();
+    std::fs::remove_dir_all(directory.path().join("cloud-submit-replay").join(&id)).unwrap();
+    let replayed = Recorder::answering(|| Ok(json!({"run_id": RUN_ID})));
+    assert_eq!(
+        submit_with(&api, json!({"task_id": id}), &replayed),
+        Err(RpcError::InvalidParamsDetail(
+            orchestrator_core::execution_guard::AWAITING_SETTLEMENT.to_owned()
+        ))
+    );
+    assert!(replayed.sent.borrow().is_empty());
+    assert_eq!(api.store.cloud_request_uuid(&id).unwrap(), uuid);
+}
+
+#[test]
+fn replay_files_are_retained_while_unknown_and_removed_after_settlement() {
+    let (_repository, directory, api) = granted_repository();
+    api.submit_task(submit_params(Some("cloud"))).unwrap();
+    let id = cloud_task_id(&api);
+    let lost = Recorder::answering(|| Err(CloudError::NoAnswer));
+    assert!(submit_with(&api, json!({"task_id": id}), &lost).is_err());
+    let folder = directory.path().join("cloud-submit-replay").join(&id);
+    assert!(folder.is_dir());
+    dispatch_cloud_queue(&api.store, &api.config, &|_| false, &|_| {
+        panic!("failed task must not dispatch")
+    });
+    assert!(folder.is_dir());
+    api.store.retry_cloud_task(&id, "guard").unwrap();
+    let answered = Recorder::answering(|| Ok(json!({"run_id": RUN_ID})));
+    submit_with(&api, json!({"task_id": id}), &answered).unwrap();
+    assert!(!folder.exists());
 }
 
 #[test]
@@ -2953,7 +3314,7 @@ fn an_attributed_dispatch_whose_local_identity_cannot_be_resolved_refuses_before
 
 #[test]
 fn a_submit_refuses_a_request_uuid_that_collides_with_an_existing_attempt_before_sending() {
-    let (_repository, _directory, mut api) = granted_repository();
+    let (_repository, directory, mut api) = granted_repository();
     api.config.cloud_run = Ok(CloudRunSettings {
         target: "target-one".to_owned(),
         toolchain_profile: Some("profile-one".to_owned()),
@@ -2989,6 +3350,113 @@ fn a_submit_refuses_a_request_uuid_that_collides_with_an_existing_attempt_before
         1,
         "collision must be rejected before any remote submission"
     );
+    assert_eq!(api.store.get(&second).unwrap().state, TaskState::Queued);
+    assert!(api.store.cloud_request_uuid(&second).unwrap().is_none());
+    assert!(!directory
+        .path()
+        .join("cloud-submit-replay")
+        .join(&second)
+        .exists());
+    let fresh = submit::new_request_id();
+    submit_with(
+        &api,
+        json!({"task_id": second, "request_uuid": fresh}),
+        &uploader,
+    )
+    .unwrap();
+    assert_eq!(api.store.get(&second).unwrap().state, TaskState::Running);
+    assert_eq!(uploader.sent.borrow().len(), 2);
+}
+
+#[test]
+fn a_question_opened_during_preparation_keeps_the_task_queued_and_discards_the_snapshot() {
+    let (_repository, directory, api) = granted_repository();
+    api.submit_task(submit_params(Some("cloud"))).unwrap();
+    let id = cloud_task_id(&api);
+    let uploader = Recorder::answering(|| Ok(json!({"run_id": RUN_ID})));
+    let params = serde_json::from_value(json!({"task_id": id})).unwrap();
+    let answer = api.submit_cloud_run_with_prepare(
+        &params,
+        || Ok(uploader.clone()),
+        |_, _, _| {
+            api.store
+                .raise_question(
+                    "question-during-prepare",
+                    &id,
+                    "Which path?",
+                    &[],
+                    None,
+                    orchestrator_store::QuestionRaiser::Orchestrator,
+                )
+                .unwrap();
+            Ok(None)
+        },
+    );
+    assert_eq!(answer, Err(RpcError::Conflict));
+    assert!(uploader.sent.borrow().is_empty());
+    assert_eq!(api.store.get(&id).unwrap().state, TaskState::Queued);
+    assert!(api.store.cloud_request_uuid(&id).unwrap().is_none());
+    assert!(!directory
+        .path()
+        .join("cloud-submit-replay")
+        .join(&id)
+        .exists());
+}
+
+#[test]
+fn a_question_opened_during_dispatch_discards_the_unreserved_snapshot() {
+    struct QuestionDuringPreparation<'a> {
+        store: &'a orchestrator_store::SqliteStore,
+        task_id: &'a str,
+        recorder: Recorder,
+    }
+
+    impl Uploader for QuestionDuringPreparation<'_> {
+        fn upload(&self, request: &submit::SubmitRequest) -> Result<Value, CloudError> {
+            self.recorder.upload(request)
+        }
+
+        fn github_status(&self) -> Result<orchestrator_cloud::github::GrantStatus, CloudError> {
+            self.store
+                .raise_question(
+                    "question-during-dispatch",
+                    self.task_id,
+                    "Which path?",
+                    &[],
+                    None,
+                    orchestrator_store::QuestionRaiser::Orchestrator,
+                )
+                .unwrap();
+            self.recorder.github_status()
+        }
+    }
+
+    let (_repository, directory, api) = granted_repository();
+    api.submit_task(submit_params(Some("cloud"))).unwrap();
+    let id = cloud_task_id(&api);
+    let uploader = Recorder::answering(|| Ok(json!({"run_id": RUN_ID})));
+    submit_cloud_run_with(&api.store, &api.config, &id, || {
+        Ok(QuestionDuringPreparation {
+            store: &api.store,
+            task_id: &id,
+            recorder: uploader.clone(),
+        })
+    });
+    assert_eq!(api.store.get(&id).unwrap().state, TaskState::Queued);
+    assert!(api.store.cloud_request_uuid(&id).unwrap().is_none());
+    assert!(uploader.sent.borrow().is_empty());
+    assert!(!directory
+        .path()
+        .join("cloud-submit-replay")
+        .join(&id)
+        .exists());
+
+    api.store
+        .answer_question("question-during-dispatch", "Original")
+        .unwrap();
+    submit_cloud_run_with(&api.store, &api.config, &id, || Ok(uploader.clone()));
+    assert_eq!(api.store.get(&id).unwrap().state, TaskState::Running);
+    assert_eq!(uploader.sent.borrow().len(), 1);
 }
 
 /// Cloud overflow (DPES-1296): a held local task is placed on the cloud after its dwell, and the placement is
@@ -3287,7 +3755,10 @@ mod overflow_placement {
             .cloud_dispatch_hold
             .record("cloud_sign_in_required");
         let empty = BTreeSet::new();
-        let placed = rig.executor.inner().place_cloud_first(&empty, &empty, &empty);
+        let placed = rig
+            .executor
+            .inner()
+            .place_cloud_first(&empty, &empty, &empty);
         assert!(placed.is_empty());
     }
 
@@ -3375,7 +3846,9 @@ mod overflow_placement {
         queue_message(&before).unwrap();
         let empty = BTreeSet::new();
         assert_eq!(
-            rig.executor.inner().place_cloud_first(&empty, &empty, &empty),
+            rig.executor
+                .inner()
+                .place_cloud_first(&empty, &empty, &empty),
             BTreeSet::from([after.clone(), reserved.clone()])
         );
         queue_message(&after).unwrap();
@@ -3485,6 +3958,99 @@ mod overflow_placement {
     }
 
     #[test]
+    fn an_orphan_snapshot_from_the_current_placement_is_reused() {
+        let overflow = Overflow::new();
+        overflow.push_base();
+        let id = overflow.queued_task("current-placement");
+        overflow.close_gate_until(overflow.start + Duration::from_secs(240));
+        overflow.place(&id);
+        let archive = overflow._directory.path().join("orphan-source");
+        std::fs::write(&archive, b"source").unwrap();
+        let mut request = submit_request();
+        request.task_id = id.clone();
+        request.workflow_correlation = id.clone();
+        request.request_uuid = Some(submit::new_request_id());
+        request.model = "gemini-3.8-flash".into();
+        let source = match &mut request.source {
+            submit::SubmitSource::Bundle(source) => source,
+            _ => unreachable!(),
+        };
+        source.archive_path = archive;
+        source.archive_size = 6;
+        source.archive_sha256 = format!("{:x}", <sha2::Sha256 as sha2::Digest>::digest(b"source"));
+        let generation = overflow.api.store.cloud_placement_generation(&id).unwrap();
+        assert!(generation.is_some());
+        super::super::cloud::save_replay(
+            &overflow.config.data_dir,
+            overflow.repository.path(),
+            &request,
+            generation,
+        )
+        .unwrap();
+        let sent = overflow.submit(&id, || Ok(json!({"run_id": RUN_ID})));
+        assert_eq!(sent.sent.borrow()[0].request_uuid, request.request_uuid);
+        assert_eq!(sent.artifacts.borrow()[0].0, b"source");
+    }
+
+    #[test]
+    fn a_reverted_placement_never_reuses_its_orphan_snapshot() {
+        for (code, move_base) in [
+            ("github_not_connected", true),
+            ("github_authorization_expired", false),
+        ] {
+            let overflow = Overflow::new();
+            overflow.push_base();
+            let id = overflow.queued_task("replacement");
+            overflow.close_gate_until(overflow.start + Duration::from_secs(240));
+            overflow.place(&id);
+            let original_placement = overflow.placement(&id).unwrap();
+            let first = if code == "github_not_connected" {
+                overflow.submit(&id, || Err(http("github_not_connected")))
+            } else {
+                overflow.submit(&id, || Err(http("github_authorization_expired")))
+            };
+            let old_uuid = first.sent.borrow()[0].request_uuid.clone().unwrap();
+            assert!(overflow.placement(&id).is_none());
+            assert!(overflow
+                .api
+                .store
+                .cloud_request_uuid(&id)
+                .unwrap()
+                .is_none());
+            assert!(overflow
+                .config
+                .data_dir
+                .join("cloud-submit-replay")
+                .join(&id)
+                .exists());
+            if move_base {
+                commit_empty(overflow.repository.path(), "new pushed base");
+            }
+            let next_base = Repository::new(overflow.repository.path())
+                .unwrap()
+                .resolve_base_ref("HEAD")
+                .unwrap();
+            git(
+                overflow.repository.path(),
+                &["update-ref", "refs/remotes/origin/main", &next_base],
+            );
+            let next = CloudPlacement {
+                base_commit: next_base.clone(),
+                reason_json: original_placement.reason_json,
+            };
+            assert!(overflow.api.store.place_on_cloud(&id, &next).unwrap());
+            let replayed = overflow.submit(&id, || Ok(json!({"run_id": RUN_ID})));
+            let sent = replayed.sent.borrow();
+            let export = match &sent[0].source {
+                submit::SubmitSource::Reference { export, .. } => export,
+                _ => panic!("a placed task must use a reference"),
+            };
+            assert_eq!(export.base_sha, next_base);
+            assert_ne!(sent[0].request_uuid.as_deref(), Some(old_uuid.as_str()));
+        }
+    }
+
+    #[test]
     fn a_restart_keeps_one_placement_and_replays_the_stored_request_id() {
         let overflow = Overflow::new();
         overflow.push_base();
@@ -3518,20 +4084,10 @@ mod overflow_placement {
         });
         assert_task_view("Queued", &queued);
 
-        // The daemon stopped before it knew whether the first send landed.
-        let minted = submit::new_request_id();
-        overflow
-            .api
-            .store
-            .ensure_cloud_request(&id, &minted)
-            .unwrap();
-        overflow
-            .api
-            .store
-            .set_cloud_outcome_unknown(&id, true)
-            .unwrap();
+        let lost = overflow.submit(&id, || Err(CloudError::NoAnswer));
+        let minted = lost.sent.borrow()[0].request_uuid.clone().unwrap();
         assert_task_view(
-            "Queued",
+            "Failed",
             &json!({
                 "run_id": null,
                 "started_at": null,
@@ -3539,26 +4095,18 @@ mod overflow_placement {
                 "orchestrator": "Global orchestrator",
             }),
         );
-
-        // A restart keeps only what the store holds: the placement and the request row. A second placement of the
-        // task loses the compare-and-set, and the submit below replays the stored request id.
+        overflow.api.store.retry_cloud_task(&id, "guard").unwrap();
         let again = CloudPlacement {
             base_commit: overflow.base.clone(),
             reason_json: "{}".to_owned(),
         };
-        assert!(
-            !overflow.api.store.place_on_cloud(&id, &again).unwrap(),
-            "a second placement loses the compare-and-set"
-        );
+        assert!(!overflow.api.store.place_on_cloud(&id, &again).unwrap());
 
         let uploader = overflow.submit(&id, || Ok(json!({"run_id": RUN_ID})));
         let sent = uploader.sent.borrow();
-        assert_eq!(sent.len(), 1, "the restarted task is sent once");
-        assert_eq!(
-            sent[0].request_uuid.as_deref(),
-            Some(minted.as_str()),
-            "the stored request id is replayed"
-        );
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].request_uuid.as_deref(), Some(minted.as_str()));
+        assert_eq!(uploader.artifacts.borrow()[0], lost.artifacts.borrow()[0]);
         assert_eq!(
             overflow.api.store.cloud_run_id(&id).unwrap().as_deref(),
             Some(RUN_ID)
@@ -3689,7 +4237,10 @@ mod overflow_placement {
             })
             .unwrap();
         let empty = BTreeSet::new();
-        let placed = rig.executor.inner().place_cloud_first(&empty, &empty, &empty);
+        let placed = rig
+            .executor
+            .inner()
+            .place_cloud_first(&empty, &empty, &empty);
         assert!(placed.contains(&id));
 
         let uploader = rig.submit(&id, || Ok(json!({"run_id": RUN_ID})));
@@ -4189,7 +4740,9 @@ fn manual_cloud_submit_clears_cloud_dispatch_hold() {
     let (_repository, _directory, api) = granted_repository();
     api.submit_task(submit_params(Some("cloud"))).unwrap();
     let id = cloud_task_id(&api);
-    api.config.cloud_dispatch_hold.record("cloud_sign_in_required");
+    api.config
+        .cloud_dispatch_hold
+        .record("cloud_sign_in_required");
 
     let uploader = Recorder::answering(|| Ok(json!({"run_id": RUN_ID})));
     let request: super::cloud::SubmitParams =
@@ -4261,7 +4814,9 @@ fn cloud_check_sign_in_records_hold_and_returns_command_for_direct_and_invoker()
 #[test]
 fn cloud_check_sign_in_clears_sign_in_hold_on_success_and_preserves_other_holds() {
     let (_repository, _dir, api) = granted_repository();
-    api.config.cloud_dispatch_hold.record("cloud_sign_in_required");
+    api.config
+        .cloud_dispatch_hold
+        .record("cloud_sign_in_required");
     let ok = api.cloud_check_sign_in_with(|_| Ok(())).unwrap();
     assert_eq!(ok, json!({"status": "signed_in"}));
     assert_eq!(api.config.cloud_dispatch_hold.code(), None);

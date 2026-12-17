@@ -1274,7 +1274,7 @@
    "api::cloud_execution_tests::an_orchestrator_launch_of_a_queued_cloud_task_starts_a_worker",
    "api::cloud_execution_tests::an_origin_with_credentials_is_refused_and_never_stripped",
    "api::cloud_execution_tests::an_omitted_field_takes_the_derived_value_and_a_matching_one_is_accepted",
-   "api::cloud_execution_tests::an_oversized_source_fails_the_task_and_keeps_the_request_id_it_was_given",
+   "api::cloud_execution_tests::an_oversized_source_fails_the_task_without_reserving_a_request_id",
    "api::cloud_execution_tests::an_oversized_source_fails_the_task_before_any_upload",
    "api::cloud_execution_tests::an_ungranted_cloud_add_task_is_forbidden_and_writes_no_task_or_event",
    "api::cloud_execution_tests::an_ungranted_cloud_submission_on_a_full_queue_is_forbidden_not_capacity",

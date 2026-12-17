@@ -17,8 +17,8 @@ use orchestrator_core::permission::PermissionLevel;
 use orchestrator_core::records::Project;
 use orchestrator_core::task::{TaskEvent, TaskState};
 use orchestrator_store::{
-    CloudPlacement, PlacementRevert, ProjectDefaultsRow, QuestionError, QuestionRaiser, SqliteStore,
-    Store, StoreError, WaitError,
+    CloudPlacement, PlacementRevert, ProjectDefaultsRow, QuestionError, QuestionRaiser,
+    SqliteStore, Store, StoreError, WaitError,
 };
 use serde_json::{json, Value};
 use sqlx::migrate::Migrator;
@@ -372,6 +372,64 @@ fn an_unplaced_task_returns_to_the_local_queue_and_journals_its_cause() {
 }
 
 #[test]
+fn placement_generation_survives_rotation_and_changes_after_replacement() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("store.sqlite");
+    let store = store_with_project(&path);
+    project_grant(&store, true, true);
+    admit(
+        &store,
+        &contract("generation-1", ExecutionTarget::Local, true),
+    );
+
+    assert!(store.place_on_cloud("generation-1", &placement()).unwrap());
+    let first = store
+        .cloud_placement_generation("generation-1")
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        store.rotate_audit_chain(first).unwrap().anchor_sequence,
+        first
+    );
+    assert!(
+        journal(&path, "placement.overflowed").is_empty(),
+        "the placement event was rotated away"
+    );
+    assert_eq!(
+        store.cloud_placement_generation("generation-1").unwrap(),
+        Some(first)
+    );
+
+    assert!(store
+        .unplace_from_cloud("generation-1", &PlacementRevert::PressureCleared)
+        .unwrap());
+    assert_eq!(
+        store.cloud_placement_generation("generation-1").unwrap(),
+        None
+    );
+    assert_eq!(
+        read_count(
+            &path,
+            "SELECT placement_generation FROM tasks WHERE id = 'generation-1'"
+        ),
+        first
+    );
+    assert!(store.place_on_cloud("generation-1", &placement()).unwrap());
+    let replacement = store
+        .cloud_placement_generation("generation-1")
+        .unwrap()
+        .unwrap();
+    assert!(replacement > first);
+    assert_eq!(
+        read_count(
+            &path,
+            "SELECT placement_generation FROM tasks WHERE id = 'generation-1'"
+        ),
+        replacement
+    );
+}
+
+#[test]
 fn a_placement_and_its_journal_row_commit_together_or_not_at_all() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("store.sqlite");
@@ -385,6 +443,7 @@ fn a_placement_and_its_journal_row_commit_together_or_not_at_all() {
          WHEN NEW.kind = 'placement.overflowed' BEGIN SELECT RAISE(ABORT, 'journal refused'); END;",
     );
     assert!(store.place_on_cloud("atomic-1", &placement()).is_err());
+    assert_eq!(store.cloud_placement_generation("atomic-1").unwrap(), None);
     assert_eq!(
         read_count(
             &path,
@@ -396,6 +455,10 @@ fn a_placement_and_its_journal_row_commit_together_or_not_at_all() {
     write_sql(&path, "DROP TRIGGER refuse_placed_journal;");
 
     assert!(store.place_on_cloud("atomic-1", &placement()).unwrap());
+    let generation = store
+        .cloud_placement_generation("atomic-1")
+        .unwrap()
+        .unwrap();
     write_sql(
         &path,
         "CREATE TRIGGER refuse_reverted_journal BEFORE INSERT ON durable_events \
@@ -412,10 +475,15 @@ fn a_placement_and_its_journal_row_commit_together_or_not_at_all() {
         1,
         "an un-placement whose journal row failed must not stick"
     );
+    assert_eq!(
+        store.cloud_placement_generation("atomic-1").unwrap(),
+        Some(generation)
+    );
     write_sql(&path, "DROP TRIGGER refuse_reverted_journal;");
     assert!(store
         .unplace_from_cloud("atomic-1", &PlacementRevert::PressureCleared)
         .unwrap());
+    assert_eq!(store.cloud_placement_generation("atomic-1").unwrap(), None);
 }
 
 #[test]
@@ -499,6 +567,81 @@ fn a_store_upgraded_past_the_placement_migration_keeps_its_tasks_local() {
             "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = 'tasks_by_effective_target_state'"
         ),
         1
+    );
+}
+
+#[test]
+fn placement_generation_migration_backfills_only_provable_legacy_placements() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("store.sqlite");
+    let legacy_dir = directory.path().join("legacy-migrations");
+    fs::create_dir(&legacy_dir).unwrap();
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("migrations");
+    for entry in fs::read_dir(&source).unwrap() {
+        let entry = entry.unwrap().path();
+        let name = entry.file_name().unwrap().to_str().unwrap().to_owned();
+        let version: u32 = name.split('_').next().unwrap().parse().unwrap();
+        if version < 163 {
+            fs::copy(&entry, legacy_dir.join(name)).unwrap();
+        }
+    }
+    runtime().block_on(async {
+        let options = SqliteConnectOptions::new()
+            .filename(&path)
+            .create_if_missing(true)
+            .foreign_keys(true);
+        let mut connection = sqlx::SqliteConnection::connect_with(&options)
+            .await
+            .unwrap();
+        Migrator::new(legacy_dir.as_path())
+            .await
+            .unwrap()
+            .run(&mut connection)
+            .await
+            .unwrap();
+        connection.close().await.unwrap();
+    });
+
+    write_sql(
+        &path,
+        &format!(
+            "INSERT INTO projects (id, root_path, settings) VALUES ('{PROJECT}', '/work/project', '{{}}');"
+        ),
+    );
+    for id in ["legacy-known", "legacy-unknown"] {
+        let task = contract(id, ExecutionTarget::Local, false);
+        let assignment =
+            TaskAssignment::provisional_in_place(AssignmentProfile::Standard, &task).unwrap();
+        write_sql(
+            &path,
+            &format!(
+                "INSERT INTO tasks (id, project_id, parent_id, state, contract_json, version, assignment_json, \
+                     placement, placement_base, placement_reason_json) \
+                 VALUES ('{id}', '{PROJECT}', NULL, '\"Queued\"', '{}', 1, '{}', 'cloud', '{BASE}', '{}');",
+                serde_json::to_string(&task).unwrap(),
+                serde_json::to_string(&assignment).unwrap(),
+                REASON,
+            ),
+        );
+    }
+    write_sql(
+        &path,
+        "INSERT INTO durable_events (task_id, kind, payload) \
+         VALUES ('legacy-known', 'placement.overflowed', '{}');",
+    );
+    let expected_generation = read_count(
+        &path,
+        "SELECT sequence FROM durable_events WHERE task_id = 'legacy-known'",
+    );
+
+    let store = SqliteStore::new(&path).unwrap();
+    assert_eq!(
+        store.cloud_placement_generation("legacy-known").unwrap(),
+        Some(expected_generation)
+    );
+    assert!(
+        store.cloud_placement_generation("legacy-unknown").is_err(),
+        "an active legacy placement without retained evidence must fail closed"
     );
 }
 
@@ -634,14 +777,19 @@ fn overflow_cannot_bypass_a_reopened_local_decision() {
 
     store.answer_question("q", "Postgres").unwrap();
     assert!(!store.place_on_cloud("local-q", &placement()).unwrap());
-    assert_eq!(store.pending_replies("local-q").unwrap()[0].text, "Postgres");
+    assert_eq!(
+        store.pending_replies("local-q").unwrap()[0].text,
+        "Postgres"
+    );
 
     // An older daemon could place the task before claiming the undelivered answer.
     write_sql(
         &path,
         "UPDATE tasks SET placement = 'cloud' WHERE id = 'local-q'",
     );
-    let error = store.ensure_cloud_request("local-q", "request").unwrap_err();
+    let error = store
+        .ensure_cloud_request("local-q", "request")
+        .unwrap_err();
     assert_eq!(WaitError::of(&error), Some(WaitError::QuestionOpen));
     assert_eq!(store.cloud_request_uuid("local-q").unwrap(), None);
 }
