@@ -1377,8 +1377,9 @@ fn fake_copilot(layout: &Layout, stream: &str, code: i32) -> (PathBuf, PathBuf) 
          id=$(printf '%s' \"$line\" | /usr/bin/sed -n 's/.*\"id\":\\([0-9]*\\).*/\\1/p')\n\
          case \"$line\" in\n\
          *'\"initialize\"'*) printf '{{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{{}}}}\\n' \"$id\" ;;\n\
-         *'\"session/new\"'*) printf '{{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{{\"sessionId\":\"s1\",\"models\":{{\"availableModels\":[{{\"modelId\":\"claude-haiku-4.5\",\"name\":\"Haiku\"}}]}}}}}}\\n' \"$id\" ;;\n\
+         *'\"session/new\"'*) printf '{{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{{\"sessionId\":\"00000000-0000-4000-8000-000000000001\",\"models\":{{\"availableModels\":[{{\"modelId\":\"claude-haiku-4.5\",\"name\":\"Haiku\"}}]}}}}}}\\n' \"$id\" ;;\n\
          *'\"session/set_config_option\"'*) printf '{{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{{\"configOptions\":[{{\"id\":\"reasoning_effort\",\"currentValue\":\"high\",\"options\":[{{\"value\":\"low\"}},{{\"value\":\"high\"}}]}}]}}}}\\n' \"$id\" ;;\n\
+         *'\"session/prompt\"'*) /bin/cat '{stream}'; printf '{{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{{\"stopReason\":\"end_turn\"}}}}\\n' \"$id\" ;;\n\
          *'\"session/close\"'*) printf '{{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{{}}}}\\n' \"$id\"; exit 0 ;;\n\
          esac\n\
          done\n  exit 0\nfi\n\
@@ -3501,6 +3502,71 @@ fn seed_idle_task(layout: &Layout, task_id: &str) {
             &seed::assignment_for(&contract, seed::NO_REPO_BASE),
         )
         .unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn copilot_acp_fragments_preserve_chat_and_propose_a_task() {
+    let layout = Layout::new();
+    let (copilot, _) = fake_copilot(&layout, "", 0);
+    let daemon = start_proposal_only(&layout, &[("AGENT_ORCH_COPILOT_PROGRAM", &text(&copilot))]);
+    let mut chat = Chat::open(&layout);
+    let code = register_project(&layout, &mut chat, "m-1");
+    let block = task_block(&code, "LocalReview");
+    let (_, payload) = block.split_once("```mcao-actions").unwrap();
+    let updates = [
+        ("agent_thought_chunk", "Checking"),
+        ("agent_thought_chunk", " the request."),
+        ("agent_message_chunk", "Task"),
+        ("agent_message_chunk", " below.\n```mc"),
+        ("agent_message_chunk", "ao"),
+        ("agent_message_chunk", "-actions"),
+        ("agent_message_chunk", payload),
+    ];
+    let stream: String = updates
+        .into_iter()
+        .map(|(kind, text)| {
+            format!(
+                "{}\n",
+                json!({
+                    "jsonrpc": "2.0",
+                    "method": "session/update",
+                    "params": {
+                        "sessionId": "00000000-0000-4000-8000-000000000001",
+                        "update": {"sessionUpdate": kind, "content": {"type": "text", "text": text}}
+                    },
+                })
+            )
+        })
+        .collect();
+    std::fs::write(layout.data.join("copilot-stream.jsonl"), stream).unwrap();
+    let sent = chat.send_params(json!({
+        "target": global(),
+        "text": "Propose a task for the retry module.",
+        "idempotency_key": "m-2",
+        "selection": {"agent": "github-copilot", "model": "claude-haiku-4.5"},
+        "permission": "auto",
+    }));
+    let turn_id = sent["turn"]["id"].as_str().unwrap();
+    let page = chat.settled(&global());
+    assert_eq!(page["turn"]["state"], "completed", "{page}");
+    assert_eq!(reply(&page), "Task below.\n");
+    let thinking: String = page["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|entry| entry["turn_id"] == turn_id && entry["kind"] == "thinking_chunk")
+        .filter_map(|entry| entry["body"].as_str())
+        .collect();
+    assert_eq!(thinking, "Checking the request.");
+    stop(&layout, daemon, chat);
+
+    let store = store_after_stop(&layout);
+    assert_eq!(
+        block_outcome(&store, turn_id),
+        Some(ActionBlockOutcome::Accepted)
+    );
+    assert_eq!(proposal_rows(&store), ["task.propose pending"]);
 }
 
 #[test]

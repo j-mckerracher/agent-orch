@@ -2795,12 +2795,13 @@ async fn apply(
     if !matches!(event, AgentEvent::ThinkingDelta { .. }) {
         flush_thinking(&mut state.joined, out, &mut state.thinking_open);
     }
+    // One-shot Copilot emits whole items. Its ACP sessions emit fragments.
+    let separate_items = agent == CODEX || (agent == GITHUB_COPILOT && ends == Ends::AtExit);
     match event {
         AgentEvent::MessageDelta { text } => {
             out.phase(Phase::Replying);
             let mut piece = sanitize(&text);
-            // Codex and Copilot report whole messages; Claude Code reports fragments.
-            if matches!(agent, CODEX | GITHUB_COPILOT) && state.messages > 0 && !piece.is_empty() {
+            if separate_items && state.messages > 0 && !piece.is_empty() {
                 piece.insert_str(0, "\n\n");
             }
             if !piece.is_empty() {
@@ -2821,8 +2822,7 @@ async fn apply(
                 return None;
             }
             let mut piece = sanitize(&text);
-            // Codex and Copilot report whole items; Claude Code reports fragments.
-            if matches!(agent, CODEX | GITHUB_COPILOT) && state.thoughts > 0 && !piece.is_empty() {
+            if separate_items && state.thoughts > 0 && !piece.is_empty() {
                 piece.insert_str(0, "\n\n");
             }
             if !piece.is_empty() {
