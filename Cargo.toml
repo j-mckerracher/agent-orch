@@ -37,6 +37,6 @@ members = [
 exclude = ["evals"]
 
 [workspace.package]
-version = "0.1.138"
+version = "0.1.139"
 edition = "2021"
 license = "MIT"
