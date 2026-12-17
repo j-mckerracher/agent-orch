@@ -249,23 +249,39 @@ fn replay_body(stream: &Path, exit_code: i32) -> String {
 
 #[test]
 fn no_run_ever_passes_a_permission_widening_or_resume_flag() {
-    for args in [
-        conversation("hello"),
-        task("fix the parser"),
-        CopilotAdapter::task_args(
-            "fix the parser",
-            &usage_path(),
-            &worktree_path(),
-            PermissionLevel::Restricted,
-            false,
-            Some(&workflow_agent()),
-            &CliGuardProjection::default(),
-            orchestrator_agents::task_session::TaskFlags::default(),
-            &[],
-        ),
-        sign_in_check(),
+    let agent = workflow_agent();
+    let with_agent = CopilotAdapter::task_args(
+        "fix the parser",
+        &usage_path(),
+        &worktree_path(),
+        PermissionLevel::Restricted,
+        false,
+        Some(&agent),
+        &CliGuardProjection::default(),
+        orchestrator_agents::task_session::TaskFlags::default(),
+        &[],
+    );
+    let plugin_dir = agent.plugin_dir.display().to_string();
+    let add_dirs: Vec<&str> = with_agent
+        .windows(2)
+        .filter(|pair| pair[0] == "--add-dir")
+        .map(|pair| pair[1].as_str())
+        .collect();
+    assert_eq!(add_dirs, vec![plugin_dir.as_str()]);
+    assert!(with_agent
+        .windows(2)
+        .any(|pair| pair[0] == "--agent" && pair[1] == COPILOT_AGENT_ID));
+
+    for (allows_staged_plugin_add_dir, args) in [
+        (false, conversation("hello")),
+        (false, task("fix the parser")),
+        (true, with_agent),
+        (false, sign_in_check()),
     ] {
         for flag in FORBIDDEN {
+            if allows_staged_plugin_add_dir && flag == "--add-dir" {
+                continue;
+            }
             assert!(!args.iter().any(|arg| arg == flag), "{flag} in {args:?}");
         }
         assert!(

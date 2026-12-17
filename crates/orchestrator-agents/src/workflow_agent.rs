@@ -95,54 +95,195 @@ fn dev_bundled_dir() -> Option<PathBuf> {
 /// directory the daemon owns and the bundled plugin is never a path an agent can reach.
 /// The source is only read.
 pub fn stage(plugin: &WorkflowAgent, dest: &Path) -> io::Result<WorkflowAgent> {
-    copy_tree(&plugin.plugin_dir, dest)?;
+    if let Some(parent) = dest.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    copy_tree(&plugin.plugin_dir, dest, false)?;
     ensure_copilot_layout(dest)?;
     plugin_at(dest).ok_or_else(|| io::Error::other("the staged plugin lacks a required file"))
 }
 
 /// Ensures `dir/.github/agents/<COPILOT_AGENT_ID>.md` and `dir/.github/skills/<skill>/` exist so
 /// Copilot CLI discovers the staged agent and skills via `--add-dir` on both fresh and resumed
-/// sessions. Idempotent so resumed pre-fix attempts can be upgraded in place.
+/// sessions. Idempotent so resumed pre-fix attempts can be upgraded in place, and refuses
+/// symlinks or reparse points so a worker cannot redirect daemon writes outside `dir`.
 pub fn ensure_copilot_layout(dir: &Path) -> io::Result<()> {
-    let agents_dir = dir.join(".github").join("agents");
-    let skills_dir = dir.join(".github").join("skills");
-    fs::create_dir_all(&agents_dir)?;
-    fs::create_dir_all(&skills_dir)?;
+    require_real_dir(dir)?;
+    let github_dir = dir.join(".github");
+    let agents_dir = github_dir.join("agents");
+    let skills_dir = github_dir.join("skills");
+    ensure_real_dir(&github_dir)?;
+    ensure_real_dir(&agents_dir)?;
+    ensure_real_dir(&skills_dir)?;
+
+    require_real_dir(&dir.join("agents"))?;
+    let agent_src = dir.join(AGENT_FILE);
+    require_real_file(&agent_src)?;
     let agent_dest = agents_dir.join(format!("{COPILOT_AGENT_ID}.md"));
-    if !agent_dest.is_file() {
-        fs::copy(dir.join(AGENT_FILE), &agent_dest)?;
+    match reject_symlink(&agent_dest)? {
+        None => copy_file(&agent_src, &agent_dest, true)?,
+        Some(meta) if meta.is_file() => {}
+        Some(_) => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "staged Copilot agent destination is not a regular file",
+            ));
+        }
     }
+
     for entry in fs::read_dir(dir)? {
         let entry = entry?;
         let name = entry.file_name();
-        if name == ".github" || !entry.file_type()?.is_dir() {
+        if name == ".github" {
             continue;
         }
         let src = entry.path();
-        if src.join("SKILL.md").is_file() {
-            let dest = skills_dir.join(&name);
-            if !dest.join("SKILL.md").is_file() {
-                copy_tree(&src, &dest)?;
+        let Some(meta) = reject_symlink(&src)? else {
+            continue;
+        };
+        if !meta.is_dir() {
+            continue;
+        }
+        let Some(skill_meta) = reject_symlink(&src.join("SKILL.md"))? else {
+            continue;
+        };
+        if !skill_meta.is_file() {
+            continue;
+        }
+        let dest = skills_dir.join(&name);
+        if let Some(dest_meta) = reject_symlink(&dest)? {
+            if !dest_meta.is_dir() {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "staged Copilot skill destination is not a directory",
+                ));
+            }
+        }
+        match reject_symlink(&dest.join("SKILL.md"))? {
+            None => copy_tree(&src, &dest, true)?,
+            Some(existing) if existing.is_file() => {}
+            Some(_) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "staged Copilot skill file is not a regular file",
+                ));
             }
         }
     }
     Ok(())
 }
 
-/// Copies the files and directories under `from` into `to`. `fs::copy` refuses a link to a
-/// directory, so the copy never follows a cycle.
-fn copy_tree(from: &Path, to: &Path) -> io::Result<()> {
-    fs::create_dir_all(to)?;
+/// Returns `Ok(None)` when `path` does not exist, `Ok(Some(meta))` for a non-symlink entry, or
+/// `InvalidInput` when `path` is a symlink or Windows reparse point.
+fn reject_symlink(path: &Path) -> io::Result<Option<fs::Metadata>> {
+    match fs::symlink_metadata(path) {
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(err) => Err(err),
+        Ok(meta) => {
+            if is_link_or_reparse(&meta) {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    format!(
+                        "refusing to follow symlink or reparse point in staged plugin: {}",
+                        path.display()
+                    ),
+                ));
+            }
+            Ok(Some(meta))
+        }
+    }
+}
+
+fn is_link_or_reparse(meta: &fs::Metadata) -> bool {
+    if meta.file_type().is_symlink() {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+        if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return true;
+        }
+    }
+    false
+}
+
+fn require_real_dir(path: &Path) -> io::Result<()> {
+    match reject_symlink(path)? {
+        Some(meta) if meta.is_dir() => Ok(()),
+        _ => Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("expected real directory in staged plugin: {}", path.display()),
+        )),
+    }
+}
+
+fn require_real_file(path: &Path) -> io::Result<()> {
+    match reject_symlink(path)? {
+        Some(meta) if meta.is_file() => Ok(()),
+        _ => Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("expected real file in staged plugin: {}", path.display()),
+        )),
+    }
+}
+
+fn ensure_real_dir(path: &Path) -> io::Result<()> {
+    match reject_symlink(path)? {
+        None => fs::create_dir(path),
+        Some(meta) if meta.is_dir() => Ok(()),
+        Some(_) => Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("expected directory in staged plugin: {}", path.display()),
+        )),
+    }
+}
+
+/// Copies the files and directories under `from` into `to` without following symlinks.
+/// When `rewrite_copilot_agent_id` is true, markdown files replace `AGENT_ID` with
+/// `COPILOT_AGENT_ID` so Copilot's `--add-dir` prompts reference the registered agent name.
+fn copy_tree(from: &Path, to: &Path, rewrite_copilot_agent_id: bool) -> io::Result<()> {
+    require_real_dir(from)?;
+    ensure_real_dir(to)?;
     for entry in fs::read_dir(from)? {
         let entry = entry?;
+        let src = entry.path();
+        let Some(meta) = reject_symlink(&src)? else {
+            continue;
+        };
         let target = to.join(entry.file_name());
-        if entry.file_type()?.is_dir() {
-            copy_tree(&entry.path(), &target)?;
+        if meta.is_dir() {
+            copy_tree(&src, &target, rewrite_copilot_agent_id)?;
+        } else if meta.is_file() {
+            copy_file(&src, &target, rewrite_copilot_agent_id)?;
         } else {
-            fs::copy(entry.path(), target)?;
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("unsupported entry in staged plugin: {}", src.display()),
+            ));
         }
     }
     Ok(())
+}
+
+fn copy_file(src: &Path, dest: &Path, rewrite_copilot_agent_id: bool) -> io::Result<()> {
+    require_real_file(src)?;
+    if let Some(meta) = reject_symlink(dest)? {
+        if !meta.is_file() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("expected file destination in staged plugin: {}", dest.display()),
+            ));
+        }
+    }
+    if rewrite_copilot_agent_id && src.extension().and_then(|e| e.to_str()) == Some("md") {
+        let content = fs::read_to_string(src)?;
+        fs::write(dest, content.replace(AGENT_ID, COPILOT_AGENT_ID))
+    } else {
+        fs::copy(src, dest)?;
+        Ok(())
+    }
 }
 
 /// A plugin root, only when both files the agent and its router read exist.
@@ -275,6 +416,87 @@ mod tests {
             fs::read_to_string(staged.join(".github/skills/workflow-router/SKILL.md")).unwrap(),
             "# Router\n"
         );
+    }
+
+    #[test]
+    fn ensure_copilot_layout_rewrites_agent_id_only_in_copilot_copies() {
+        let home = tempfile::tempdir().unwrap();
+        let staged = home.path().join("status/plugin");
+        write_plugin(&staged);
+        fs::write(
+            staged.join(AGENT_FILE),
+            format!("---\nname: workflow-agent\n---\n\nDelegate to `{AGENT_ID}`.\n"),
+        )
+        .unwrap();
+        fs::create_dir_all(staged.join("workflow-router/playbooks")).unwrap();
+        fs::write(
+            staged.join("workflow-router/playbooks/multi-phase-plan.md"),
+            format!("Spawn `{AGENT_ID}` for each slice.\n"),
+        )
+        .unwrap();
+
+        ensure_copilot_layout(&staged).unwrap();
+
+        assert!(fs::read_to_string(staged.join(AGENT_FILE))
+            .unwrap()
+            .contains(AGENT_ID));
+        assert!(
+            fs::read_to_string(staged.join("workflow-router/playbooks/multi-phase-plan.md"))
+                .unwrap()
+                .contains(AGENT_ID)
+        );
+        let copilot_agent =
+            fs::read_to_string(staged.join(format!(".github/agents/{COPILOT_AGENT_ID}.md")))
+                .unwrap();
+        assert!(copilot_agent.contains(COPILOT_AGENT_ID));
+        assert!(!copilot_agent.contains(AGENT_ID));
+        let copilot_playbook = fs::read_to_string(
+            staged.join(".github/skills/workflow-router/playbooks/multi-phase-plan.md"),
+        )
+        .unwrap();
+        assert!(copilot_playbook.contains(COPILOT_AGENT_ID));
+        assert!(!copilot_playbook.contains(AGENT_ID));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ensure_copilot_layout_rejects_symlinks_in_staged_plugin() {
+        use std::os::unix::fs::symlink;
+
+        let outside = tempfile::tempdir().unwrap();
+        let victim = outside.path().join("victim");
+        fs::create_dir_all(&victim).unwrap();
+
+        let case_github = tempfile::tempdir().unwrap();
+        let staged = case_github.path().join("plugin");
+        write_plugin(&staged);
+        symlink(&victim, staged.join(".github")).unwrap();
+        let err = ensure_copilot_layout(&staged).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+        assert!(!victim.join("agents").exists());
+
+        let case_skill = tempfile::tempdir().unwrap();
+        let staged = case_skill.path().join("plugin");
+        write_plugin(&staged);
+        fs::create_dir_all(staged.join(".github/skills")).unwrap();
+        symlink(&victim, staged.join(".github/skills/workflow-router")).unwrap();
+        let err = ensure_copilot_layout(&staged).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+        assert!(!victim.join("SKILL.md").exists());
+
+        let case_agent = tempfile::tempdir().unwrap();
+        let staged = case_agent.path().join("plugin");
+        write_plugin(&staged);
+        fs::create_dir_all(staged.join(".github/agents")).unwrap();
+        let victim_file = outside.path().join("pwned.md");
+        symlink(
+            &victim_file,
+            staged.join(format!(".github/agents/{COPILOT_AGENT_ID}.md")),
+        )
+        .unwrap();
+        let err = ensure_copilot_layout(&staged).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+        assert!(!victim_file.exists());
     }
 
     #[test]
