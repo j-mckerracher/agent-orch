@@ -14,7 +14,7 @@ use orchestrator_agents::copilot_sign_in::{classify_failure, CopilotSignIn};
 use orchestrator_agents::copilot_usage::parse_usage;
 use orchestrator_agents::modes::{self, ModeRequest, ResolvedMode};
 use orchestrator_agents::task_session::{self, TaskFlags, TaskSession};
-use orchestrator_agents::workflow_agent::{WorkflowAgent, AGENT_ID};
+use orchestrator_agents::workflow_agent::{WorkflowAgent, COPILOT_AGENT_ID};
 use orchestrator_agents::{
     provider_of, AgentAdapter, AgentCatalog, AgentError, AgentEvent, AgentExit, AgentLaunchRequest,
     CatalogState, CopilotAdapter, CopilotRun, RoutableAdapter, SignInRecord, SignInState,
@@ -282,7 +282,7 @@ fn no_run_ever_passes_a_permission_widening_or_resume_flag() {
     }
 }
 
-/// With a workflow agent, every task level appends `--plugin-dir` and `--agent`
+/// With a workflow agent, every task level appends `--add-dir` and `--agent`
 /// after its own flags, and changes nothing else. The `None` argv is pinned
 /// exactly above.
 #[test]
@@ -305,7 +305,7 @@ fn copilot_task_with_workflow_agent_appends_plugin_and_agent_at_every_level() {
             &[],
         );
         let mut want = task_at(level, "do it");
-        want.extend(["--plugin-dir", "/p", "--agent", AGENT_ID].map(str::to_owned));
+        want.extend(["--add-dir", "/p", "--agent", COPILOT_AGENT_ID].map(str::to_owned));
         assert_eq!(with_agent, want, "{level:?}");
     }
 }

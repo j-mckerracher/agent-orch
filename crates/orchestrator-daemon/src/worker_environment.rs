@@ -320,9 +320,11 @@ pub(super) fn check_resume(
         return Err(refusal);
     }
     check_status_dir(&job.status_dir)?;
-    if workflow_agent::plugin_at(&job.status_dir.join(PLUGIN_DIR)).is_none() {
+    let plugin_dir = job.status_dir.join(PLUGIN_DIR);
+    if workflow_agent::plugin_at(&plugin_dir).is_none() {
         return Err(STAGED_PLUGIN_MISSING);
     }
+    workflow_agent::ensure_copilot_layout(&plugin_dir).map_err(|_| PLUGIN_UNSTAGEABLE)?;
     check_inputs_readable(&job.status_dir.join(INPUTS_DIR))?;
     if job.in_place {
         return Ok(None);

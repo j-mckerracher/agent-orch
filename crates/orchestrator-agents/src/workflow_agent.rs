@@ -4,8 +4,14 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-/// Agent id passed to `--agent` (Claude Code, Copilot).
+/// Agent id passed to `--agent` (Claude Code).
 pub const AGENT_ID: &str = "pstack:workflow-agent";
+
+/// Agent id passed to Copilot CLI's `--agent` via `--add-dir`. Copilot ignores `--plugin-dir` on
+/// `--resume`, whereas `--add-dir` loads `<dir>/.github/agents/<id>.md` and `<dir>/.github/skills/`
+/// on both fresh and resumed sessions. The `pstack-` prefix avoids colliding with a user's personal
+/// `~/.copilot/agents/workflow-agent.md` and stays valid on Windows filenames.
+pub const COPILOT_AGENT_ID: &str = "pstack-workflow-agent";
 
 /// Environment variable overriding the pstack plugin directory in debug builds.
 pub const PSTACK_DIR_ENV: &str = "AGENT_ORCH_PSTACK_DIR";
@@ -90,7 +96,37 @@ fn dev_bundled_dir() -> Option<PathBuf> {
 /// The source is only read.
 pub fn stage(plugin: &WorkflowAgent, dest: &Path) -> io::Result<WorkflowAgent> {
     copy_tree(&plugin.plugin_dir, dest)?;
+    ensure_copilot_layout(dest)?;
     plugin_at(dest).ok_or_else(|| io::Error::other("the staged plugin lacks a required file"))
+}
+
+/// Ensures `dir/.github/agents/<COPILOT_AGENT_ID>.md` and `dir/.github/skills/<skill>/` exist so
+/// Copilot CLI discovers the staged agent and skills via `--add-dir` on both fresh and resumed
+/// sessions. Idempotent so resumed pre-fix attempts can be upgraded in place.
+pub fn ensure_copilot_layout(dir: &Path) -> io::Result<()> {
+    let agents_dir = dir.join(".github").join("agents");
+    let skills_dir = dir.join(".github").join("skills");
+    fs::create_dir_all(&agents_dir)?;
+    fs::create_dir_all(&skills_dir)?;
+    let agent_dest = agents_dir.join(format!("{COPILOT_AGENT_ID}.md"));
+    if !agent_dest.is_file() {
+        fs::copy(dir.join(AGENT_FILE), &agent_dest)?;
+    }
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        if name == ".github" || !entry.file_type()?.is_dir() {
+            continue;
+        }
+        let src = entry.path();
+        if src.join("SKILL.md").is_file() {
+            let dest = skills_dir.join(&name);
+            if !dest.join("SKILL.md").is_file() {
+                copy_tree(&src, &dest)?;
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Copies the files and directories under `from` into `to`. `fs::copy` refuses a link to a
@@ -211,6 +247,32 @@ mod tests {
         fs::write(dest.join(SKILL_FILE), "# Edited copy\n").unwrap();
         assert_eq!(
             fs::read_to_string(source.join(SKILL_FILE)).unwrap(),
+            "# Router\n"
+        );
+        assert!(dest
+            .join(format!(".github/agents/{COPILOT_AGENT_ID}.md"))
+            .is_file());
+        assert!(dest.join(".github/skills/workflow-router/SKILL.md").is_file());
+        assert!(!dest.join(".github/skills/agents").exists());
+    }
+
+    #[test]
+    fn ensure_copilot_layout_upgrades_pre_existing_stage_and_is_idempotent() {
+        let home = tempfile::tempdir().unwrap();
+        let staged = home.path().join("status/plugin");
+        write_plugin(&staged);
+        assert!(!staged.join(".github").exists());
+
+        ensure_copilot_layout(&staged).unwrap();
+        ensure_copilot_layout(&staged).unwrap();
+
+        assert_eq!(
+            fs::read_to_string(staged.join(format!(".github/agents/{COPILOT_AGENT_ID}.md")))
+                .unwrap(),
+            "---\nname: workflow-agent\n---\n\nRead the skill.\n"
+        );
+        assert_eq!(
+            fs::read_to_string(staged.join(".github/skills/workflow-router/SKILL.md")).unwrap(),
             "# Router\n"
         );
     }

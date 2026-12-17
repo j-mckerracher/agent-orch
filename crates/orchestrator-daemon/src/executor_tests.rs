@@ -290,13 +290,20 @@ fn no_workflow_agent() -> Option<WorkflowAgent> {
     None
 }
 
-/// What the fixture workflow agent adds to the Claude and Copilot task argv, after the level's own
-/// flags.
+/// What the fixture workflow agent adds to the Claude task argv, after the level's own flags.
 const FIXTURE_AGENT_FLAGS: [&str; 4] = [
     "--plugin-dir",
     "<status>/plugin",
     "--agent",
     "pstack:workflow-agent",
+];
+
+/// What the fixture workflow agent adds to the Copilot task argv, after the level's own flags.
+const FIXTURE_COPILOT_AGENT_FLAGS: [&str; 4] = [
+    "--add-dir",
+    "<status>/plugin",
+    "--agent",
+    "pstack-workflow-agent",
 ];
 
 /// The Codex developer instructions the fixture workflow agent sends: its body, then the staged
@@ -2299,9 +2306,15 @@ fn launched_argv_with_grants(
             .map(|arg| arg.replace(&worktree, "<worktree>"))
             .collect();
     }
-    // The status directory and the new session id differ per run.
+    // The status directory and the new session id differ per run. Copilot passes `--add-dir
+    // <status>/plugin` before `--add-dir <status>`, so strip a trailing `plugin` component.
     if let Some(i) = argv.iter().position(|arg| arg == "--add-dir") {
-        let status = argv[i + 1].clone();
+        let raw = Path::new(&argv[i + 1]);
+        let status = if raw.file_name().is_some_and(|name| name == "plugin") {
+            raw.parent().unwrap_or(raw).to_string_lossy().into_owned()
+        } else {
+            argv[i + 1].clone()
+        };
         assert!(status.contains("task-status"), "{status}");
         argv = argv
             .into_iter()
@@ -2967,7 +2980,7 @@ fn copilot_task_argv_per_level_is_exact() {
     ]);
     let head = restricted[..restricted.len() - 10].to_vec();
     let restricted_agent = with_flags(
-        with_flags(restricted.clone(), &FIXTURE_AGENT_FLAGS),
+        with_flags(restricted.clone(), &FIXTURE_COPILOT_AGENT_FLAGS),
         &COPILOT_CHANNEL,
     );
     assert_eq!(
@@ -2999,7 +3012,10 @@ fn copilot_task_argv_per_level_is_exact() {
     ]);
     assert_eq!(
         strs(&launched_argv(COPILOT_AGENT, Some("extended"), |_| {})),
-        with_flags(with_flags(extended, &FIXTURE_AGENT_FLAGS), &COPILOT_CHANNEL)
+        with_flags(
+            with_flags(extended, &FIXTURE_COPILOT_AGENT_FLAGS),
+            &COPILOT_CHANNEL
+        )
     );
 
     let mut auto = head.clone();
@@ -3036,7 +3052,10 @@ fn copilot_task_argv_per_level_is_exact() {
     ]);
     assert_eq!(
         strs(&launched_argv(COPILOT_AGENT, Some("auto"), |_| {})),
-        with_flags(with_flags(auto, &FIXTURE_AGENT_FLAGS), &COPILOT_CHANNEL)
+        with_flags(
+            with_flags(auto, &FIXTURE_COPILOT_AGENT_FLAGS),
+            &COPILOT_CHANNEL
+        )
     );
 
     let full = [
@@ -3057,7 +3076,7 @@ fn copilot_task_argv_per_level_is_exact() {
     assert_eq!(
         strs(&launched_argv(COPILOT_AGENT, Some("full"), |_| {})),
         with_flags(
-            with_flags(full.to_vec(), &FIXTURE_AGENT_FLAGS),
+            with_flags(full.to_vec(), &FIXTURE_COPILOT_AGENT_FLAGS),
             &COPILOT_FULL_CHANNEL
         )
     );

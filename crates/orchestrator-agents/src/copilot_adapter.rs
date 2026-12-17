@@ -45,7 +45,7 @@ use crate::modes::ResolvedMode;
 use crate::routing::RoutableAdapter;
 use crate::task_session::TaskFlags;
 use crate::usage::UsageReport;
-use crate::workflow_agent::{WorkflowAgent, AGENT_ID};
+use crate::workflow_agent::{WorkflowAgent, COPILOT_AGENT_ID};
 use orchestrator_runtime::process_tree::RunMarker;
 
 /// The wire id of this adapter family, as the daemon and the catalog name it.
@@ -360,8 +360,8 @@ impl CopilotAdapter {
         if let Some(agent) = agent {
             let plugin_dir = path_text(&agent.plugin_dir);
             args.extend(pairs(&[
-                ("--plugin-dir", plugin_dir.as_str()),
-                ("--agent", AGENT_ID),
+                ("--add-dir", plugin_dir.as_str()),
+                ("--agent", COPILOT_AGENT_ID),
             ]));
         }
         args

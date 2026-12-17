@@ -709,10 +709,12 @@ impl ExecutorConfig {
         let Some(help) = self.help_for(agent, program, executable).await else {
             return (Some(workflow_agent), None);
         };
-        match ["--plugin-dir", "--agent"]
-            .into_iter()
-            .find(|flag| !help.offers(flag))
-        {
+        let required: &[&str] = if agent == COPILOT_AGENT {
+            &["--add-dir", "--agent"]
+        } else {
+            &["--plugin-dir", "--agent"]
+        };
+        match required.iter().copied().find(|flag| !help.offers(flag)) {
             Some(flag) => (None, Some(flag)),
             None => (Some(workflow_agent), None),
         }
