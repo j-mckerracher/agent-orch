@@ -374,6 +374,18 @@ body:has(.shell) {
   }
 }
 
+@media (min-width: 961px) and (max-width: 1150px) {
+  /* Leave room for the debug control without taking a second row from the workspace. */
+  .shell-topbar {
+    gap: 6px 4px;
+    padding-inline: 10px;
+  }
+
+  .shell-topbar-search {
+    flex-basis: 60px;
+  }
+}
+
 @media (max-width: 960px) {
   .shell-content {
     grid-template-columns: minmax(0, 1fr);
