@@ -375,10 +375,10 @@ body:has(.shell) {
 }
 
 @media (min-width: 961px) and (max-width: 1150px) {
-  /* Leave room for the debug control without taking a second row from the workspace. */
+  /* Make room for the debug control without moving search into the sidebar toggle. */
   .shell-topbar {
-    gap: 6px 4px;
-    padding-inline: 10px;
+    gap: 6px 3px;
+    padding-inline-end: 8px;
   }
 
   .shell-topbar-search {
