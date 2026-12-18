@@ -669,6 +669,78 @@ impl SqliteStore {
                 transaction.commit().await?;
                 return Ok(Vec::new());
             }
+            let mut retired = 0;
+            for id in &ids {
+                let record = sqlx::query_as::<_, (String, String, String, Option<String>)>(
+                    "SELECT event_kind, subject, dedupe_key, task_id FROM wake_records \
+                     WHERE id = ? AND scope = ? AND state = 'pending'",
+                )
+                .bind(id)
+                .bind(&scope)
+                .fetch_optional(&mut *transaction)
+                .await?;
+                let Some((kind, subject, key, task_id)) = record else {
+                    continue;
+                };
+                let transition = match WakeKind::parse(&kind) {
+                    Some(WakeKind::WorkerNeedsDecision | WakeKind::WorkerBlocked) => key
+                        .strip_prefix("wait:")
+                        .and_then(|key| key.rsplit_once(':'))
+                        .and_then(|(rest, _)| rest.rsplit_once(':'))
+                        .and_then(|(_, sequence)| sequence.parse::<i64>().ok()),
+                    Some(WakeKind::TaskFailed) => key
+                        .strip_prefix("failed:")
+                        .and_then(|key| key.rsplit_once(':'))
+                        .and_then(|(_, sequence)| sequence.parse::<i64>().ok()),
+                    Some(WakeKind::CoordinatorReport) => sqlx::query_scalar(
+                        "SELECT source_transition FROM coordinator_reports WHERE id = ?",
+                    )
+                    .bind(&subject)
+                    .fetch_optional(&mut *transaction)
+                    .await?
+                    .flatten(),
+                    _ => None,
+                };
+                let historical = if let (Some(sequence), Some(task_id)) = (transition, task_id) {
+                    !sqlx::query_scalar::<_, bool>(
+                        "SELECT EXISTS (SELECT 1 FROM tasks t JOIN durable_events e ON e.task_id = t.id \
+                         WHERE t.id = ? AND t.archived_at IS NULL AND e.sequence = ? \
+                           AND t.state = json_quote(json_extract(e.payload, '$.state')) \
+                           AND NOT EXISTS (SELECT 1 FROM durable_events later \
+                                           WHERE later.task_id = t.id AND later.kind = 'task.transition' \
+                                             AND later.sequence > e.sequence))",
+                    )
+                    .bind(task_id)
+                    .bind(sequence)
+                    .fetch_one(&mut *transaction)
+                    .await?
+                } else if kind == WakeKind::RoutedRequest.as_str() {
+                    sqlx::query_scalar::<_, bool>(
+                        "SELECT EXISTS (SELECT 1 FROM coordinator_reports \
+                         WHERE request_id = ? AND verb = 'answer')",
+                    )
+                    .bind(subject)
+                    .fetch_one(&mut *transaction)
+                    .await?
+                } else {
+                    false
+                };
+                if historical {
+                    retired += sqlx::query(
+                        "UPDATE wake_records SET state = 'noticed', defer_until = NULL, \
+                         updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+                    )
+                    .bind(id)
+                    .execute(&mut *transaction)
+                    .await?
+                    .rows_affected();
+                }
+            }
+            if retired > 0 {
+                // Rebuild evidence before claiming any surviving record in this batch.
+                transaction.commit().await?;
+                return Ok(Vec::new());
+            }
             let mut claimed = 0;
             for id in &ids {
                 claimed += sqlx::query(
@@ -783,6 +855,30 @@ impl SqliteStore {
             }
             transaction.commit().await?;
             Ok(usize::try_from(skipped).unwrap_or(usize::MAX))
+        })
+    }
+
+    /// Delay pending handoffs without charging an attempt or touching their notices.
+    pub fn defer_pending_wake_records(
+        &self,
+        ids: &[String],
+        until: &str,
+    ) -> Result<(), StoreError> {
+        let (ids, until) = (ids.to_vec(), until.to_owned());
+        self.call(move |pool| async move {
+            let mut transaction = pool.begin_with("BEGIN IMMEDIATE").await?;
+            for id in &ids {
+                sqlx::query(
+                    "UPDATE wake_records SET defer_until = ?, updated_at = CURRENT_TIMESTAMP \
+                     WHERE id = ? AND state = 'pending'",
+                )
+                .bind(&until)
+                .bind(id)
+                .execute(&mut *transaction)
+                .await?;
+            }
+            transaction.commit().await?;
+            Ok(())
         })
     }
 

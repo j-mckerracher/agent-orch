@@ -1637,6 +1637,10 @@ pub(super) fn request_id(key: &str) -> String {
 fn coordinator_error(error: StoreError) -> ActionError {
     match CoordinatorError::of(&error) {
         Some(CoordinatorError::NotActive) => RpcError::NotFound.into(),
+        Some(CoordinatorError::RouteRequestStillOpen) => ActionError::Refused(
+            "route_request_still_open",
+            "The workstream already has an unanswered request. Wait for its coordinator's answer.",
+        ),
         Some(CoordinatorError::SubWorkstreamDirectRoute) => ActionError::Refused(
             "sub_workstream_direct_route_refused",
             SUB_WORKSTREAM_DIRECT_ROUTE_DETAIL,

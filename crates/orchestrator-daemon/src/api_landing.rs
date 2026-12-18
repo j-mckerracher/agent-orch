@@ -1100,6 +1100,7 @@ impl DaemonApi {
         let recorded =
             self.store
                 .record_coordinator_facts(&[orchestrator_store::NewCoordinatorFact {
+                    source_transition: None,
                     id: idempotency::stable_id(
                         "fact",
                         &format!("{}:{}", attempt.proposal_id, fact.as_str()),

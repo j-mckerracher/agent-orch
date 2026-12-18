@@ -366,6 +366,7 @@ impl DaemonApi {
             }
         };
         let recorded = self.store.record_coordinator_facts(&[NewCoordinatorFact {
+            source_transition: None,
             id: idempotency::stable_id("fact", &format!("{}:{}", question.id, fact.as_str())),
             target: owner,
             fact,

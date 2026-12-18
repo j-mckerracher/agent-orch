@@ -638,6 +638,62 @@ fn a_worker_that_opened_its_pull_request_waits_for_it_and_a_resumed_run_that_end
         task.events.last(),
         Some(&AuditEvent::WorkerAwaitingPullRequest)
     );
+    let workstream = api
+        .dispatch(
+            "workstreams.create",
+            json!({
+                "title": "PR completion boundary",
+                "summary": "",
+                "idempotency_key": "pr-completion-workstream"
+            }),
+        )
+        .unwrap();
+    let workstream_id = workstream["id"].as_str().unwrap();
+    let objective = api
+        .dispatch(
+            "workstreams.add_objective",
+            json!({
+                "workstream_id": workstream_id,
+                "title": "Deliver verified change",
+                "gates": [
+                    {"description": "Code changes independently verified"},
+                    {"description": "Pull request merged"}
+                ],
+                "idempotency_key": "pr-completion-objective"
+            }),
+        )
+        .unwrap();
+    api.dispatch(
+        "workstreams.link_task",
+        json!({
+            "workstream_id": workstream_id,
+            "task_id": task_id,
+            "objective_id": objective["id"],
+            "idempotency_key": "pr-completion-link"
+        }),
+    )
+    .unwrap();
+    let snapshot = api
+        .dispatch("workstreams.get", json!({"workstream_id": workstream_id}))
+        .unwrap();
+    assert_eq!(
+        snapshot["objectives"][0]["gates"],
+        json!([
+            {
+                "id": "gate-1",
+                "description": "Code changes independently verified",
+                "state": "pending",
+                "evidence_task_id": null
+            },
+            {
+                "id": "gate-2",
+                "description": "Pull request merged",
+                "state": "pending",
+                "evidence_task_id": null
+            }
+        ]),
+        "a worker's PR claim and waiting task do not satisfy either delivery gate"
+    );
     api.shutdown();
 }
 

@@ -4,6 +4,7 @@ use orchestrator_core::contract::{
     AutonomyPolicy, DeliveryPolicy, TaskContract, TaskKind, VerificationPolicy,
 };
 use orchestrator_core::records::Project;
+use orchestrator_core::task::TaskEvent;
 use orchestrator_core::workstream::Workstream;
 use orchestrator_store::Store;
 use serde_json::json;
@@ -25,17 +26,33 @@ fn register_project(api: &DaemonApi, id: &str) {
 }
 
 fn create_task(api: &DaemonApi, project: &str, id: &str) {
+    create_task_with(
+        api,
+        project,
+        id,
+        TaskKind::Implement,
+        DeliveryPolicy::ReportOnly,
+    );
+}
+
+fn create_task_with(
+    api: &DaemonApi,
+    project: &str,
+    id: &str,
+    kind: TaskKind,
+    delivery: DeliveryPolicy,
+) {
     let contract = TaskContract {
         cloud_overflow: None,
         id: id.into(),
         project_id: project.into(),
         parent_id: None,
         objective: "Workstream-linked task".into(),
-        kind: TaskKind::Implement,
+        kind,
         agent: "codex".into(),
         dependencies: Vec::new(),
         verification: VerificationPolicy::None,
-        delivery: DeliveryPolicy::ReportOnly,
+        delivery,
         autonomy: AutonomyPolicy::WorkspaceWrites,
         max_retries: 0,
         max_repairs: 0,
@@ -503,6 +520,96 @@ fn objectives_gates_and_evidence_flow() {
             })
         ),
         Err(RpcError::Conflict)
+    );
+}
+
+#[test]
+fn successful_report_and_requested_pull_request_do_not_complete_the_objective() {
+    let (_dir, api) = new_api();
+    register_project(&api, "project-1");
+    create_task_with(
+        &api,
+        "project-1",
+        "investigation",
+        TaskKind::Investigate,
+        DeliveryPolicy::ReportOnly,
+    );
+    create_task_with(
+        &api,
+        "project-1",
+        "implementation",
+        TaskKind::Implement,
+        DeliveryPolicy::PullRequest,
+    );
+    let workstream_id = create_workstream(&api, "completion")["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let objective = add_objective(
+        &api,
+        &workstream_id,
+        "completion-objective",
+        json!([
+            {"description": "Code changes independently verified"},
+            {"description": "Pull request merged"}
+        ]),
+    );
+    let objective_id = objective["id"].as_str().unwrap();
+    for (task_id, key) in [
+        ("investigation", "link-investigation"),
+        ("implementation", "link-implementation"),
+    ] {
+        call(
+            &api,
+            "workstreams.link_task",
+            json!({
+                "workstream_id": workstream_id,
+                "task_id": task_id,
+                "objective_id": objective_id,
+                "idempotency_key": key
+            }),
+        )
+        .unwrap();
+    }
+
+    for event in [
+        TaskEvent::Admit,
+        TaskEvent::ExecutionStarted,
+        TaskEvent::CandidateReady,
+        TaskEvent::VerificationNotRun,
+    ] {
+        api.store.transition("investigation", event).unwrap();
+    }
+    let report = api.store.get("investigation").unwrap();
+    assert_eq!(report.state, orchestrator_core::task::TaskState::Succeeded);
+    assert_eq!(
+        report.events.last(),
+        Some(&orchestrator_core::task::AuditEvent::VerificationNotRun)
+    );
+
+    let implementation = api.store.get("implementation").unwrap();
+    assert_eq!(
+        implementation.state,
+        orchestrator_core::task::TaskState::Created,
+        "requesting PR delivery does not mean work or delivery occurred"
+    );
+    assert!(api.store.pull_request("implementation").unwrap().is_none());
+
+    let snapshot = call(
+        &api,
+        "workstreams.get",
+        json!({"workstream_id": workstream_id}),
+    )
+    .unwrap();
+    assert_eq!(snapshot["objectives"][0]["gates"][0]["state"], "pending");
+    assert_eq!(snapshot["objectives"][0]["gates"][1]["state"], "pending");
+    assert!(
+        snapshot["objectives"][0]["gates"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|gate| gate["evidence_task_id"].is_null()),
+        "task completion and a requested delivery must not silently satisfy acceptance gates"
     );
 }
 

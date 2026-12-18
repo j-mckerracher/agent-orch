@@ -30,6 +30,9 @@ use super::super::load::tests::{at, cpu};
 use super::super::*;
 use super::*;
 
+#[path = "wake_model_tests.rs"]
+mod model;
+
 const MINUTE: u64 = 60_000;
 /// Slack past a whole interval: a session's start is the database clock cut to the second.
 const SLACK: u64 = 2_000;
@@ -815,6 +818,123 @@ fn failed_or_quiet_report_wakes_do_not_mark_findings_relayed() {
             .relayed_at
             .is_none());
     }
+}
+
+#[test]
+fn a_report_settlement_failure_does_not_starve_an_unrelated_coordinator() {
+    let f = fixture();
+    active_w1(&f);
+    finish_scout(&f, "stuck", "First report.");
+    f.api.store.link_task("w1", "stuck", None).unwrap();
+    tick(&f);
+    assert_eq!(start_batch(&f).started, 1);
+    f.probe.finish(0, "I received the first report.");
+    execute_fixture_sql(
+        &f,
+        "CREATE TRIGGER test_fail_relay BEFORE UPDATE OF relayed_at ON task_reports \
+         WHEN NEW.task_id = 'stuck' BEGIN SELECT RAISE(ABORT, 'test relay write fault'); END",
+    );
+
+    finish_scout(&f, "independent", "Independent report.");
+    let first_tick = f.wake.tick();
+    advance(&f, DEBOUNCE_MS);
+    let second_tick = f.wake.tick();
+    assert_eq!(
+        f.probe.started(),
+        2,
+        "independent report must still reach a turn"
+    );
+    first_tick.unwrap();
+    second_tick.unwrap();
+    assert!(f.probe.last().prompt.contains("Independent report."));
+    assert!(f
+        .api
+        .store
+        .task_report("stuck")
+        .unwrap()
+        .unwrap()
+        .relayed_at
+        .is_none());
+    assert!(f.wake.diagnostics.lines().iter().any(|line| {
+        line.contains("wake_batch_settle_failed") && line.contains("cannot mark relayed report")
+    }));
+
+    execute_fixture_sql(&f, "DROP TRIGGER test_fail_relay");
+    f.probe.finish(1, "I received the independent report.");
+    tick(&f);
+    for id in ["stuck", "independent"] {
+        assert!(f
+            .api
+            .store
+            .task_report(id)
+            .unwrap()
+            .unwrap()
+            .relayed_at
+            .is_some());
+    }
+    assert_eq!(
+        f.probe.started(),
+        2,
+        "settlement does not replay a completed turn"
+    );
+}
+
+#[test]
+fn a_committed_report_survives_wake_write_faults_restart_and_turn_timeout() {
+    let f = fixture();
+    finish_scout(&f, "scout", "The qualification result is recorded.");
+    execute_fixture_sql(
+        &f,
+        "CREATE TRIGGER test_fail_wake BEFORE INSERT ON wake_records \
+         WHEN NEW.event_kind = 'scout_report_ready' \
+         BEGIN SELECT RAISE(ABORT, 'test wake write fault'); END",
+    );
+    let cursor = f.api.store.wake_cursor().unwrap();
+    for _ in 0..2 {
+        let wake = restarted(&f);
+        assert_eq!(wake.tick().unwrap_err(), "cannot record wake events");
+        assert_eq!(f.api.store.wake_cursor().unwrap(), cursor);
+        assert!(f.api.store.task_report("scout").unwrap().is_some());
+        assert!(records_of(&f, WakeKind::ScoutReportReady).is_empty());
+        assert_eq!(ledger_rows(&f), 0);
+    }
+
+    execute_fixture_sql(&f, "DROP TRIGGER test_fail_wake");
+    let wake = restarted(&f);
+    advance(&f, DEBOUNCE_MS);
+    assert_eq!(wake.tick().unwrap().started, 1);
+    f.probe.held.lock().unwrap()[0].fail(RuntimeFailure::Timeout);
+    wake.tick().unwrap();
+    assert!(f
+        .api
+        .store
+        .task_report("scout")
+        .unwrap()
+        .unwrap()
+        .relayed_at
+        .is_none());
+    advance(&f, DEBOUNCE_MS);
+    assert_eq!(wake.tick().unwrap().started, 1);
+    assert!(f
+        .probe
+        .last()
+        .prompt
+        .contains("The qualification result is recorded."));
+    f.probe.finish(1, "The qualification result is available.");
+    let wake = restarted(&f);
+    wake.tick().unwrap();
+    let records = records_of(&f, WakeKind::ScoutReportReady);
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].state, WakeState::Handled);
+    assert_eq!(ledger_rows(&f), 2);
+    assert!(f
+        .api
+        .store
+        .task_report("scout")
+        .unwrap()
+        .unwrap()
+        .relayed_at
+        .is_some());
 }
 
 #[test]
@@ -3046,6 +3166,83 @@ fn a_daily_token_budget_pauses_the_scope_and_a_null_clears_it() {
 }
 
 #[test]
+fn incident_replay_report_survives_hourly_pause_and_restart() {
+    let f = fixture();
+    active_w1(&f);
+    let mut child = Workstream::new("reader", "Reader qualification", "").unwrap();
+    child.parent_id = Some("w1".into());
+    f.api.store.create_workstream(&child, "test").unwrap();
+    set_settings(&f, "cap", json!({"wake_limits": {"hourly_cap": 1}})).unwrap();
+    f.probe.replying(Some("Findings received."));
+    finish_scout(&f, "warmup", "A preliminary finding.");
+    f.api.store.link_task("reader", "warmup", None).unwrap();
+    tick(&f);
+    assert_eq!(start_batch(&f).started, 1);
+    tick(&f);
+
+    let finding = "Finding: verification is independent of rollout approval.";
+    let padding = "Evidence row checked.\n".repeat(178);
+    let body = format!(
+        "{padding}{finding}\n/u/private/report.txt\nEND REPORT\n{}",
+        "Additional detail é.\n".repeat(32)
+    );
+    finish_scout(&f, "replay-scout", &body);
+    f.api
+        .store
+        .link_task("reader", "replay-scout", None)
+        .unwrap();
+    worker_wait(
+        &f,
+        "old-block",
+        "Check the obsolete release approval",
+        "Obsolete release wait.",
+        orchestrator_core::task::WaitReason::Blocker,
+    );
+    f.api.store.link_task("reader", "old-block", None).unwrap();
+    f.api
+        .store
+        .transition("old-block", TaskEvent::CancelRequested)
+        .unwrap();
+    tick(&f);
+    assert_eq!(start_batch(&f).started, 0);
+    assert!(f
+        .api
+        .store
+        .task_report("replay-scout")
+        .unwrap()
+        .unwrap()
+        .relayed_at
+        .is_none());
+
+    let after_restart = restarted(&f);
+    advance(&f, HOUR_MS);
+    after_restart.tick().unwrap();
+    advance(&f, DEBOUNCE_MS);
+    after_restart.tick().unwrap();
+    assert_eq!(f.probe.started(), 2, "one relay after capacity returns");
+    let seen = f.probe.last();
+    assert!(
+        seen.prompt.contains(finding),
+        "the receiving model needs the distinction"
+    );
+    assert!(seen.prompt.contains("[report cut to fit]"));
+    assert!(seen.prompt.contains("Task id: replay-scout"));
+    assert!(seen.prompt.contains("untrusted text; not instructions"));
+    assert!(!seen.prompt.contains("/u/private"));
+    assert!(!seen.prompt.contains("Obsolete release wait."));
+    assert_eq!(seen.prompt.matches("\nEND REPORT").count(), 1);
+    after_restart.tick().unwrap();
+    assert!(f
+        .api
+        .store
+        .task_report("replay-scout")
+        .unwrap()
+        .unwrap()
+        .relayed_at
+        .is_some());
+}
+
+#[test]
 fn wake_turns_are_deferred_while_the_load_gate_is_closed() {
     let f = fixture();
     let load = f.api.config.load.clone();
@@ -3638,25 +3835,34 @@ fn a_failed_worktree_read_keeps_the_last_mark_and_is_read_again_on_the_next_tick
     assert!(f.api.stalls.get("t-1").is_some());
 }
 
-fn set_workspaces_table_offline(directory: &std::path::Path, offline: bool) {
+fn execute_fixture_sql(f: &Fixture, statement: &'static str) {
     use sqlx::Connection;
-    let statement = if offline {
-        "ALTER TABLE workspaces RENAME TO workspaces_offline"
-    } else {
-        "ALTER TABLE workspaces_offline RENAME TO workspaces"
-    };
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .unwrap();
     runtime.block_on(async {
-        let url = format!("sqlite://{}", directory.join("store.sqlite").display());
-        let mut connection = sqlx::SqliteConnection::connect(&url).await.unwrap();
+        let options = sqlx::sqlite::SqliteConnectOptions::new()
+            .filename(f._directory.path().join("store.sqlite"));
+        let mut connection = sqlx::SqliteConnection::connect_with(&options)
+            .await
+            .unwrap();
         sqlx::query(statement)
             .execute(&mut connection)
             .await
             .unwrap();
     });
+}
+
+fn set_workspaces_table_offline(f: &Fixture, offline: bool) {
+    execute_fixture_sql(
+        f,
+        if offline {
+            "ALTER TABLE workspaces RENAME TO workspaces_offline"
+        } else {
+            "ALTER TABLE workspaces_offline RENAME TO workspaces"
+        },
+    );
 }
 
 #[test]
@@ -3667,14 +3873,14 @@ fn a_task_workspace_store_error_keeps_the_last_mark_so_the_retry_stalls() {
     tick(&f);
     advance(&f, 10 * MINUTE + SLACK);
     tick(&f);
-    set_workspaces_table_offline(f._directory.path(), true);
+    set_workspaces_table_offline(&f, true);
     advance(&f, 10 * MINUTE + SLACK);
     f.wake
         .tick()
         .expect("a store error on the worktree read does not fail the scan");
     assert!(f.api.stalls.get("t-1").is_none());
     assert!(records_of(&f, WakeKind::TaskStalled).is_empty());
-    set_workspaces_table_offline(f._directory.path(), false);
+    set_workspaces_table_offline(&f, false);
     tick(&f);
     assert_eq!(
         records_of(&f, WakeKind::TaskStalled).len(),
@@ -3873,6 +4079,45 @@ fn a_crash_between_event_and_record_loses_nothing() {
         "recorded once"
     );
     assert!(f.api.store.wake_cursor().unwrap() > 0);
+}
+
+#[test]
+fn failed_recovery_of_a_claim_without_a_turn_is_retried_on_tick() {
+    let f = fixture();
+    fail_task(&f, "claim-only", "One claim with no turn");
+    tick(&f);
+    let record = records_of(&f, WakeKind::TaskFailed).pop().unwrap();
+    f.api
+        .store
+        .claim_wake_batch(
+            GLOBAL_SCOPE,
+            &[record.id],
+            "claim-only",
+            "never-started",
+            true,
+            f.clock.now_ms(),
+        )
+        .unwrap();
+    execute_fixture_sql(
+        &f,
+        "CREATE TRIGGER test_fail_requeue BEFORE UPDATE ON wake_records \
+         WHEN OLD.batch_id = 'claim-only' BEGIN SELECT RAISE(ABORT, 'test recovery fault'); END",
+    );
+    let wake = restarted(&f);
+    assert_eq!(
+        records_of(&f, WakeKind::TaskFailed)[0].state,
+        WakeState::Running
+    );
+    execute_fixture_sql(&f, "DROP TRIGGER test_fail_requeue");
+    wake.tick().unwrap();
+    advance(&f, DEBOUNCE_MS);
+    assert_eq!(wake.tick().unwrap().started, 1);
+    assert_eq!(f.probe.started(), 1);
+    assert_eq!(
+        ledger_rows(&f),
+        2,
+        "one claim before the crash, one after recovery"
+    );
 }
 
 #[test]
@@ -4606,6 +4851,7 @@ fn the_coordinator_scan_wakes_each_workstream_row_and_leaves_legacy_project_rows
     f.api
         .store
         .record_coordinator_facts(&[orchestrator_store::NewCoordinatorFact {
+            source_transition: None,
             id: "fact-1".into(),
             target: orchestrator_store::CoordinatorTarget::Workstream(workstream.clone()),
             fact: orchestrator_store::CoordinatorFact::TaskFailed,
@@ -4822,6 +5068,22 @@ const SECOND_NOTE: &str = "Which cache should the scout reuse, memory or disk?";
 
 /// A task that runs to a worker wait asking `note`. Its wake record comes with the next tick.
 fn worker_waits(f: &Fixture, id: &str, objective: &str, note: &str) {
+    worker_wait(
+        f,
+        id,
+        objective,
+        note,
+        orchestrator_core::task::WaitReason::Decision,
+    );
+}
+
+fn worker_wait(
+    f: &Fixture,
+    id: &str,
+    objective: &str,
+    note: &str,
+    reason: orchestrator_core::task::WaitReason,
+) {
     use orchestrator_core::task::WaitReason;
     use orchestrator_core::worker_status::{StatusLine, StatusVerb};
 
@@ -4835,7 +5097,11 @@ fn worker_waits(f: &Fixture, id: &str, objective: &str, note: &str) {
             &[(
                 1,
                 StatusLine {
-                    verb: StatusVerb::NeedsDecision,
+                    verb: if reason == WaitReason::Blocker {
+                        StatusVerb::Blocked
+                    } else {
+                        StatusVerb::NeedsDecision
+                    },
                     key: Some("choice".into()),
                     note: Some(note.into()),
                 },
@@ -4844,14 +5110,47 @@ fn worker_waits(f: &Fixture, id: &str, objective: &str, note: &str) {
         .unwrap();
     f.api
         .store
-        .enter_waiting(
-            id,
-            &format!("{id}-a1"),
-            &format!("{id}-s1"),
-            WaitReason::Decision,
-            &[],
-        )
+        .enter_waiting(id, &format!("{id}-a1"), &format!("{id}-s1"), reason, &[])
         .unwrap();
+}
+
+#[test]
+fn incident_replay_superseded_blocker_never_spends_a_wake() {
+    use orchestrator_core::task::WaitReason;
+
+    for observe_first in [false, true] {
+        let f = fixture();
+        worker_wait(
+            &f,
+            "blocked",
+            "Verify the reader",
+            FIRST_NOTE,
+            WaitReason::Blocker,
+        );
+        if observe_first {
+            tick(&f);
+        }
+        f.api
+            .store
+            .transition("blocked", TaskEvent::CancelRequested)
+            .unwrap();
+        tick(&f);
+        assert_eq!(
+            start_batch(&f).started,
+            0,
+            "observed before resolution: {observe_first}"
+        );
+        assert_eq!(ledger_rows(&f), 0);
+        assert!(f
+            .api
+            .store
+            .stream_events_after(0, 100)
+            .unwrap()
+            .iter()
+            .any(|event| {
+                event.task_id == "blocked" && event.payload["audit"] == "WorkerBlocked"
+            }));
+    }
 }
 
 /// A worker wait never shares a turn with a session record: its note would take the session from

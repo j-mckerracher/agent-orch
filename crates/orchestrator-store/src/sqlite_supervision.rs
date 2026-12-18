@@ -54,6 +54,8 @@ pub struct ScopeLoad {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TaskWakeFacts {
     pub scope: String,
+    /// The latest transition that can justify an active blocker or failure wake.
+    pub attention_transition: Option<i64>,
     /// The objective on one line, cut to 80 bytes.
     pub objective: String,
     /// The latest attempt's failure reason, cut to 160 bytes. `None` when there is none.
@@ -422,6 +424,11 @@ impl SqliteStore {
         self.call(move |pool| async move {
             let row = sqlx::query(
                 "SELECT ws.workstream_id, \
+                        CASE WHEN t.archived_at IS NULL AND t.state IN \
+                            ('\"Waiting\"', '\"Failed\"', '\"VerificationFailed\"') \
+                            THEN (SELECT MAX(e.sequence) FROM durable_events e \
+                                  WHERE e.task_id = t.id AND e.kind = 'task.transition') \
+                        END AS attention_transition, \
                         COALESCE(json_extract(t.contract_json, '$.objective'), '') AS objective, \
                         t.contract_json, p.id AS project_id, p.root_path AS project_root, \
                         p.settings AS project_settings, \
@@ -472,6 +479,7 @@ impl SqliteStore {
                 };
                 Ok::<_, StoreError>(TaskWakeFacts {
                     scope: task_scope(row.try_get("workstream_id")?),
+                    attention_transition: row.try_get("attention_transition")?,
                     objective: one_line(&objective),
                     failure_reason: row
                         .try_get::<Option<String>, _>("failure_reason")?

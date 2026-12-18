@@ -467,6 +467,72 @@ fn a_wake_turn_does_not_route_again_to_a_workstream_holding_an_open_request() {
 }
 
 #[test]
+fn concurrent_approved_wake_routes_cannot_both_commit() {
+    let (directory, api) = new_api();
+    let workstream = create_workstream(&api, "Alpha", "alpha");
+    let target = orchestrator_store::CoordinatorTarget::Workstream(workstream.clone());
+    let origins: Vec<String> = ["Check the export", "Investigate the nightly export"]
+        .into_iter()
+        .enumerate()
+        .map(|(index, work)| {
+            let route =
+                json!({"kind": "coordinator.route", "workstream_id": workstream, "work": work});
+            let ids = wake_turn(
+                &api,
+                &ConversationTarget::Global,
+                BlockScope::Global,
+                &format!("race-{index}"),
+                &route.to_string(),
+            );
+            api.store
+                .approve_action_proposal(&ids[0], super::authority::WAKE_AUTONOMOUS_ACTOR)
+                .unwrap();
+            ids[0].clone()
+        })
+        .collect();
+    let second =
+        orchestrator_store::SqliteStore::new(&directory.path().join("store.sqlite")).unwrap();
+    let start = std::sync::Barrier::new(2);
+    let create = |store: &orchestrator_store::SqliteStore, index: usize| {
+        start.wait();
+        store.create_routed_request_for_target(
+            &format!("r-{index:016x}"),
+            &target,
+            "Check the nightly export",
+            &origins[index],
+        )
+    };
+    let (first, second) = std::thread::scope(|scope| {
+        let other = scope.spawn(|| create(&second, 1));
+        (create(&api.store, 0), other.join().unwrap())
+    });
+    let (winner, loser) = match (first, second) {
+        (Ok(winner), Err(loser)) | (Err(loser), Ok(winner)) => (winner, loser),
+        results => panic!("expected one route and one refusal: {results:?}"),
+    };
+    assert_eq!(
+        orchestrator_store::CoordinatorError::of(&loser),
+        Some(orchestrator_store::CoordinatorError::RouteRequestStillOpen),
+        "{loser:?}"
+    );
+    assert_eq!(
+        api.store.routed_requests_for_target(&target, 10).unwrap(),
+        vec![winner.clone()]
+    );
+    assert_eq!(
+        api.store
+            .create_routed_request_for_target(
+                &winner.id,
+                &target,
+                &winner.work,
+                &winner.origin_proposal_id
+            )
+            .unwrap(),
+        winner
+    );
+}
+
+#[test]
 fn recovery_refuses_an_approved_wake_route_if_another_request_opened() {
     for claimed in [false, true] {
         let (_directory, api) = new_api();

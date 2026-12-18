@@ -33,6 +33,8 @@ pub enum CoordinatorError {
     NotActive,
     /// The coordinator owns unfinished tasks or an unanswered routed request.
     OpenWork,
+    /// An automatic wake route would add work to a coordinator with an unanswered request.
+    RouteRequestStillOpen,
     /// The request is unknown, of another workstream, or already answered.
     RequestNotOpen,
     /// The proposal named as the origin is not an approved proposal of the conversation that may
@@ -52,6 +54,7 @@ impl fmt::Display for CoordinatorError {
         formatter.write_str(match self {
             Self::NotActive => "the workstream has no active coordinator",
             Self::OpenWork => "the coordinator owns unfinished work",
+            Self::RouteRequestStillOpen => "the coordinator already has an unanswered request",
             Self::RequestNotOpen => "the routed request is not open in this workstream",
             Self::WrongOrigin => "the record does not come from a conversation that may make it",
             Self::BadText => "a coordinator text field is not accepted",
@@ -186,6 +189,7 @@ pub struct CoordinatorReport {
     pub key: Option<String>,
     pub note: Option<String>,
     pub detail: Option<String>,
+    pub source_transition: Option<i64>,
     pub created_at: String,
 }
 
@@ -199,6 +203,7 @@ pub struct NewCoordinatorFact {
     pub task_id: String,
     pub key: Option<String>,
     pub detail: Option<String>,
+    pub source_transition: Option<i64>,
 }
 
 fn decode_request(row: &SqliteRow) -> Result<RoutedRequest, StoreError> {
@@ -229,6 +234,7 @@ fn decode_report(row: &SqliteRow) -> Result<CoordinatorReport, StoreError> {
         key: row.try_get("report_key")?,
         note: row.try_get("note")?,
         detail: row.try_get("detail")?,
+        source_transition: row.try_get("source_transition")?,
         created_at: crate::instant::instant(&row, "created_at")?,
     })
 }
@@ -239,7 +245,8 @@ const REQUEST_COLUMNS: &str =
      AS answered";
 
 const REPORT_COLUMNS: &str =
-    "id, target_kind, target_id, author, verb, request_id, task_id, report_key, note, detail, created_at";
+    "id, target_kind, target_id, author, verb, request_id, task_id, report_key, note, detail, \
+     source_transition, created_at";
 async fn load_request(
     connection: &mut SqliteConnection,
     id: &str,
@@ -255,6 +262,24 @@ async fn load_request(
         .as_ref()
         .map(decode_request)
         .transpose()
+}
+
+async fn open_request_id(
+    connection: &mut SqliteConnection,
+    target: &CoordinatorTarget,
+) -> Result<Option<String>, StoreError> {
+    Ok(sqlx::query_scalar(
+        "SELECT r.id FROM routed_requests r \
+         JOIN workstreams w ON w.id = r.target_id \
+         WHERE r.target_kind = ? AND r.target_id = ? AND w.state <> 'archived' \
+           AND NOT EXISTS (SELECT 1 FROM coordinator_reports c \
+                           WHERE c.request_id = r.id AND c.verb = 'answer') \
+         ORDER BY r.rowid LIMIT 1",
+    )
+    .bind(target.kind())
+    .bind(target.id())
+    .fetch_optional(connection)
+    .await?)
 }
 
 /// The conversation that may route work to `target`: Global for a top-level workstream, and the
@@ -423,6 +448,16 @@ impl SqliteStore {
                 return Err(refusal);
             }
             require_active_target(&mut transaction, &target).await?;
+            let approved_by_wake: bool = sqlx::query_scalar(
+                "SELECT EXISTS (SELECT 1 FROM action_proposal_events \
+                 WHERE proposal_id = ? AND to_state = 'approved' AND actor = 'wake')",
+            )
+            .bind(&origin)
+            .fetch_one(&mut *transaction)
+            .await?;
+            if approved_by_wake && open_request_id(&mut transaction, &target).await?.is_some() {
+                return Err(CoordinatorError::RouteRequestStillOpen.into());
+            }
             sqlx::query(
                 "INSERT INTO routed_requests \
                  (id, target_kind, target_id, work, origin_proposal_id) \
@@ -552,11 +587,11 @@ impl SqliteStore {
                 let CoordinatorTarget::Workstream(workstream_id) = &fact.target;
                 let added = sqlx::query(
                     "INSERT INTO coordinator_reports \
-                     (id, target_kind, target_id, author, verb, request_id, task_id, report_key, detail) \
+                     (id, target_kind, target_id, author, verb, request_id, task_id, report_key, detail, source_transition) \
                      SELECT ?, 'workstream', wt.workstream_id, 'daemon', ?, \
                             (SELECT r.id FROM routed_requests r WHERE r.id = t.routed_request_id \
                                AND r.target_kind = 'workstream' AND r.target_id = wt.workstream_id), \
-                            t.id, ?, ? \
+                            t.id, ?, ?, ? \
                      FROM tasks t JOIN workstream_tasks wt ON wt.task_id = t.id \
                      WHERE t.id = ? AND wt.workstream_id = ? \
                      ON CONFLICT DO NOTHING",
@@ -565,6 +600,7 @@ impl SqliteStore {
                 .bind(fact.fact.as_str())
                 .bind(&fact.key)
                 .bind(&fact.detail)
+                .bind(fact.source_transition)
                 .bind(&fact.task_id)
                 .bind(workstream_id)
                 .execute(&mut *transaction)
@@ -792,23 +828,10 @@ impl SqliteStore {
         &self,
         target: &CoordinatorTarget,
     ) -> Result<Option<String>, StoreError> {
-        let kind = target.kind().to_owned();
-        let id = target.id().to_owned();
+        let target = target.clone();
         self.call(move |pool| async move {
-            let request = sqlx::query_scalar(
-                "SELECT r.id FROM routed_requests r \
-                 JOIN workstreams w ON w.id = r.target_id \
-                 WHERE r.target_kind = ? AND r.target_id = ? \
-                   AND w.state <> 'archived' \
-                   AND NOT EXISTS (SELECT 1 FROM coordinator_reports c \
-                                   WHERE c.request_id = r.id AND c.verb = 'answer') \
-                 ORDER BY r.rowid ASC LIMIT 1",
-            )
-            .bind(&kind)
-            .bind(&id)
-            .fetch_optional(&pool)
-            .await?;
-            Ok(request)
+            let mut connection = pool.acquire().await?;
+            open_request_id(&mut connection, &target).await
         })
     }
 

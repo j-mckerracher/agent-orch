@@ -1629,6 +1629,199 @@ fn live_codex_answers_a_global_message() {
     stop(&layout, daemon, chat);
 }
 
+#[test]
+#[ignore = "uses an authorized live CLI for one synthetic worker and a bounded wake"]
+fn live_nested_report_preserves_the_verified_boundary() {
+    use orchestrator_core::assignment_profile::{AssignmentProfile, TaskAssignment};
+    use orchestrator_core::supervision::MonitoringMode;
+    use orchestrator_core::task::TaskState;
+    use orchestrator_core::workstream::Workstream;
+    use orchestrator_store::{McpPatch, SupervisionPatch, WakeLimitsPatch};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    let agent = std::env::var("MCAO_LIVE_AGENT").expect("set MCAO_LIVE_AGENT to codex or copilot");
+    let pins = std::env::var("AGENT_ORCH_CONVERSATION_PINS")
+        .expect("pin the installed CLI version before running the live test");
+    let codex_home = match agent.as_str() {
+        "codex" => {
+            let home = std::env::var("MCAO_LIVE_CODEX_HOME")
+                .expect("set MCAO_LIVE_CODEX_HOME to an authorized, signed-in Codex profile");
+            assert!(Path::new(&home).is_absolute());
+            Some(home)
+        }
+        "copilot" => {
+            assert!(
+                ["COPILOT_GITHUB_TOKEN", "GH_TOKEN", "GITHUB_TOKEN"]
+                    .iter()
+                    .any(|key| std::env::var_os(key).is_some()),
+                "authorize Copilot in the environment without using the operator's home directory"
+            );
+            None
+        }
+        _ => panic!("set MCAO_LIVE_AGENT to codex or copilot"),
+    };
+    let layout = Layout::new();
+    std::fs::create_dir(&layout.repo).unwrap();
+    let project_id = text(&layout.repo.canonicalize().unwrap());
+    let (finding, evidence, objective) = match agent.as_str() {
+        "codex" => (
+            "silver lantern",
+            "Reader source qualification: passed.\nOutstanding release approval: silver lantern.\n",
+            "Read reader-evidence.txt and report what is verified and what remains pending. Quote the pending approval's label. Do not edit files or contact external services.",
+        ),
+        _ => (
+            "harbor seal",
+            "Ship authorization: pending (harbor seal).\nRead-only source qualification: passed.\n",
+            "Use reader-evidence.txt to distinguish completed checks from remaining gates. Include each gate label exactly as written. Do not edit files or contact external services.",
+        ),
+    };
+    std::fs::write(layout.repo.join("reader-evidence.txt"), evidence).unwrap();
+    let store = store_after_stop(&layout);
+    store
+        .update_orchestrator_settings(&SettingsPatch {
+            mode: Some(MonitoringMode::On),
+            autonomous_actions: Some(false),
+            cloud_first: Some(false),
+            cloud_overflow_enabled: Some(false),
+            mcp: McpPatch {
+                enabled: Some(false),
+            },
+            supervision: SupervisionPatch {
+                open_work_check_minutes: Some(1440),
+                idle_check_minutes: Some(1440),
+                ..SupervisionPatch::default()
+            },
+            wake_limits: WakeLimitsPatch {
+                hourly_cap: Some(Some(1)),
+                daily_cap: Some(Some(1)),
+                daily_token_budget: Some(Some(60_000)),
+            },
+            ..SettingsPatch::default()
+        })
+        .unwrap();
+    store
+        .register_project(&Project {
+            id: project_id.clone(),
+            root_path: project_id.clone(),
+            settings: json!({"in_place": true}),
+        })
+        .unwrap();
+    let parent = Workstream::new("trial", "Synthetic reader", "").unwrap();
+    let mut child = Workstream::new("reader", "Reader qualification", "").unwrap();
+    child.parent_id = Some(parent.id.clone());
+    store.create_workstream(&parent, "user").unwrap();
+    store.create_workstream(&child, "user").unwrap();
+    let task = TaskContract {
+        id: "reader-trial".into(),
+        project_id,
+        parent_id: None,
+        objective: objective.into(),
+        kind: TaskKind::Investigate,
+        agent: agent.clone(),
+        dependencies: Vec::new(),
+        verification: VerificationPolicy::None,
+        delivery: DeliveryPolicy::ReportOnly,
+        autonomy: AutonomyPolicy::ReadOnly,
+        max_retries: 0,
+        max_repairs: 0,
+        model_selection: None,
+        permission: Default::default(),
+        work_item: None,
+        execution_target: Some(orchestrator_core::contract::ExecutionTarget::Local),
+        cloud_overflow: None,
+        title: None,
+    };
+    store
+        .create(
+            &task,
+            &TaskAssignment::provisional_in_place(AssignmentProfile::Standard, &task).unwrap(),
+        )
+        .unwrap();
+    store.link_task(&child.id, &task.id, None).unwrap();
+    store.transition(&task.id, TaskEvent::Admit).unwrap();
+
+    let mut env = vec![
+        ("AGENT_ORCH_CONVERSATION_AGENT", agent.as_str()),
+        ("AGENT_ORCH_CONVERSATION_PINS", pins.as_str()),
+        ("AGENT_ORCH_CONVERSATION_TIMEOUT_MS", "45000"),
+    ];
+    if let Some(home) = codex_home.as_deref() {
+        env.push(("CODEX_HOME", home));
+    }
+    if agent == "copilot" {
+        env.push((
+            "AGENT_ORCH_ENV_PASSTHROUGH",
+            "COPILOT_GITHUB_TOKEN,GH_TOKEN,GITHUB_TOKEN",
+        ));
+    }
+    let daemon = Daemon::start_with_env(&layout, &env);
+    let mut chat = Chat::open(&layout);
+    let deadline = Instant::now() + Duration::from_secs(150);
+    let target = json!({"kind": "workstream", "workstream_id": child.id});
+    let usage = loop {
+        let task_state = store.get(&task.id).unwrap().state;
+        let report = store.task_report(&task.id).unwrap();
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as u64;
+        let usage = store
+            .wake_usage(&format!("conversation:workstream:{}", child.id), now)
+            .unwrap();
+        let page = chat.get(&target, 0);
+        if report
+            .as_ref()
+            .is_some_and(|report| report.relayed_at.is_some())
+        {
+            let response = reply(&page).to_lowercase();
+            assert!(
+                report.unwrap().body.to_lowercase().contains(finding),
+                "worker omitted the approval label"
+            );
+            assert!(
+                response.contains(finding),
+                "coordinator omitted the approval label"
+            );
+            assert_eq!(task_state, TaskState::Succeeded);
+            assert_eq!(usage.day_count, 1);
+            break usage;
+        }
+        if matches!(
+            task_state,
+            TaskState::Failed | TaskState::Cancelled | TaskState::VerificationFailed
+        ) {
+            let attempts = store.attempts_for_task(&task.id).unwrap();
+            let reason = attempts
+                .last()
+                .and_then(|attempt| attempt.failure_reason.as_deref())
+                .map(orchestrator_diagnostics::redact);
+            panic!("worker did not produce evidence: {task_state:?}; {pins}; {reason:?}");
+        }
+        assert!(
+            Instant::now() < deadline,
+            "no relay before deadline; state={task_state:?}, report={}, wakes={}, turn={}",
+            report.is_some(),
+            usage.day_count,
+            page["turn"]["state"]
+        );
+        thread::sleep(Duration::from_millis(250));
+    };
+    assert_eq!(
+        std::fs::read_to_string(layout.repo.join("reader-evidence.txt")).unwrap(),
+        evidence
+    );
+    assert!(store
+        .routed_requests_for_target(
+            &orchestrator_store::CoordinatorTarget::Workstream(child.id),
+            10
+        )
+        .unwrap()
+        .is_empty());
+    let worker_usage = store.usage_receipts_for_task(&task.id).unwrap();
+    eprintln!("synthetic nested report: {pins}, default model selection, 1 worker task, {} worker usage receipt(s), {} wake, {} recorded wake tokens, 0 routes", worker_usage.len(), usage.day_count, usage.day_tokens);
+    stop(&layout, daemon, chat);
+}
+
 /// One line per launch, as the fake writes it: the working directory and the
 /// arguments. A launch that never happened leaves no line.
 fn launch_lines(log: &Path) -> Vec<String> {

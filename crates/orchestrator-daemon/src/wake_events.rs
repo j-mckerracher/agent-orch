@@ -649,6 +649,7 @@ mod tests {
         note: Option<&str>,
     ) -> orchestrator_store::CoordinatorReport {
         orchestrator_store::CoordinatorReport {
+            source_transition: None,
             id: "rep-1".into(),
             target: orchestrator_store::CoordinatorTarget::Workstream("billing".into()),
             author: author.into(),
@@ -716,6 +717,7 @@ mod tests {
 
     fn facts(objective: &str) -> TaskWakeFacts {
         TaskWakeFacts {
+            attention_transition: None,
             scope: "conversation:global".into(),
             objective: objective.into(),
             failure_reason: None,
