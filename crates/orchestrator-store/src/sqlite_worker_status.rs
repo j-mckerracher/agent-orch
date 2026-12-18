@@ -663,21 +663,33 @@ impl SqliteStore {
             for question in &questions {
                 raise_worker_question(&mut transaction, &task_id, question).await?;
             }
-            apply_task_event_in(&mut transaction, &task_id, event).await?;
+            if reason == WaitReason::Blocker {
+                crate::sqlite_ops::apply_task_event_with_fields_in(
+                    &mut transaction,
+                    &task_id,
+                    event,
+                    &[("attempt_id", &attempt_id), ("session_id", &session_id)],
+                )
+                .await?;
+            } else {
+                apply_task_event_in(&mut transaction, &task_id, event).await?;
+            }
             transaction.commit().await?;
             Ok(())
         })
     }
 
-    /// Parks a running task interrupted by the user: ends the active session `Aborted`,
-    /// moves the attempt and task to `Waiting` for `reason`, preserving
-    /// `agent_session_id` and worktree for the next user message or queued message.
+    /// Parks a running task MCAO stopped itself, to deliver a queued message or on an interrupt:
+    /// ends the active session `Aborted` and moves the attempt and task to `Waiting`, preserving
+    /// `agent_session_id` and worktree for the next message. `None` records
+    /// [`TaskEvent::ExecutionParked`], since the worker reported no wait. `Some(reason)` parks it
+    /// as that worker wait, as a settled pull request's babysit waits for its pull request.
     pub fn interrupt_running_to_waiting(
         &self,
         task_id: &str,
         attempt_id: &str,
         session_id: &str,
-        reason: WaitReason,
+        reason: Option<WaitReason>,
     ) -> Result<(), StoreError> {
         validate_task_id(task_id)?;
         let (task_id, attempt_id, session_id) = (
@@ -688,7 +700,9 @@ impl SqliteStore {
         self.call(move |pool| async move {
             let mut transaction = pool.begin_with("BEGIN IMMEDIATE").await?;
             let state = current_task_state(&mut transaction, &task_id).await?;
-            let event = TaskEvent::WorkerWaiting { reason };
+            let event = reason.map_or(TaskEvent::ExecutionParked, |reason| {
+                TaskEvent::WorkerWaiting { reason }
+            });
             if state != TaskState::Running {
                 return Err(StoreError::IllegalTransition(TransitionError::Illegal {
                     from: state,
@@ -709,7 +723,17 @@ impl SqliteStore {
                 AttemptState::Waiting,
             )
             .await?;
-            apply_task_event_in(&mut transaction, &task_id, event).await?;
+            if reason == Some(WaitReason::Blocker) {
+                crate::sqlite_ops::apply_task_event_with_fields_in(
+                    &mut transaction,
+                    &task_id,
+                    event,
+                    &[("attempt_id", &attempt_id), ("session_id", &session_id)],
+                )
+                .await?;
+            } else {
+                apply_task_event_in(&mut transaction, &task_id, event).await?;
+            }
             transaction.commit().await?;
             Ok(())
         })

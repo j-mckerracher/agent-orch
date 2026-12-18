@@ -152,7 +152,7 @@ impl SqliteStore {
                    AND (t.state = ? \
                         OR (t.state = ? AND p.adopted = 1 \
                             AND (SELECT e.kind FROM events e WHERE e.task_id = p.task_id \
-                                 AND e.kind IN ('WorkerNeedsDecision', 'WorkerBlocked', 'WorkerAwaitingPullRequest', 'FollowUpQueued') \
+                                 AND e.kind IN ('WorkerNeedsDecision', 'WorkerBlocked', 'WorkerAwaitingPullRequest', 'FollowUpQueued', 'ExecutionParked') \
                                  ORDER BY e.seq DESC LIMIT 1) = 'WorkerAwaitingPullRequest')) \
                    AND (p.changed_ms > ? OR (p.changed_ms = ? AND p.task_id > ?)) \
                  ORDER BY p.changed_ms, p.task_id LIMIT ?"
@@ -605,7 +605,7 @@ impl SqliteStore {
             let ids: Vec<String> = sqlx::query_scalar(
                 "SELECT t.id FROM tasks t WHERE (t.state = ? \
                  AND (SELECT e.kind FROM events e WHERE e.task_id = t.id \
-                      AND e.kind IN ('WorkerNeedsDecision', 'WorkerBlocked', 'WorkerAwaitingPullRequest', 'FollowUpQueued') \
+                      AND e.kind IN ('WorkerNeedsDecision', 'WorkerBlocked', 'WorkerAwaitingPullRequest', 'FollowUpQueued', 'ExecutionParked') \
                       ORDER BY e.seq DESC LIMIT 1) = 'WorkerAwaitingPullRequest') \
                  OR t.state = ?",
             )

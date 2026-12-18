@@ -28,7 +28,7 @@ use crate::{PullRequestSeen, SqliteStore, StoreError};
 /// request one. A `FollowUpQueued` ends any earlier pull request wait. The fragment reads the `c`
 /// alias of `pull_request_claims`.
 const WAITING_ON_PULL_REQUEST: &str = "(SELECT e.kind FROM events e WHERE e.task_id = c.task_id \
-     AND e.kind IN ('WorkerNeedsDecision', 'WorkerBlocked', 'WorkerAwaitingPullRequest', 'FollowUpQueued') \
+     AND e.kind IN ('WorkerNeedsDecision', 'WorkerBlocked', 'WorkerAwaitingPullRequest', 'FollowUpQueued', 'ExecutionParked') \
      ORDER BY e.seq DESC LIMIT 1) = 'WorkerAwaitingPullRequest'";
 /// A pull request a worker reported, as the claim holds it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -374,7 +374,7 @@ pub(crate) async fn waits_for_pull_request(
 ) -> Result<bool, StoreError> {
     let last: Option<String> = sqlx::query_scalar(
         "SELECT kind FROM events WHERE task_id = ? \
-         AND kind IN ('WorkerNeedsDecision', 'WorkerBlocked', 'WorkerAwaitingPullRequest', 'FollowUpQueued') \
+         AND kind IN ('WorkerNeedsDecision', 'WorkerBlocked', 'WorkerAwaitingPullRequest', 'FollowUpQueued', 'ExecutionParked') \
          ORDER BY seq DESC LIMIT 1",
     )
     .bind(task_id)
@@ -554,7 +554,7 @@ impl SqliteStore {
                  WHERE p.adopted = 1 AND p.state <> 'open' \
                    AND (SELECT t.state FROM tasks t WHERE t.id = p.task_id) = ? \
                   AND (SELECT e.kind FROM events e WHERE e.task_id = p.task_id \
-                       AND e.kind IN ('WorkerNeedsDecision', 'WorkerBlocked', 'WorkerAwaitingPullRequest', 'FollowUpQueued') \
+                       AND e.kind IN ('WorkerNeedsDecision', 'WorkerBlocked', 'WorkerAwaitingPullRequest', 'FollowUpQueued', 'ExecutionParked') \
                        ORDER BY e.seq DESC LIMIT 1) = 'WorkerAwaitingPullRequest' \
                 ORDER BY p.changed_ms LIMIT ?"
             )))

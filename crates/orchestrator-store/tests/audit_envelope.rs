@@ -923,7 +923,7 @@ fn driven_lifecycle_flows_journal_only_reviewed_kinds() {
     }
 }
 
-const LIFECYCLE_AUDIT_EVENTS: [AuditEvent; 16] = [
+const LIFECYCLE_AUDIT_EVENTS: [AuditEvent; 17] = [
     AuditEvent::TaskAdmitted,
     AuditEvent::ExecutionStarted,
     AuditEvent::CandidateRecorded,
@@ -940,6 +940,7 @@ const LIFECYCLE_AUDIT_EVENTS: [AuditEvent; 16] = [
     AuditEvent::FollowUpQueued,
     AuditEvent::PullRequestMerged,
     AuditEvent::VerificationNotRun,
+    AuditEvent::ExecutionParked,
 ];
 
 /// Position of each audit event in `LIFECYCLE_AUDIT_EVENTS`. A new variant fails to compile here
@@ -962,6 +963,7 @@ fn listed_position(event: AuditEvent) -> usize {
         AuditEvent::FollowUpQueued => 13,
         AuditEvent::PullRequestMerged => 14,
         AuditEvent::VerificationNotRun => 15,
+        AuditEvent::ExecutionParked => 16,
     }
 }
 
@@ -1000,9 +1002,11 @@ const VERIFICATION_NOT_RUN_THEN_FOLLOW_UP: [TaskEvent; 5] = [
     TaskEvent::FollowUpRequested,
 ];
 
-const WAITS_FAIL_FOLLOW_UP_THEN_CANCEL: [TaskEvent; 8] = [
+const WAITS_FAIL_FOLLOW_UP_THEN_CANCEL: [TaskEvent; 10] = [
     TaskEvent::Admit,
     TaskEvent::ExecutionStarted,
+    TaskEvent::ExecutionParked,
+    TaskEvent::ResumeStarted,
     TaskEvent::WorkerWaiting {
         reason: WaitReason::Decision,
     },

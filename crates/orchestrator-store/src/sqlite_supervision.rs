@@ -393,6 +393,27 @@ impl SqliteStore {
         })
     }
 
+    /// Redacted detail captured with a failure or blocker transition. Older transitions have
+    /// no snapshot: their original detail cannot be recovered safely from mutable attempts.
+    pub fn coordinator_event_detail(
+        &self,
+        event: &crate::StreamEvent,
+    ) -> Result<Option<String>, StoreError> {
+        let sequence = event.sequence;
+        let task_id = event.task_id.clone();
+        self.call(move |pool| async move {
+            Ok(sqlx::query_scalar(
+                "SELECT d.detail FROM coordinator_event_details d \
+                 JOIN durable_events e ON e.sequence = d.event_sequence \
+                 WHERE d.event_sequence = ? AND e.task_id = ? AND e.kind = 'task.transition'",
+            )
+            .bind(sequence)
+            .bind(task_id)
+            .fetch_optional(&pool)
+            .await?)
+        })
+    }
+
     /// The scope, one-line objective and latest-attempt facts of a task, for a wake notice. `None`
     /// for an unknown task. The daemon applies its own sanitizer on top, so no path reaches a
     /// prompt.
@@ -1048,6 +1069,62 @@ mod tests {
         assert_eq!(facts.failure_reason.map(|reason| reason.len()), Some(159));
         assert_eq!(facts.summary.map(|summary| summary.len()), Some(4096));
         assert_eq!(facts.changed_files, Some(4));
+    }
+
+    #[test]
+    fn event_details_are_redacted_snapshots_not_mutable_attempt_reasons() {
+        let (_directory, store) = open();
+        run_task(&store, "t1");
+        let reason = "failure token=private-value and more context";
+        store.record_attempt_failure("t1", "t1-a1", reason).unwrap();
+        store.transition("t1", TaskEvent::ExecutionFailed).unwrap();
+        let event = store
+            .stream_events_after(0, 100)
+            .unwrap()
+            .into_iter()
+            .find(|event| event.kind == "task.transition" && event.payload["state"] == "Failed")
+            .unwrap();
+        assert!(!event.payload.to_string().contains(reason));
+        let snapshot = store.coordinator_event_detail(&event).unwrap().unwrap();
+        assert_eq!(snapshot, orchestrator_diagnostics::redact(reason));
+        assert!(!snapshot.contains("private-value"));
+        store
+            .call(|pool| async move {
+                sqlx::query(
+                    "UPDATE attempts SET failure_reason = 'later failure' WHERE id = 't1-a1'",
+                )
+                .execute(&pool)
+                .await?;
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(
+            store.coordinator_event_detail(&event).unwrap(),
+            Some(snapshot)
+        );
+
+        run_task(&store, "t2");
+        store
+            .update_attempt_state("t2", "t2-a1", AttemptState::Failed)
+            .unwrap();
+        store.transition("t2", TaskEvent::ExecutionFailed).unwrap();
+        let missing = store
+            .stream_events_after(0, 100)
+            .unwrap()
+            .into_iter()
+            .find(|event| event.task_id == "t2" && event.payload["state"] == "Failed")
+            .unwrap();
+        store
+            .call(|pool| async move {
+                sqlx::query(
+                    "UPDATE attempts SET failure_reason = 'later failure' WHERE id = 't2-a1'",
+                )
+                .execute(&pool)
+                .await?;
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(store.coordinator_event_detail(&missing).unwrap(), None);
     }
 
     #[test]

@@ -162,7 +162,7 @@ fn recent_shows_the_amendment_until_retract_holds_the_task_again() {
 
 #[test]
 fn an_amendment_queues_once_after_delivery_but_a_running_worker_cannot_be_retracted_in_place() {
-    use orchestrator_core::task::{Session, SessionState, WaitReason};
+    use orchestrator_core::task::{Session, SessionState};
     use orchestrator_store::SettingsPatch;
 
     let (_directory, api) = new_api();
@@ -215,7 +215,7 @@ fn an_amendment_queues_once_after_delivery_but_a_running_worker_cannot_be_retrac
         .update_session_state(&task, &session.id, SessionState::Running)
         .unwrap();
     api.store
-        .interrupt_running_to_waiting(&task, &session.attempt_id, &session.id, WaitReason::Blocker)
+        .interrupt_running_to_waiting(&task, &session.attempt_id, &session.id, None)
         .unwrap();
     let reopened = call(
         &api,

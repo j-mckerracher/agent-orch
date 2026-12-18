@@ -185,6 +185,7 @@ pub struct CoordinatorReport {
     pub task_id: Option<String>,
     pub key: Option<String>,
     pub note: Option<String>,
+    pub detail: Option<String>,
     pub created_at: String,
 }
 
@@ -197,6 +198,7 @@ pub struct NewCoordinatorFact {
     pub fact: CoordinatorFact,
     pub task_id: String,
     pub key: Option<String>,
+    pub detail: Option<String>,
 }
 
 fn decode_request(row: &SqliteRow) -> Result<RoutedRequest, StoreError> {
@@ -226,6 +228,7 @@ fn decode_report(row: &SqliteRow) -> Result<CoordinatorReport, StoreError> {
         task_id: row.try_get("task_id")?,
         key: row.try_get("report_key")?,
         note: row.try_get("note")?,
+        detail: row.try_get("detail")?,
         created_at: crate::instant::instant(&row, "created_at")?,
     })
 }
@@ -236,7 +239,7 @@ const REQUEST_COLUMNS: &str =
      AS answered";
 
 const REPORT_COLUMNS: &str =
-    "id, target_kind, target_id, author, verb, request_id, task_id, report_key, note, created_at";
+    "id, target_kind, target_id, author, verb, request_id, task_id, report_key, note, detail, created_at";
 async fn load_request(
     connection: &mut SqliteConnection,
     id: &str,
@@ -549,11 +552,11 @@ impl SqliteStore {
                 let CoordinatorTarget::Workstream(workstream_id) = &fact.target;
                 let added = sqlx::query(
                     "INSERT INTO coordinator_reports \
-                     (id, target_kind, target_id, author, verb, request_id, task_id, report_key) \
+                     (id, target_kind, target_id, author, verb, request_id, task_id, report_key, detail) \
                      SELECT ?, 'workstream', wt.workstream_id, 'daemon', ?, \
                             (SELECT r.id FROM routed_requests r WHERE r.id = t.routed_request_id \
                                AND r.target_kind = 'workstream' AND r.target_id = wt.workstream_id), \
-                            t.id, ? \
+                            t.id, ?, ? \
                      FROM tasks t JOIN workstream_tasks wt ON wt.task_id = t.id \
                      WHERE t.id = ? AND wt.workstream_id = ? \
                      ON CONFLICT DO NOTHING",
@@ -561,6 +564,7 @@ impl SqliteStore {
                 .bind(&fact.id)
                 .bind(fact.fact.as_str())
                 .bind(&fact.key)
+                .bind(&fact.detail)
                 .bind(&fact.task_id)
                 .bind(workstream_id)
                 .execute(&mut *transaction)
@@ -780,6 +784,31 @@ impl SqliteStore {
             .fetch_one(&pool)
             .await?;
             Ok(usize::try_from(count).unwrap_or(0))
+        })
+    }
+
+    /// The oldest unanswered request for an unarchived target, if one exists.
+    pub fn open_routed_request_for_target(
+        &self,
+        target: &CoordinatorTarget,
+    ) -> Result<Option<String>, StoreError> {
+        let kind = target.kind().to_owned();
+        let id = target.id().to_owned();
+        self.call(move |pool| async move {
+            let request = sqlx::query_scalar(
+                "SELECT r.id FROM routed_requests r \
+                 JOIN workstreams w ON w.id = r.target_id \
+                 WHERE r.target_kind = ? AND r.target_id = ? \
+                   AND w.state <> 'archived' \
+                   AND NOT EXISTS (SELECT 1 FROM coordinator_reports c \
+                                   WHERE c.request_id = r.id AND c.verb = 'answer') \
+                 ORDER BY r.rowid ASC LIMIT 1",
+            )
+            .bind(&kind)
+            .bind(&id)
+            .fetch_optional(&pool)
+            .await?;
+            Ok(request)
         })
     }
 

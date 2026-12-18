@@ -2726,7 +2726,65 @@ pub(crate) async fn apply_task_event_with_fields_in(
     for (key, value) in fields {
         payload[*key] = serde_json::json!(value);
     }
+    let detail: Option<String> =
+        if matches!(next, TaskState::Failed | TaskState::VerificationFailed) {
+            let attempt: Option<(String, Option<String>)> = sqlx::query_as(
+                "SELECT id, failure_reason FROM attempts WHERE task_id = ? \
+             ORDER BY attempt_number DESC LIMIT 1",
+            )
+            .bind(task_id)
+            .fetch_optional(&mut **transaction)
+            .await?;
+            if let Some((attempt_id, reason)) = attempt {
+                payload["attempt_id"] = serde_json::json!(attempt_id);
+                reason
+            } else {
+                None
+            }
+        } else if audit == AuditEvent::WorkerBlocked {
+            if let (Some(attempt_id), Some(session_id)) = (
+                payload
+                    .get("attempt_id")
+                    .and_then(serde_json::Value::as_str),
+                payload
+                    .get("session_id")
+                    .and_then(serde_json::Value::as_str),
+            ) {
+                sqlx::query_scalar::<_, Option<String>>(
+                    "SELECT note FROM task_status_events WHERE task_id = ? AND attempt_id = ? \
+                 AND session_id = ? AND verb IN ('needs-decision', 'blocked') \
+                 ORDER BY line_no DESC LIMIT 1",
+                )
+                .bind(task_id)
+                .bind(attempt_id)
+                .bind(session_id)
+                .fetch_optional(&mut **transaction)
+                .await?
+                .flatten()
+            } else {
+                None
+            }
+        } else {
+            None
+        };
     append_durable_event(transaction, task_id, None, "task.transition", &payload).await?;
+    if let Some(detail) = detail {
+        let mut detail = orchestrator_diagnostics::redact(&detail);
+        if detail.len() > 4096 {
+            let mut end = 4096;
+            while !detail.is_char_boundary(end) {
+                end -= 1;
+            }
+            detail.truncate(end);
+        }
+        sqlx::query(
+            "INSERT INTO coordinator_event_details (event_sequence, detail) \
+             VALUES ((SELECT MAX(sequence) FROM durable_events), ?)",
+        )
+        .bind(detail)
+        .execute(&mut **transaction)
+        .await?;
+    }
     Ok(audit)
 }
 

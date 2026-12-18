@@ -197,8 +197,8 @@ impl SqliteStore {
     /// Records that `task_id` was started on its own by the wake turn `turn_id`, by proposal
     /// `proposal_id` (DPES-1108 phase 8). Refused with [`AuthorityError::NotUserTurn`] unless the
     /// turn exists and is a wake turn. A wake keeps its authority after it reads an agent's report,
-    /// so the turn's read flags are not checked here. The wake's opening text is copied, so the
-    /// origin outlives the transcript. The same record again returns it.
+    /// so the turn's read flags are not checked here. Its opening text is daemon-generated, not a
+    /// user request. The same record again returns it.
     pub fn record_task_wake_origin(
         &self,
         task_id: &str,
@@ -221,19 +221,13 @@ impl SqliteStore {
             if trigger.as_deref() != Some("wake") {
                 return Err(AuthorityError::NotUserTurn.into());
             }
-            let text: Option<String> = sqlx::query_scalar(
-                "SELECT body FROM conversation_entries WHERE turn_id = ? AND kind = 'user_message'",
-            )
-            .bind(&turn_id)
-            .fetch_optional(&mut *transaction)
-            .await?;
             let saved = write_origin(
                 &mut transaction,
                 &task_id,
                 OriginKind::WakeTurn,
                 &turn_id,
                 &proposal_id,
-                text.as_deref(),
+                None,
             )
             .await?;
             transaction.commit().await?;

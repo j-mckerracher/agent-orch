@@ -5290,11 +5290,7 @@ fn finish(
             .pull_request_babysit_ended(&job.task_id, &job.session_id)
             .unwrap_or(false);
         // A settled pull request's babysit parks as awaiting it, so its wait ends.
-        let reason = if awaits_pull_request {
-            WaitReason::PullRequest
-        } else {
-            WaitReason::Blocker
-        };
+        let reason = awaits_pull_request.then_some(WaitReason::PullRequest);
         store
             .interrupt_running_to_waiting(&job.task_id, &job.attempt_id, &job.session_id, reason)
             .map_err(|error| format!("cannot park interrupted task: {error}"))?;
@@ -5370,7 +5366,7 @@ fn finish(
                         &job.task_id,
                         &job.attempt_id,
                         &job.session_id,
-                        WaitReason::Blocker,
+                        None,
                     )
                     .map_err(|error| format!("cannot park task for queued messages: {error}"))?;
                 inner.request_pass();

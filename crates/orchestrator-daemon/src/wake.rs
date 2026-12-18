@@ -1115,8 +1115,8 @@ impl WakeService {
         Ok(inserted.len())
     }
 
-    /// Task events are interpreted in their workstream with a notice in Global. Reports
-    /// instead relay in Global, with a notice in the workstream.
+    /// Task events are interpreted in their workstream with a notice in Global. Reports relay in
+    /// their owning workstream, where its coordinator can act on the findings.
     fn expand(
         candidate: Candidate,
         scope: &str,
@@ -1129,10 +1129,7 @@ impl WakeService {
             subject: candidate.subject.clone(),
             dedupe_key: candidate.dedupe_key.clone(),
             notice: candidate.notice.clone(),
-            needs_model: candidate.kind.needs_model()
-                && (candidate.kind != WakeKind::ScoutReportReady
-                    || scope == GLOBAL_SCOPE
-                    || !notify_global),
+            needs_model: candidate.kind.needs_model(),
             stalled_task_id: candidate.stalled_task_id,
             task_id: candidate.raw_task_id.clone(),
         });
@@ -1143,7 +1140,7 @@ impl WakeService {
                 subject: candidate.subject,
                 dedupe_key: format!("up:{}", candidate.dedupe_key),
                 notice: candidate.notice,
-                needs_model: candidate.kind == WakeKind::ScoutReportReady,
+                needs_model: false,
                 // The workstream record journals the stall; this copy is a notice only.
                 stalled_task_id: None,
                 task_id: candidate.raw_task_id,
@@ -1240,6 +1237,16 @@ impl WakeService {
                         fact,
                         task_id: event.task_id.clone(),
                         key: None,
+                        detail: if matches!(
+                            fact,
+                            CoordinatorFact::TaskFailed | CoordinatorFact::WorkerBlocked
+                        ) {
+                            self.store
+                                .coordinator_event_detail(event)
+                                .map_err(|_| "cannot read coordinator event detail".to_owned())?
+                        } else {
+                            None
+                        },
                     });
                 }
             }
@@ -1886,6 +1893,7 @@ impl WakeService {
                 fact: CoordinatorFact::QuestionRaised,
                 task_id: task_id.to_owned(),
                 key: question.key.clone(),
+                detail: None,
             }])
             .map(|_| ())
             .map_err(|_| "cannot record a question fact".to_owned())
@@ -2152,6 +2160,7 @@ impl WakeService {
                 })
                 .map(|record| (record.id.clone(), record.subject.clone(), record.kind));
             let mut deferred = Vec::new();
+            let mut routed_request_seen = false;
             let records: Vec<&WakeRecord> = queued
                 .into_iter()
                 .filter(|record| {
@@ -2164,6 +2173,15 @@ impl WakeService {
                     if gives_text && holder.as_ref().map(|(id, _, _)| id) != Some(&record.id) {
                         deferred.push(record.id.clone());
                         return false;
+                    }
+                    // A routed request can fill half the snapshot on its own. Never settle a
+                    // second request in this turn without giving it a snapshot of its own.
+                    if record.kind == WakeKind::RoutedRequest {
+                        if routed_request_seen {
+                            deferred.push(record.id.clone());
+                            return false;
+                        }
+                        routed_request_seen = true;
                     }
                     true
                 })
@@ -2335,6 +2353,11 @@ impl WakeService {
             let brief = WakeBrief {
                 events: claimed.iter().map(|record| record.notice.clone()).collect(),
                 kinds: claimed.iter().map(|record| record.kind).collect(),
+                routed_request_ids: claimed
+                    .iter()
+                    .filter(|record| record.kind == WakeKind::RoutedRequest)
+                    .map(|record| record.subject.clone())
+                    .collect(),
                 may_be_quiet: claimed.iter().all(|record| {
                     matches!(record.kind, WakeKind::WorkCheck | WakeKind::DaemonStart)
                 }),

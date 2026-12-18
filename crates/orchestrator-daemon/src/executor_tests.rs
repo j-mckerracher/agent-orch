@@ -5442,6 +5442,14 @@ fn a_blocked_worker_waits_through_a_restart_and_a_task_message_resumes_it() {
     let task_id = fixture.submit_restricted(&api, "blocked-1", 0);
     wait_state(&api, &task_id, "Waiting");
     let store = SqliteStore::new(&fixture.data().join("store.sqlite")).unwrap();
+    assert_eq!(
+        audit_kinds(&store, &task_id),
+        json!(["TaskAdmitted", "ExecutionStarted", "WorkerBlocked"])
+    );
+    assert_eq!(
+        wake_kinds(&store, &task_id),
+        vec![orchestrator_store::WakeKind::WorkerBlocked]
+    );
     assert!(store.open_questions().unwrap().is_empty());
     assert_eq!(
         store
@@ -5481,6 +5489,92 @@ fn a_blocked_worker_waits_through_a_restart_and_a_task_message_resumes_it() {
         "{resumed_argv}"
     );
     assert!(resumed_argv.lines().any(|line| line == FIXTURE_THREAD));
+    api.shutdown();
+}
+
+fn audit_kinds(store: &SqliteStore, task_id: &str) -> Value {
+    json!(store.get(task_id).unwrap().events)
+}
+
+/// The wake kinds the wake observer would classify from `task_id`'s durable events.
+fn wake_kinds(store: &SqliteStore, task_id: &str) -> Vec<orchestrator_store::WakeKind> {
+    let facts = store.task_wake_facts(task_id).unwrap();
+    let (mut kinds, mut cursor) = (Vec::new(), 0);
+    loop {
+        let page = store.stream_events_after(cursor, 500).unwrap();
+        let Some(last) = page.last() else {
+            return kinds;
+        };
+        cursor = last.sequence;
+        kinds.extend(
+            page.iter()
+                .filter(|event| event.task_id == task_id)
+                .filter_map(|event| crate::api::wake_events::classify(event, facts.as_ref()))
+                .map(|candidate| candidate.kind),
+        );
+    }
+}
+
+#[test]
+fn a_message_to_a_running_worker_resumes_it_without_reporting_it_blocked() {
+    let fixture = Fixture::new();
+    let resumed = fixture.marker("resumed-argv");
+    let program = fixture.script(
+        "busy-agent",
+        &format!(
+            "if [ \"$2\" = resume ]; then\n\
+             printf '%s\\n' \"$@\" > '{resumed}.tmp' && mv '{resumed}.tmp' '{resumed}'\n\
+             echo resumed > agent-output.txt\n\
+             {THREAD_STARTED}{TURN_COMPLETED}exit 0\nfi\n\
+             dir=''\nprev=''\n\
+             for arg in \"$@\"; do if [ \"$prev\" = --add-dir ] && [ -z \"$dir\" ]; then dir=\"$arg\"; fi; prev=\"$arg\"; done\n\
+             printf 'working reading the code\\n' >> \"$dir/status\"\n\
+             {THREAD_STARTED}sleep 30\n{TURN_COMPLETED}",
+            resumed = resumed.display(),
+        ),
+    );
+    let api = fixture.api(&program);
+    let task_id = fixture.submit_restricted(&api, "busy-1", 0);
+    let store = SqliteStore::new(&fixture.data().join("store.sqlite")).unwrap();
+    wait_until("worker takes turn commands", || {
+        api.executor().unwrap().accepts_turn_command(&task_id)
+    });
+
+    // As `task.message` delivers to a running task: queue the text, then steer the turn.
+    store
+        .queue_task_message(
+            &task_id,
+            "msg-1",
+            "Also check the logs.",
+            orchestrator_store::MessageAuthor::Orchestrator,
+        )
+        .unwrap();
+    api.executor()
+        .unwrap()
+        .steer_task(&task_id, "Also check the logs.".to_owned())
+        .unwrap();
+
+    wait_state(&api, &task_id, "Succeeded");
+    let resumed_argv = fs::read_to_string(&resumed).unwrap();
+    assert!(
+        resumed_argv.contains("Message: Also check the logs."),
+        "{resumed_argv}"
+    );
+    assert_eq!(
+        wake_kinds(&store, &task_id),
+        vec![orchestrator_store::WakeKind::CandidateReady]
+    );
+    assert_eq!(
+        audit_kinds(&store, &task_id),
+        json!([
+            "TaskAdmitted",
+            "ExecutionStarted",
+            "ExecutionParked",
+            "ExecutionResumed",
+            "CandidateRecorded",
+            "VerificationNotRun"
+        ])
+    );
     api.shutdown();
 }
 

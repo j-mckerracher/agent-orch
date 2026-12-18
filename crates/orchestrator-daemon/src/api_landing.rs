@@ -1108,6 +1108,7 @@ impl DaemonApi {
                     fact,
                     task_id: attempt.task_id.clone(),
                     key: None,
+                    detail: None,
                 }]);
         if let Err(error) = recorded {
             internal("landing", &error);

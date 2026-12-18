@@ -117,6 +117,9 @@ pub enum TaskEvent {
     /// reported `needs-decision` or `blocked` on its status channel. The run
     /// is parked; the agent's own claim decides only which wait it is.
     WorkerWaiting { reason: WaitReason },
+    /// Origin: engine (executor or API), when MCAO itself stops a run: to deliver a message queued
+    /// for it, or on an interrupt. The worker reported no wait, so this is never a worker's block.
+    ExecutionParked,
     /// Origin: engine (scheduler), when an answer or a message for a waiting
     /// task is delivered by resuming the same agent session.
     ResumeStarted,
@@ -178,6 +181,8 @@ pub enum AuditEvent {
     WorkerBlocked,
     /// `Running -> Waiting` on a [`TaskEvent::WorkerWaiting`] for an opened pull request.
     WorkerAwaitingPullRequest,
+    /// `Running -> Waiting` on [`TaskEvent::ExecutionParked`].
+    ExecutionParked,
     /// `Waiting -> Running` on [`TaskEvent::ResumeStarted`].
     ExecutionResumed,
     /// `Succeeded | Failed | VerificationFailed | Cancelled -> Waiting` on [`TaskEvent::FollowUpRequested`].
@@ -314,6 +319,12 @@ const MOVE: &[(TaskState, TaskEvent, TaskState, AuditEvent)] = &[
         },
         TaskState::Waiting,
         AuditEvent::WorkerAwaitingPullRequest,
+    ),
+    (
+        TaskState::Running,
+        TaskEvent::ExecutionParked,
+        TaskState::Waiting,
+        AuditEvent::ExecutionParked,
     ),
     (
         TaskState::Waiting,
@@ -576,7 +587,7 @@ mod tests {
         ]
     }
 
-    fn all_events() -> [TaskEvent; 17] {
+    fn all_events() -> [TaskEvent; 18] {
         [
             TaskEvent::Admit,
             TaskEvent::ExecutionStarted,
@@ -598,6 +609,7 @@ mod tests {
             TaskEvent::WorkerWaiting {
                 reason: WaitReason::PullRequest,
             },
+            TaskEvent::ExecutionParked,
             TaskEvent::ResumeStarted,
             TaskEvent::FollowUpRequested,
             TaskEvent::PullRequestMerged,
@@ -636,6 +648,10 @@ mod tests {
                 Ok((TaskState::Waiting, audit))
             );
         }
+        assert_eq!(
+            transition(TaskState::Running, TaskEvent::ExecutionParked),
+            Ok((TaskState::Waiting, AuditEvent::ExecutionParked))
+        );
         assert!(!TaskState::Waiting.is_terminal());
         let leaves: Vec<_> = all_events()
             .into_iter()
@@ -666,6 +682,8 @@ mod tests {
             }
             let resumed = transition(state, TaskEvent::ResumeStarted).is_ok();
             assert_eq!(resumed, state == TaskState::Waiting, "{state:?}");
+            let parked = transition(state, TaskEvent::ExecutionParked).is_ok();
+            assert_eq!(parked, state == TaskState::Running, "{state:?}");
         }
     }
 

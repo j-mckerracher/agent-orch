@@ -29,7 +29,7 @@ use orchestrator_store::{
     TaskRecord, WaitError, WorkstreamStoreError,
 };
 
-use super::authority::is_autonomous_actor;
+use super::authority::{is_autonomous_actor, WAKE_AUTONOMOUS_ACTOR};
 use super::knowledge::knowledge_owner;
 use super::project_root::{root_denial, task_root_detail, unusable_root_detail, ProjectRoots};
 use super::projects_defaults::{envelope_for, grant_denial};
@@ -2305,7 +2305,7 @@ impl DaemonApi {
         let actor = format!("action:{}", proposal.id);
         let stored =
             match self.checked_execution(proposal, parent.as_ref(), &key, autonomous, unattended) {
-                Ok(execution) => self.run_once(held, &execution, &key, &actor)?,
+                Ok(execution) => self.run_once(held, &execution, &key, &actor, &approver)?,
                 Err(error) => failure_record(error.code(), error.detail()),
             };
         let outcome = match (stored["result_ref"].as_str(), stored["error_code"].as_str()) {
@@ -2662,6 +2662,7 @@ impl DaemonApi {
         execution: &Execution,
         key: &str,
         actor: &str,
+        approver: &str,
     ) -> Result<Value, RpcError> {
         if let Execution::ReviseTask(exec) = execution {
             // Every step of a revise is safe to repeat, so it runs outside the idempotency
@@ -2674,6 +2675,17 @@ impl DaemonApi {
         }
         let method = execution.method();
         let params = execution.params()?;
+        if approver == WAKE_AUTONOMOUS_ACTOR
+            && matches!(execution, Execution::Route(_))
+            && !self
+                .store
+                .idempotency_claimed(key)
+                .map_err(map_store_error)?
+        {
+            if let Some(refusal) = self.wake_route_refusal(execution, approver)? {
+                return Ok(refusal);
+            }
+        }
         match idempotency::run_locked(held, &self.store, method, key, &params, || {
             self.outcome(execution, actor)
         }) {
@@ -2690,7 +2702,10 @@ impl DaemonApi {
                     })?;
                 let reply = match found {
                     Some(result_ref) => json!({"result_ref": result_ref}),
-                    None => self.outcome(execution, actor)?,
+                    None => match self.wake_route_refusal(execution, approver)? {
+                        Some(refusal) => refusal,
+                        None => self.outcome(execution, actor)?,
+                    },
                 };
                 idempotency::complete_interrupted_locked(
                     held,
@@ -2703,6 +2718,35 @@ impl DaemonApi {
             }
             other => other,
         }
+    }
+
+    /// Recheck a wake route before an unstarted or interrupted execution, but never block
+    /// recording an effect already made or replaying a completed result.
+    fn wake_route_refusal(
+        &self,
+        execution: &Execution,
+        approver: &str,
+    ) -> Result<Option<Value>, RpcError> {
+        if let Execution::Route(route) = execution {
+            if approver == WAKE_AUTONOMOUS_ACTOR
+                && self
+                    .store
+                    .routed_request(&route.request_id)
+                    .map_err(map_store_error)?
+                    .is_none()
+            {
+                if let Some(detail) = self
+                    .open_route_refusal_for_workstream(route.target.id())
+                    .map_err(|_| RpcError::Internal)?
+                {
+                    return Ok(Some(failure_record(
+                        "route_request_still_open",
+                        Some(detail),
+                    )));
+                }
+            }
+        }
+        Ok(None)
     }
 
     /// What one run stores under its key: the record it made, or the code it failed with. A capacity

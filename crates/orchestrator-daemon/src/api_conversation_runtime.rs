@@ -49,7 +49,7 @@ use super::actions::{task_denial, with_default_task_permission};
 use super::conversation_agent::OMP;
 use super::conversation_files::FileInput;
 use super::conversation_images::IMAGES_UNSUPPORTED;
-use super::conversation_snapshot::build_turn_snapshot;
+use super::conversation_snapshot::{build_turn_snapshot, wake_requests_visible};
 use super::home_directory::with_in_place_delivery;
 use super::landing_api::{merge_denial, with_project_merge_methods};
 use super::load::LoadHandle;
@@ -114,6 +114,8 @@ pub(crate) struct WakeBrief {
     pub events: Vec<String>,
     /// The kinds of the claimed records. They select which procedures the turn is handed.
     pub kinds: Vec<WakeKind>,
+    /// Routed requests whose notices started this wake, in claim order.
+    pub routed_request_ids: Vec<String>,
     /// Every claimed record is a heartbeat (a work check or a daemon start), so the model is
     /// offered the quiet token. A batch with an outcome is always answered in words.
     pub may_be_quiet: bool,
@@ -2671,7 +2673,18 @@ impl ConversationService {
             turn_id,
             choice.is_some_and(|choice| choice.agent == OMP) || identity.name == OMP,
             false,
+            wake.map(|brief| brief.routed_request_ids.as_slice()),
         );
+        if wake.is_some_and(|brief| {
+            !wake_requests_visible(
+                &self.shared.store,
+                target,
+                &brief.routed_request_ids,
+                &snapshot,
+            )
+        }) {
+            return Some(RuntimeFailure::Failed);
+        }
         let context_with_mcp = (mcp.is_some()
             && tier != PermissionLevel::Full
             && (choice.is_some_and(|choice| choice.agent == OMP) || identity.name == OMP))
@@ -2688,6 +2701,7 @@ impl ConversationService {
                     turn_id,
                     true,
                     true,
+                    wake.map(|brief| brief.routed_request_ids.as_slice()),
                 )
             });
         let launch = launch_key(identity, choice, mode.as_ref());

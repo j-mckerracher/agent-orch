@@ -131,6 +131,7 @@ fn turn_snapshot(
         turn,
         false,
         false,
+        None,
     )
 }
 

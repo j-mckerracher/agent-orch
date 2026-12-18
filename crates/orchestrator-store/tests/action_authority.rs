@@ -325,5 +325,7 @@ fn a_wake_turn_is_the_origin_of_the_task_it_starts() {
         .unwrap();
     assert_eq!(origin.kind, OriginKind::WakeTurn);
     assert_eq!(origin.origin_ref, "wake-turn");
+    // The wake's brief is the daemon's text, not a request the user made (DPES-1106).
+    assert_eq!(origin.request_text, None);
     assert_eq!(store.task_origin("t1").unwrap(), Some(origin));
 }

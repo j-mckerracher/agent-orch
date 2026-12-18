@@ -371,6 +371,7 @@ impl DaemonApi {
             fact,
             task_id: task_id.to_owned(),
             key: question.key.clone(),
+            detail: None,
         }]);
         if let Err(error) = recorded {
             internal("decisions", &error);

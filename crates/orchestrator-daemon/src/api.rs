@@ -35,7 +35,7 @@ use orchestrator_core::policy_layers::{resolve_agent, Layer, TaskChoice};
 use orchestrator_core::records::{Project, Workspace};
 use orchestrator_core::retention::StorageUsageReport;
 use orchestrator_core::scheduler::{Scheduler, SchedulerLimits, SchedulerSnapshot, TaskSnapshot};
-use orchestrator_core::task::{AttemptState, AuditEvent, TaskEvent, TaskState, WaitReason};
+use orchestrator_core::task::{AttemptState, AuditEvent, TaskEvent, TaskState};
 use orchestrator_core::verification_selection::select_verification_commands;
 use orchestrator_git::delivery::{
     self, ApprovalCheck, CallbackError, DeliveryAction, DeliveryCallbacks, DeliveryOutcome,
@@ -2407,6 +2407,7 @@ impl DaemonApi {
                     | AuditEvent::WorkerBlocked
                     | AuditEvent::WorkerAwaitingPullRequest
                     | AuditEvent::FollowUpQueued
+                    | AuditEvent::ExecutionParked
             )
         });
         if record.state != TaskState::Waiting
@@ -3033,12 +3034,7 @@ impl DaemonApi {
                 .map(|s| s.id.clone())
                 .ok_or(RpcError::Conflict)?;
             self.store
-                .interrupt_running_to_waiting(
-                    task_id,
-                    &attempt_id,
-                    &session_id,
-                    WaitReason::Blocker,
-                )
+                .interrupt_running_to_waiting(task_id, &attempt_id, &session_id, None)
                 .map_err(map_store_error)?;
             parked = true;
         }

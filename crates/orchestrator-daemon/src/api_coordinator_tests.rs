@@ -364,6 +364,234 @@ fn global_wake_turn_routes_autonomously_to_an_active_workstream() {
     assert_eq!(proposal(&api, &ids[0]).state, ProposalState::Executed);
 }
 
+/// Completes a global turn at Auto opened by `trigger` with `route` as its block, runs its
+/// autonomous pass, and returns how many cards ran and the proposal ids.
+fn routed_by(
+    api: &DaemonApi,
+    turn: &str,
+    trigger: TurnTrigger,
+    route: &str,
+) -> (usize, Vec<String>) {
+    api.store
+        .begin_conversation_turn_as(
+            &ConversationTarget::Global,
+            turn,
+            "Checking on 3 open items.",
+            "test-runtime",
+            "1.0.0",
+            trigger,
+            Vec::new(),
+        )
+        .unwrap();
+    api.store
+        .record_conversation_turn_permission(
+            turn,
+            TurnPermission {
+                level: PermissionLevel::Auto,
+                profile: "test-profile".into(),
+            },
+        )
+        .unwrap();
+    let held = format!("```mcao-actions\n{{\"mcao_actions\": 1, \"actions\": [{route}]}}\n```");
+    let block = parse_block(&held, BlockScope::Global).unwrap();
+    let ids = api
+        .store
+        .complete_conversation_turn(turn, TurnBlock::Accepted(block))
+        .unwrap()
+        .unwrap();
+    let ran = api.run_autonomous(turn, &ids, crate::executor::unix_now_ms());
+    (ran, ids)
+}
+
+/// A wake turn does not route work again to a workstream that still holds an open routed request:
+/// rewording the work does not make it new, so the card fails with the open request named and no
+/// second request is made. A user turn still routes there, and a wake still routes to a workstream
+/// with no open request (DPES-1106).
+#[test]
+fn a_wake_turn_does_not_route_again_to_a_workstream_holding_an_open_request() {
+    let (_directory, api) = new_api();
+    let alpha = create_workstream(&api, "Alpha", "alpha");
+    let beta = create_workstream(&api, "Beta", "beta");
+    let alpha_target = orchestrator_store::CoordinatorTarget::Workstream(alpha.clone());
+
+    let (ran, first) = routed_by(&api, "g-user-1", TurnTrigger::User, &route_block(&alpha));
+    assert_eq!(ran, 1);
+    let open = proposal(&api, &first[0])
+        .result_ref
+        .unwrap()
+        .strip_prefix("request:")
+        .unwrap()
+        .to_owned();
+
+    let reworded = format!(
+        r#"{{"kind": "coordinator.route", "workstream_id": "{alpha}", "work": "Continue the nightly export fix without duplicating it."}}"#
+    );
+    let (ran, again) = routed_by(&api, "g-wake-1", TurnTrigger::Wake, &reworded);
+    assert_eq!(ran, 0);
+    let refused = proposal(&api, &again[0]);
+    assert_eq!(refused.state, ProposalState::Failed);
+    assert_eq!(refused.denial.as_deref(), Some("route_request_still_open"));
+    assert_eq!(
+        refused.error_detail.as_deref(),
+        Some(
+            format!(
+                "Workstream Alpha still has unanswered routed request {open}, so a wake cannot \
+                 route additional work to it. Wait for its coordinator's answer, answer its \
+                 questions with decision.answer, or raise decision.ask if only the user can help."
+            )
+            .as_str()
+        )
+    );
+    assert_eq!(
+        api.store
+            .routed_requests_for_target(&alpha_target, 10)
+            .unwrap()
+            .len(),
+        1
+    );
+
+    let (ran, other) = routed_by(&api, "g-wake-2", TurnTrigger::Wake, &route_block(&beta));
+    assert_eq!(ran, 1);
+    assert_eq!(proposal(&api, &other[0]).state, ProposalState::Executed);
+
+    let (ran, user) = routed_by(&api, "g-user-2", TurnTrigger::User, &reworded);
+    assert_eq!(ran, 1);
+    assert_eq!(proposal(&api, &user[0]).state, ProposalState::Executed);
+    assert_eq!(
+        api.store
+            .routed_requests_for_target(&alpha_target, 10)
+            .unwrap()
+            .len(),
+        2
+    );
+}
+
+#[test]
+fn recovery_refuses_an_approved_wake_route_if_another_request_opened() {
+    for claimed in [false, true] {
+        let (_directory, api) = new_api();
+        let workstream = create_workstream(&api, "Alpha", "alpha");
+        let actions = format!(
+            r#"{{"kind": "coordinator.route", "workstream_id": "{workstream}", "work": "Wake work."}}"#
+        );
+        let ids = wake_turn(
+            &api,
+            &ConversationTarget::Global,
+            BlockScope::Global,
+            "wake-1",
+            &actions,
+        );
+        api.store
+            .approve_action_proposal(&ids[0], super::authority::WAKE_AUTONOMOUS_ACTOR)
+            .unwrap();
+        if claimed {
+            let key = crate::idempotency::stable_id("action", &ids[0]);
+            let params = json!({
+                "target_kind": "workstream",
+                "target_id": &workstream,
+                "work": "Wake work.",
+                "request_id": super::actions::request_id(&key),
+                "origin_proposal_id": &ids[0],
+            });
+            let encoded = serde_json::to_string(&("coordinator.route", params)).unwrap();
+            let digest = crate::idempotency::stable_id("fingerprint", &encoded);
+            api.store
+                .begin_idempotency(
+                    &key,
+                    "coordinator.route",
+                    digest.strip_prefix("fingerprint-").unwrap(),
+                )
+                .unwrap();
+        }
+        let (ran, _) = routed_by(&api, "user-1", TurnTrigger::User, &route_block(&workstream));
+        assert_eq!(ran, 1);
+
+        api.reconcile_actions();
+        let refused = proposal(&api, &ids[0]);
+        assert_eq!(refused.state, ProposalState::Failed);
+        assert_eq!(
+            refused.error_code.as_deref(),
+            Some("route_request_still_open")
+        );
+        let target = orchestrator_store::CoordinatorTarget::Workstream(workstream);
+        assert_eq!(
+            api.store
+                .routed_requests_for_target(&target, 10)
+                .unwrap()
+                .len(),
+            1
+        );
+    }
+}
+
+#[test]
+fn recovery_allows_a_user_approved_wake_route_with_an_open_request() {
+    let (_directory, api) = new_api();
+    let workstream = create_workstream(&api, "Alpha", "alpha");
+    let (ran, _) = routed_by(&api, "user-1", TurnTrigger::User, &route_block(&workstream));
+    assert_eq!(ran, 1);
+    let actions = format!(
+        r#"{{"kind": "coordinator.route", "workstream_id": "{workstream}", "work": "Another user-approved request."}}"#
+    );
+    let ids = wake_turn(
+        &api,
+        &ConversationTarget::Global,
+        BlockScope::Global,
+        "wake-1",
+        &actions,
+    );
+    api.store.approve_action_proposal(&ids[0], "user").unwrap();
+
+    api.reconcile_actions();
+    assert_eq!(proposal(&api, &ids[0]).state, ProposalState::Executed);
+    let target = orchestrator_store::CoordinatorTarget::Workstream(workstream);
+    assert_eq!(
+        api.store
+            .routed_requests_for_target(&target, 10)
+            .unwrap()
+            .len(),
+        2
+    );
+}
+
+#[test]
+fn recovery_preserves_a_wake_route_whose_request_was_already_created() {
+    let (_directory, api) = new_api();
+    let workstream = create_workstream(&api, "Alpha", "alpha");
+    let actions = route_block(&workstream);
+    let ids = wake_turn(
+        &api,
+        &ConversationTarget::Global,
+        BlockScope::Global,
+        "wake-1",
+        &actions,
+    );
+    api.store
+        .approve_action_proposal(&ids[0], super::authority::WAKE_AUTONOMOUS_ACTOR)
+        .unwrap();
+    let key = crate::idempotency::stable_id("action", &ids[0]);
+    let request_id = super::actions::request_id(&key);
+    let target = orchestrator_store::CoordinatorTarget::Workstream(workstream);
+    api.store
+        .create_routed_request_for_target(&request_id, &target, "Fix the nightly export.", &ids[0])
+        .unwrap();
+
+    api.reconcile_actions();
+    let recovered = proposal(&api, &ids[0]);
+    assert_eq!(recovered.state, ProposalState::Executed);
+    assert_eq!(
+        recovered.result_ref.as_deref(),
+        Some(format!("request:{request_id}").as_str())
+    );
+    assert_eq!(
+        api.store
+            .routed_requests_for_target(&target, 10)
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
 #[test]
 fn cutover_01_workstream_coordinator_under_global() {
     use orchestrator_core::workstream::{Workstream, WorkstreamState};
@@ -761,6 +989,32 @@ fn a_block_that_creates_a_workstream_and_routes_to_it_runs_end_to_end() {
             && open.target.scope_id() == format!("conversation:workstream:{workstream}")),
         "{unwoken:?}"
     );
+}
+
+#[test]
+fn a_wake_block_cannot_route_two_requests_to_the_workstream_a_create_makes() {
+    let (_directory, api) = new_api();
+    register_project(&api);
+    let code = project_code(PROJECT);
+    let block = format!(
+        r#"{{"kind": "workstream.create", "ref": "a", "title": "Exports", "repositories": ["{code}"]}}, {{"kind": "coordinator.route", "workstream_ref": "a", "work": "Do the first part."}}, {{"kind": "coordinator.route", "workstream_ref": "a", "work": "Do the second part."}}"#
+    );
+    let ids = wake_turn(
+        &api,
+        &ConversationTarget::Global,
+        BlockScope::Global,
+        "g1",
+        &block,
+    );
+    assert_eq!(
+        api.run_autonomous("g1", &ids, crate::executor::unix_now_ms()),
+        2
+    );
+    assert_eq!(proposal(&api, &ids[0]).state, ProposalState::Executed);
+    assert_eq!(proposal(&api, &ids[1]).state, ProposalState::Executed);
+    let denied = proposal(&api, &ids[2]);
+    assert_eq!(denied.state, ProposalState::Failed, "{denied:?}");
+    assert_eq!(denied.denial.as_deref(), Some("route_request_still_open"));
 }
 
 #[test]

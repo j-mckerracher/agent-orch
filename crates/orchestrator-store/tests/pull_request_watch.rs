@@ -1476,7 +1476,7 @@ fn a_babysit_session_parks_as_awaiting_its_pull_request_when_that_pull_request_m
     assert!(store.end_pull_request_watch("t1", "merged", 3_000).unwrap());
     assert!(store.pull_request_babysit_ended("t1", "t1-s2").unwrap());
     store
-        .interrupt_running_to_waiting("t1", "t1-a1", "t1-s2", WaitReason::PullRequest)
+        .interrupt_running_to_waiting("t1", "t1-a1", "t1-s2", Some(WaitReason::PullRequest))
         .unwrap();
 
     assert!(!store.pull_request_babysit_running("t1").unwrap());
@@ -1505,7 +1505,7 @@ fn an_interrupt_without_a_babysit_message_waits_for_help_when_its_pull_request_m
     assert!(!store.pull_request_babysit_ended("t1", "t1-s2").unwrap());
 
     store
-        .interrupt_running_to_waiting("t1", "t1-a1", "t1-s2", WaitReason::Blocker)
+        .interrupt_running_to_waiting("t1", "t1-a1", "t1-s2", None)
         .unwrap();
 
     assert_eq!(store.get("t1").unwrap().state, TaskState::Waiting);

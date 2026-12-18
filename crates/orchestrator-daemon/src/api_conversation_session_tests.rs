@@ -1088,6 +1088,7 @@ fn wake_turn(
     let brief = WakeBrief {
         events: vec![text.to_owned()],
         kinds: vec![kind],
+        routed_request_ids: Vec::new(),
         may_be_quiet: false,
         open_items: Vec::new(),
     };

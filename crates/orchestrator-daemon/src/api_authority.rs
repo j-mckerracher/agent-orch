@@ -321,6 +321,7 @@ impl DaemonApi {
                 return 0;
             }
         };
+        let wake_turn = self.wake_has_authority(turn_id);
         let mut ran = 0;
         let mut leftovers: Vec<Leftover> = Vec::new();
         for id in proposals {
@@ -448,6 +449,26 @@ impl DaemonApi {
                 .idempotency_gate
                 .lock()
                 .unwrap_or_else(|error| error.into_inner());
+            if wake_turn {
+                match self.open_route_refusal(&proposal, &action) {
+                    Ok(Some(detail)) => {
+                        self.deny_for_open_route(
+                            &proposal,
+                            "route_request_still_open",
+                            &detail,
+                            authority.actor,
+                        );
+                        continue;
+                    }
+                    Ok(None) => {}
+                    Err(()) => {
+                        self.config
+                            .diagnostics
+                            .warn(LOG, "autonomy_bounds_unread", &[]);
+                        continue;
+                    }
+                }
+            }
             match self.store.orchestrator_settings() {
                 Ok(settings)
                     if settings.autonomous_actions
@@ -653,6 +674,71 @@ impl DaemonApi {
             .routed_request_origin_count(request)
             .map_err(|_| ())?;
         Ok(started >= MAX_AUTONOMOUS_TASKS_PER_REQUEST)
+    }
+
+    fn open_route_refusal(
+        &self,
+        proposal: &ActionProposal,
+        action: &Action,
+    ) -> Result<Option<String>, ()> {
+        let Action::CoordinatorRoute(route) = action else {
+            return Ok(None);
+        };
+        let workstream_id = match (&route.workstream_id, &proposal.depends_on) {
+            (Some(workstream_id), _) => workstream_id.clone(),
+            (None, Some(parent)) if route.workstream_ref.is_some() => {
+                let parent = self.store.action_proposal(parent).map_err(|_| ())?;
+                match parent
+                    .filter(|parent| parent.state == ProposalState::Executed)
+                    .and_then(|parent| parent.result_ref)
+                {
+                    Some(workstream_id) => workstream_id,
+                    None => return Ok(None),
+                }
+            }
+            _ => return Ok(None),
+        };
+        self.open_route_refusal_for_workstream(&workstream_id)
+    }
+
+    pub(super) fn open_route_refusal_for_workstream(
+        &self,
+        workstream_id: &str,
+    ) -> Result<Option<String>, ()> {
+        let target = orchestrator_store::CoordinatorTarget::Workstream(workstream_id.to_owned());
+        let Some(request_id) = self
+            .store
+            .open_routed_request_for_target(&target)
+            .map_err(|_| ())?
+        else {
+            return Ok(None);
+        };
+        let title = self
+            .store
+            .get_workstream(workstream_id)
+            .map_err(|_| ())?
+            .title;
+        Ok(Some(format!(
+            "Workstream {title} still has unanswered routed request {request_id}, so a wake cannot \
+             route additional work to it. Wait for its coordinator's answer, answer its questions \
+             with decision.answer, or raise decision.ask if only the user can help."
+        )))
+    }
+
+    fn deny_for_open_route(
+        &self,
+        proposal: &ActionProposal,
+        code: &str,
+        detail: &str,
+        actor: &str,
+    ) {
+        if let Ok(denied) = self
+            .store
+            .deny_action_proposal(&proposal.id, code, Some(detail), actor)
+        {
+            self.log_action_failed(&denied, code, Some(detail));
+            self.record_decision(&denied, "denied", actor, Some(code));
+        }
     }
 
     /// The project bound: a task's project is registered and not removed, and a task the action

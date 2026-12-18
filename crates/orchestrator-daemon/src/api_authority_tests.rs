@@ -1137,6 +1137,62 @@ fn a_wake_or_full_turn_that_fetched_the_web_acts_on_nothing() {
     }
 }
 
+/// The notice a wake would give for a failed `task_id`, from the task's stored facts.
+fn failed_notice(api: &DaemonApi, task_id: &str) -> String {
+    let facts = api.store.task_wake_facts(task_id).unwrap();
+    let event = orchestrator_store::StreamEvent {
+        sequence: 1,
+        task_id: task_id.to_owned(),
+        session_id: None,
+        kind: "task.transition".into(),
+        payload: json!({"state": "Failed"}),
+        created_at: "2026-12-17 20:03:00".into(),
+    };
+    super::wake_events::classify(&event, facts.as_ref())
+        .unwrap()
+        .notice
+}
+
+/// A task a wake turn starts was asked for by no one: the wake's brief is the daemon's text, so the
+/// task records no request and its notices never say what the user asked. A task a user turn
+/// starts keeps the user's words (DPES-1106).
+#[test]
+fn a_task_a_wake_turn_starts_records_no_user_request() {
+    let (_directory, api) = new_api();
+    register_project(&api, ALPHA);
+    let code = project_code(ALPHA);
+    let woke = turn_at(
+        &api,
+        "wake-1",
+        Opened::Wake,
+        PermissionLevel::Auto,
+        &propose_task(&code, "Diagnose dispatch failures.", "LocalReview"),
+    );
+    assert_eq!(run(&api, "wake-1", &woke), 1);
+    let woke_task = proposed_task_id(&woke[0]);
+    let task = call(&api, "tasks.get", json!({"task_id": woke_task})).unwrap();
+    assert_eq!(task["request_text"], Value::Null, "{task}");
+    let notice = failed_notice(&api, &woke_task);
+    assert!(!notice.contains("the user asked"), "{notice}");
+
+    let asked = turn_at(
+        &api,
+        "user-1",
+        Opened::User,
+        PermissionLevel::Auto,
+        &propose_task(&code, "Write the docs.", "LocalReview"),
+    );
+    assert_eq!(run(&api, "user-1", &asked), 1);
+    let asked_task = proposed_task_id(&asked[0]);
+    let task = call(&api, "tasks.get", json!({"task_id": asked_task})).unwrap();
+    assert_eq!(task["request_text"], WORDS, "{task}");
+    let notice = failed_notice(&api, &asked_task);
+    assert!(
+        notice.ends_with(&format!("(Write the docs.; the user asked: {WORDS}) failed.")),
+        "{notice}"
+    );
+}
+
 /// The turn cap and the unattended task policy hold for a wake turn: at most
 /// `MAX_AUTONOMOUS_PER_TURN` of its cards run, and a pull-request task stays a card.
 #[test]

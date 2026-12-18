@@ -139,6 +139,7 @@ pub fn reconcile_before_scheduling_with(
                     AuditEvent::WorkerNeedsDecision
                         | AuditEvent::WorkerBlocked
                         | AuditEvent::WorkerAwaitingPullRequest
+                        | AuditEvent::ExecutionParked
                 )
             );
         if task.state == TaskState::Cancelled

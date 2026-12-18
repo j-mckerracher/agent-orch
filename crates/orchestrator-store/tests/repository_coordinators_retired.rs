@@ -430,6 +430,42 @@ fn nothing_can_create_or_reactivate_repository_coordination_after_it() {
 }
 
 #[test]
+fn report_detail_cannot_change_when_marking_report_woken() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = database_before_retirement(directory.path());
+    drop(SqliteStore::new(&path).unwrap());
+
+    accepted(
+        &path,
+        "INSERT INTO coordinator_reports
+            (id, target_kind, target_id, project_id, author, verb, request_id, task_id, detail)
+         VALUES ('rep-detail', 'workstream', 'w1-kid', NULL, 'daemon', 'worker_blocked',
+                 'r-ws', 't-ws', 'Original detail.')",
+    );
+    assert!(refused(
+        &path,
+        "UPDATE coordinator_reports SET woken = 1, detail = NULL WHERE id = 'rep-detail'",
+    )
+    .contains("a coordinator report only becomes woken, once"));
+    assert!(refused(
+        &path,
+        "UPDATE coordinator_reports SET woken = 1, detail = 'Changed' WHERE id = 'rep-detail'",
+    )
+    .contains("a coordinator report only becomes woken, once"));
+    accepted(
+        &path,
+        "UPDATE coordinator_reports SET woken = 1 WHERE id = 'rep-detail'",
+    );
+    assert_eq!(
+        scalars(
+            &path,
+            "SELECT json_array(woken, detail) FROM coordinator_reports WHERE id = 'rep-detail'"
+        ),
+        [r#"[1,"Original detail."]"#]
+    );
+}
+
+#[test]
 fn workstreams_and_sub_workstreams_keep_routing_reporting_and_owning_after_it() {
     let directory = tempfile::tempdir().unwrap();
     let path = database_before_retirement(directory.path());
