@@ -8,6 +8,7 @@ fn main() {
             "desktop_update_check",
             "desktop_update_install",
             "desktop_factory_reset",
+            "desktop_export_debug_logs",
             "open_external_url",
         ]),
     ))

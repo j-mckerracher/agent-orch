@@ -419,6 +419,59 @@
   justify-self: end;
 }
 
+/* Debug logs export ----------------------------------------------------------------- */
+.shell-topbar-debug {
+  flex-shrink: 0;
+}
+
+.top-debug {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.top-debug-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 32px;
+  min-height: 32px;
+  padding: 4px 7px;
+  border: 1px solid var(--control-border);
+  border-radius: var(--radius-md);
+  background: var(--soft);
+  color: var(--ink);
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.top-debug-button:hover {
+  background: var(--soft-strong);
+}
+
+.top-debug-button[aria-busy="true"] {
+  opacity: 0.6;
+  cursor: progress;
+}
+
+.top-debug-status {
+  max-width: 240px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--subtle);
+  font: 11px/1.3 var(--font-sans);
+}
+
+.top-debug-status:empty {
+  display: none;
+}
+
+.top-debug-status-error {
+  color: var(--red, #b91c1c);
+}
+
 @media (max-width: 960px) {
   /* Updated: 2026-11-11 18:12:43 UTC. Preserve visual and keyboard order; shell.css wraps search. */
 

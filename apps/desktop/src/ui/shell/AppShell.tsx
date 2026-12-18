@@ -115,7 +115,9 @@ export function AppShell({ route, connection, slots, mainLandmark, layout, platf
             {slots.topDispatch && <div className="shell-topbar-dispatch">{slots.topDispatch}</div>}
             <div className="shell-topbar-need">{slots.topNeedYou}</div>
             <div className="shell-topbar-usage">{slots.topUsage}</div>
+            {slots.topDebug && <div className="shell-topbar-debug">{slots.topDebug}</div>}
           </section>
+
           {main}
           {/* A control group, not a landmark: it sits in the activity column beside main (see shell.css). */}
           {hasActivity && (

@@ -14,6 +14,7 @@
 //! Stop, the default answer, stops the daemon and every agent it started.
 
 mod bridge;
+mod debug_logs;
 mod launch;
 mod notifications;
 mod open_url;
@@ -23,6 +24,7 @@ mod updates;
 mod window_geometry;
 
 use bridge::{Bridge, HostError, Opened};
+use debug_logs::desktop_export_debug_logs;
 use notifications::{
     decision_notifications_get, decision_notifications_notice, decision_notifications_session,
     decision_notifications_set, Service,
@@ -206,6 +208,7 @@ pub fn run() {
             desktop_update_check,
             desktop_update_install,
             desktop_factory_reset,
+            desktop_export_debug_logs,
             open_external_url
         ])
         .on_window_event(|window, event| match event {

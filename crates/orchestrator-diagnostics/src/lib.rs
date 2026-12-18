@@ -188,6 +188,8 @@ pub fn tail_redacted(path: &Path, max_bytes: u64) -> std::io::Result<String> {
     if cut {
         if let Some(newline) = text.find('\n') {
             text.drain(..=newline);
+        } else {
+            text.clear();
         }
     }
     Ok(redact(text.trim_end()))

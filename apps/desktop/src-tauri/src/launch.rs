@@ -17,7 +17,7 @@ use orchestrator_private_fs::{create_private_dir, restrict_to_owner};
 
 pub const DAEMON_LOG: &str = "daemon.log";
 const DAEMON_TOKEN: &str = "daemon.token";
-const DAEMON_LOG_ROTATED: &str = "daemon.log.1";
+pub(crate) const DAEMON_LOG_ROTATED: &str = "daemon.log.1";
 const FACTORY_RESET_RESUME_ONLY: &str = "MCAO_FACTORY_RESET_RESUME_ONLY";
 const FACTORY_RESET_HOST_REQUEST: &str = "MCAO_FACTORY_RESET_HOST_REQUEST";
 /// Largest `daemon.log` carried into a new launch; a bigger one becomes `daemon.log.1`.

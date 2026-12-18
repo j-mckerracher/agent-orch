@@ -92,3 +92,18 @@ fn log_tail_is_redacted_bounded_and_starts_on_a_line() {
     assert!(!tail.contains("hunter2"), "{tail}");
     assert!(tail_redacted(&dir.path().join("missing.log"), 10).is_err());
 }
+
+#[test]
+fn log_tail_discards_unterminated_cut_line() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("daemon.log");
+    let value = "examplevalue".repeat(4);
+    orchestrator_diagnostics::register_secret(&value);
+    let line = format!("entry={value}");
+    std::fs::write(&path, &line).unwrap();
+    assert_eq!(tail_redacted(&path, 12).unwrap(), "");
+    assert_eq!(tail_redacted(&path, 0).unwrap(), "");
+
+    std::fs::write(&path, format!("{line}\nvisible line")).unwrap();
+    assert_eq!(tail_redacted(&path, 16).unwrap(), "visible line");
+}

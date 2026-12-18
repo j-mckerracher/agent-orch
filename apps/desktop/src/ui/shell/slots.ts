@@ -16,6 +16,7 @@ import type { ReactNode } from "react";
  * | `topSearch`        | top bar, search                          | M7-16      |
  * | `topNeedYou`       | top bar, the one "N need you" count      | DPES-1044  |
  * | `topDispatch`      | top bar, pause/resume dispatch and stop  | DPES-940   |
+ * | `topDebug`         | top bar, export debug logs archive       | DPES-940   |
  */
 export interface ShellSlots {
   /** `null` removes the activity column. Shown on the Workspace route only. */
@@ -26,4 +27,6 @@ export interface ShellSlots {
   topSearch: ReactNode;
   topNeedYou: ReactNode;
   topDispatch: ReactNode;
+  topDebug?: ReactNode;
 }
+
