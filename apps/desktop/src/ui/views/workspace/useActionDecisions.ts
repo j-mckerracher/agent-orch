@@ -1,8 +1,9 @@
 /**
  * The approve and reject state of the conversations' cards (DPES-1105). Only what the daemon confirmed is kept as
  * a card's state: nothing shows as done until `actions.resolve` answers. Every outcome reloads the transcript and
- * the pending proposals the nav count reads. State is kept per conversation, so switching target does not lose a
- * decision that is still in flight.
+ * the pending proposals the nav count reads; an executed action or an unknown outcome reloads every list, so
+ * Repositories and the task lists show what the daemon now holds. State is kept per conversation, so switching
+ * target does not lose a decision that is still in flight.
  */
 import { useRef, useState } from "react";
 import { asDaemonError, type DaemonError } from "../../../daemon/errors";
@@ -72,6 +73,8 @@ export function useActionDecisions(options: {
   ): Promise<void> => {
     if (sending.current.has(proposal.id)) return;
     sending.current.add(proposal.id);
+    // An executed action, or one whose outcome is unknown, may have changed more than the pending list.
+    let changedMore = false;
     update(scope, (value) => ({
       ...value,
       inFlight: withFlight(value.inFlight, proposal.id, true),
@@ -82,7 +85,10 @@ export function useActionDecisions(options: {
       if (receipt.proposal !== null) {
         const confirmed = receipt.proposal;
         update(scope, (value) => ({ ...value, confirmed: withEntry(value.confirmed, proposal.id, confirmed) }));
-        if (confirmed.state === "executed") reloadWorkstreams();
+        if (confirmed.state === "executed") {
+          changedMore = true;
+          reloadWorkstreams();
+        }
         announce(outcomeAnnouncement(confirmed, parent, names));
       } else if (receipt.notice !== null) {
         const notice = receipt.notice;
@@ -92,13 +98,16 @@ export function useActionDecisions(options: {
     } catch (thrown) {
       // The card shows this failure as an alert beside its buttons; it is not also written to the status line.
       const error = asDaemonError(thrown);
+      changedMore = true;
       update(scope, (value) => ({ ...value, errors: withEntry(value.errors, proposal.id, error) }));
     } finally {
       sending.current.delete(proposal.id);
       update(scope, (value) => ({ ...value, inFlight: withFlight(value.inFlight, proposal.id, false) }));
       reload();
       // Whatever the outcome, the pending list the nav count reads may have changed (also after an error that left it unknown).
-      void data.refreshProposals();
+      // An action that ran (a registered repository, a started task) writes no stream event of its own, so every
+      // list is read again: Repositories must show what the daemon now holds, not what it held before the decision.
+      void (changedMore ? data.refreshAll() : data.refreshProposals());
     }
   };
 

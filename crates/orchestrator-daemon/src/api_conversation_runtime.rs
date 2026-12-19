@@ -122,6 +122,8 @@ pub(crate) struct WakeBrief {
     /// The open items a global check is shown, one line each, oldest first. Empty for every other
     /// turn. They are read when the turn starts, so the model acts on the state it is shown.
     pub open_items: Vec<String>,
+    /// The original request and its steers, even when the history no longer holds them.
+    pub waiting_request: Option<String>,
 }
 
 /// The one block of agent text a turn is handed, inside its delimiters: a scout report's relay
@@ -234,6 +236,8 @@ pub(crate) enum RuntimeFailure {
     ImagesUnsupported,
     /// The invoked skill does not fit the agent's command line, so nothing launches.
     SkillTooLarge,
+    /// The waiting request does not fit the selected agent's command line.
+    ApprovalPromptTooLarge,
 }
 
 impl RuntimeFailure {
@@ -255,6 +259,7 @@ impl RuntimeFailure {
             Self::ModeUnsupported => PERMISSION_LEVEL_UNSUPPORTED,
             Self::ImagesUnsupported => IMAGES_UNSUPPORTED,
             Self::SkillTooLarge => "skill_too_large",
+            Self::ApprovalPromptTooLarge => "approval_prompt_too_large",
         }
     }
 

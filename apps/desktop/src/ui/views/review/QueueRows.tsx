@@ -157,6 +157,7 @@ function ProposalRow({ item, env }: { item: Extract<QueueItem, { source: "propos
     approver: env.approver,
     deciding,
     names: env.names,
+    projectFolders: env.projectFolders,
   });
   const { heading, subject, phrase } = proposalHeadline(proposal, env.names, item.proposal.scope.kind === "workstream");
   const notice = decisions.notices.get(proposal.id) ?? null;

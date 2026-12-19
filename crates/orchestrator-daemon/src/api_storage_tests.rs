@@ -101,6 +101,35 @@ fn release(api: &DaemonApi, repo: &str, slot: &Path, holder: &str, used_ms: u64)
     api.store.mark_worktree_released(&path, used_ms).unwrap();
 }
 
+#[test]
+fn registration_recovery_looks_up_the_primary_checkout_of_a_treehouse_slot() {
+    let (directory, api) = new_api();
+    let repo = repository_project(&api, directory.path());
+    let slot = lease(&api, &repo, "registration");
+    let path = slot.to_str().unwrap();
+    assert_eq!(api.register_repository(path).unwrap(), repo);
+    let effect = super::actions::register_effect(&api, path).unwrap();
+    release(&api, &repo, &slot, "registration", 1);
+    assert_eq!(effect, Some(super::actions::project_code(&repo)));
+}
+
+#[test]
+fn registration_effect_reports_missing_and_non_directory_folders_as_no_effect() {
+    let (directory, api) = new_api();
+    let missing = directory.path().join("gone");
+    let file = directory.path().join("not-a-folder");
+    fs::write(&file, "not a repository").unwrap();
+
+    assert!(matches!(
+        super::actions::register_effect(&api, missing.to_str().unwrap()),
+        Ok(None)
+    ));
+    assert!(matches!(
+        super::actions::register_effect(&api, file.to_str().unwrap()),
+        Ok(None)
+    ));
+}
+
 /// Writes a dependency folder of `bytes` bytes into `slot`.
 fn dependency_folder(slot: &Path, bytes: usize) {
     let folder = slot.join("node_modules").join("pkg");

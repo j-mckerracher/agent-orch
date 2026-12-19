@@ -522,6 +522,48 @@ pub(crate) fn proposal_notice(kind: &str) -> String {
 /// Longest failure detail quoted in an action-failed wake notice, in bytes.
 const ACTION_ERROR_BYTES: usize = 240;
 
+pub(crate) const APPROVAL_NO_LONGER_CURRENT: &str =
+    "Automatic continuation stopped. Check Repositories and any tasks for this request. If work is still needed, send a message to continue.";
+
+/// What an approved card unblocked, as its approval notice names it.
+pub(crate) enum Approved<'a> {
+    /// A repository joined the repository list: its folder name and its code.
+    Repository { name: &'a str, code: &'a str },
+    /// A workstream declared a registered repository: its folder name and its code.
+    Declared { name: &'a str, code: &'a str },
+}
+
+/// The notice after the user approved a card that a request waited on, and it ran (DPES-1106). It
+/// names the repository by folder name and code, never by its path. `resumes` is false when no
+/// turn resumes the request on its own (the mode runs no wake turns, or the turn that proposed
+/// the card read web content): the user is told how to continue rather than left waiting.
+pub(crate) fn action_approved_notice(approved: &Approved<'_>, resumes: bool) -> String {
+    let label = |name: &str, code: &str| {
+        let name = cut(&reason_text(name), LABEL_BYTES);
+        let code = safe_id(code);
+        if name.is_empty() {
+            code
+        } else {
+            format!("“{name}” ({code})")
+        }
+    };
+    let what = match approved {
+        Approved::Repository { name, code } => {
+            format!("You approved adding the repository {}.", label(name, code))
+        }
+        Approved::Declared { name, code } => format!(
+            "You approved declaring the repository {} on this workstream.",
+            label(name, code)
+        ),
+    };
+    let next = if resumes {
+        "MCAO queued an automatic reply to your original request."
+    } else {
+        "Nothing resumes on its own: send a message to continue the request that waited on it."
+    };
+    format!("{what} {next}")
+}
+
 /// The notice that wakes an orchestrator when an action it proposed failed. The error detail is
 /// sanitized, redacted, put on one line and cut so the notice stays under the 512-byte limit.
 pub(crate) fn action_failed_notice(

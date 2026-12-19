@@ -57,6 +57,30 @@ function renderCard(over: Partial<ActionCardProps> = {}) {
   return { onDecide, onDeclareRepository };
 }
 
+describe("ActionCard for a registration", () => {
+  const registration = {
+    ...waitingRetry(),
+    kind: "project.register",
+    state: "executed",
+    params: { path: "/work/alpha" },
+    target: { registered: true, projectName: "alpha" },
+    resultRef: "p-3fa9c1d2",
+    cardReasonCode: undefined,
+    undeclaredRepository: undefined,
+  };
+
+  it("does not show Added before projects.list confirms the repository", () => {
+    renderCard({ proposal: registration, projectFolders: new Map() });
+    expect(screen.getByRole("article")).not.toHaveTextContent("Added");
+    expect(screen.getByRole("article")).toHaveTextContent("Repositories");
+  });
+
+  it("shows the folder from projects.list for a card with no display metadata", () => {
+    renderCard({ proposal: { ...registration, target: null, params: {} } });
+    expect(screen.getByRole("article")).toHaveTextContent("Added the repository “alpha”.");
+  });
+});
+
 describe("ActionCard for a repository its workstream does not declare", () => {
   it("names the repository and the workstream, warns with the reason, and keeps Approve and Declare repository on", () => {
     renderCard();

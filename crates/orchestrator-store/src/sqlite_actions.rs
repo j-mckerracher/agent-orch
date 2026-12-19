@@ -375,6 +375,51 @@ impl SqliteStore {
         })
     }
 
+    /// Executions awaiting the approval scan. A tool can propose a card during a turn. Wait
+    /// until it ends, since further web reads and steers can still change the turn.
+    pub fn unwoken_executed_proposals(
+        &self,
+        limit: usize,
+    ) -> Result<Vec<ActionProposal>, StoreError> {
+        let limit = i64::try_from(limit).unwrap_or(i64::MAX);
+        self.call_read(move |pool| async move {
+            let rows = sqlx::query(concat!(
+                "SELECT ",
+                proposal_columns!(),
+                " FROM action_proposals p WHERE state = 'executed' AND approval_woken = 0 \
+                 AND EXISTS (SELECT 1 FROM conversation_turns t \
+                             WHERE t.id = p.turn_id AND t.state <> 'running') \
+                 ORDER BY created_at, rowid LIMIT ?"
+            ))
+            .bind(limit)
+            .fetch_all(&pool)
+            .await?;
+            rows.into_iter().map(decode_proposal).collect()
+        })
+    }
+
+    /// An in-turn approval may let the proposing turn start the task itself. A task
+    /// on another repository, or from another turn, does not consume this handoff.
+    pub fn turn_started_task_in(
+        &self,
+        turn_id: &str,
+        project_id: &str,
+    ) -> Result<bool, StoreError> {
+        let turn_id = turn_id.to_owned();
+        let project_id = project_id.to_owned();
+        self.call_read(move |pool| async move {
+            Ok(sqlx::query_scalar(
+                "SELECT EXISTS (SELECT 1 FROM action_proposals p JOIN tasks t ON t.id = p.result_ref \
+                 WHERE p.turn_id = ? AND p.kind = 'task.propose' AND p.state = 'executed' \
+                 AND t.project_id = ?)",
+            )
+            .bind(turn_id)
+            .bind(project_id)
+            .fetch_one(&pool)
+            .await?)
+        })
+    }
+
     /// One proposal by id, or `None` when no such proposal exists.
     pub fn action_proposal(&self, id: &str) -> Result<Option<ActionProposal>, StoreError> {
         let id = id.to_owned();

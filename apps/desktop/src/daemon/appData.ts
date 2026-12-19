@@ -185,6 +185,7 @@ export class AppData extends Store<AppDataSnapshot> {
   private readonly timelineLoads = new Map<string, number>();
   private readonly outputLoads = new Map<string, number>();
   private proposalsLoads = 0;
+  private projectsLoads = 0;
   private holdsLoads = 0;
   private questionsLoads = 0;
   constructor(
@@ -210,6 +211,9 @@ export class AppData extends Store<AppDataSnapshot> {
     this.tracker = options.tracker ?? new IdempotencyTracker();
     this.detach.push(
       connection.onConnected(() => {
+        // A new daemon may have a different store. Reject replies and registration evidence from the old one.
+        this.projectsLoads++;
+        this.update({ projects: idle() });
         void this.refreshAll();
         void this.reloadTimelines();
       }),
@@ -246,7 +250,7 @@ export class AppData extends Store<AppDataSnapshot> {
       do {
         this.dirty = false;
         await Promise.all([
-          this.load("projects", (api) => api.projectsList()),
+          this.loadProjects(),
           this.loadTasks(),
           this.load("sessions", (api) => api.sessionsList(null)),
           this.load("approvals", (api) => api.approvalsList()),
@@ -286,10 +290,10 @@ export class AppData extends Store<AppDataSnapshot> {
     await this.load("approvals", (api) => api.approvalsList());
   }
 
-  /** Reads the pending proposed actions again. While disconnected nothing is sent; the next connect reads them. */
+  /** A repository card may be proposed and decided between polls, without a task event. */
   async refreshProposals(): Promise<void> {
     if (this.connection.getSnapshot().status !== "connected") return;
-    await this.loadProposals();
+    await Promise.all([this.loadProposals(), this.loadProjects()]);
   }
 
   /** Reads the holds in force again. While disconnected nothing is sent; the next connect reads them. */
@@ -361,7 +365,22 @@ export class AppData extends Store<AppDataSnapshot> {
     }
   }
 
-  private async load<K extends "projects" | "tasks" | "sessions" | "approvals">(
+  /** Keep ready data during a background read, but show loading on a first read or a retry after an error. */
+  private async loadProjects(): Promise<void> {
+    const generation = ++this.projectsLoads;
+    const previous = this.getSnapshot().projects;
+    if (previous.status === "idle" || previous.status === "error") {
+      this.update({ projects: { status: "loading", data: previous.data, error: null } });
+    }
+    try {
+      const data = await this.connection.api().projectsList();
+      if (generation === this.projectsLoads) this.update({ projects: { status: "ready", data, error: null } });
+    } catch (error) {
+      if (generation === this.projectsLoads) this.update({ projects: { status: "error", data: previous.data, error: asDaemonError(error) } });
+    }
+  }
+
+  private async load<K extends "tasks" | "sessions" | "approvals">(
     key: K,
     fetcher: (api: ReturnType<ConnectionManager["api"]>) => Promise<NonNullable<AppDataSnapshot[K]["data"]>>,
   ): Promise<void> {

@@ -81,6 +81,7 @@ export function mapProposal(wire: ActionProposalWire): ActionProposal {
           requestWork: wire.target.request_work,
           requestAnswered: wire.target.request_answered,
           repositoryNames: wire.target.repository_names,
+          registered: wire.target.registered,
         }
       : null,
     updatedAt: wire.updated_at,

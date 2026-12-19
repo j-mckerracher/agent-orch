@@ -1185,10 +1185,8 @@ impl DaemonApi {
         )
     }
 
-    /// Registers the git repository at `path` (or restores it when removed) and returns its root.
-    /// It does not take the idempotency gate: the caller holds it (`register_project`, or the
-    /// approval of a `project.register` card, which holds it while it runs the action).
-    pub(super) fn register_repository(&self, path: &str) -> Result<String, RpcError> {
+    /// Registration and interrupted execution recovery must use the same project id.
+    fn registration_root(path: &str) -> Result<String, RpcError> {
         let requested = Path::new(path);
         if !requested.is_absolute() {
             return Err(RpcError::InvalidParams);
@@ -1207,7 +1205,14 @@ impl DaemonApi {
             }
             other => map_git_error(other),
         })?;
-        let root = main.display().to_string();
+        Ok(main.display().to_string())
+    }
+
+    /// Registers the git repository at `path` (or restores it when removed) and returns its root.
+    /// It does not take the idempotency gate: the caller holds it (`register_project`, or the
+    /// approval of a `project.register` card, which holds it while it runs the action).
+    pub(super) fn register_repository(&self, path: &str) -> Result<String, RpcError> {
+        let root = Self::registration_root(path)?;
         match self.store.get_project(&root) {
             // Registering a removed project again is the undo of `project.remove`.
             Ok(project) if project.root_path == root => {

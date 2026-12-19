@@ -800,6 +800,42 @@ fn git_repository(directory: &std::path::Path) {
 }
 
 #[test]
+fn a_registration_claim_survives_a_restart_on_either_side_of_the_project_write() {
+    for written in [false, true] {
+        let directory = tempfile::tempdir().unwrap();
+        let repository = directory.path().join("new repository");
+        std::fs::create_dir(&repository).unwrap();
+        git_repository(&repository);
+        let path = repository.to_str().unwrap();
+        let card = {
+            let api = DaemonApi::new(directory.path()).unwrap();
+            let card = propose(&api, "register", &register_action(path)).remove(0);
+            api.store.approve_action_proposal(&card, "user").unwrap();
+            super::actions_task_tests::stop_after_effect(
+                &api,
+                "projects.register",
+                &idempotency::stable_id("action", &card),
+                &json!({"path": path}),
+                || {
+                    if written {
+                        api.register_repository(path).unwrap();
+                    }
+                },
+            );
+            card
+        };
+        for _ in 0..2 {
+            let api = DaemonApi::new(directory.path()).unwrap();
+            let settled = proposal(&api, &card);
+            assert_eq!(settled.state, ProposalState::Executed, "written: {written}");
+            let projects = api.store.list_projects().unwrap();
+            assert_eq!(projects.len(), 1);
+            assert_eq!(settled.result_ref, Some(project_code(&projects[0].id)));
+        }
+    }
+}
+
+#[test]
 fn approving_a_project_register_registers_a_repository_and_refuses_a_plain_folder() {
     let (directory, api) = new_api();
     let repository = directory.path().join("repo");

@@ -57,6 +57,16 @@ Two caps bound those resumes: a failing check resumes the worker at most three t
 
 The wake scheduler ticks every two seconds to turn task events, coordinator reports, and periodic checks into wake turns. Beyond running-work checks, Global runs an open-work heartbeat every 15 minutes (configurable) while any task, proposal, question, routed request, or pull request needs attention, and every 60 minutes (configurable) when idle. Each wake runs at the conversation's stored composer selection (`conversations.set_composer`) with the user's standing authority, while recording actor `wake` on proposal approvals and `wake_turn` on created tasks so wake actions remain auditable. Rate caps, `work_paused`, monitoring mode Off, the load gate, `UserWord` cards, and the web-content guard still bound every wake.
 
+### When a request waits for repository approval
+
+Approving `project.register` lets MCAO add the folder you reviewed. The desktop shows **Added** only after the action ran and the daemon's repository list confirms the folder. If the daemon reports the repository is absent, the card says **Not listed**. If the desktop cannot confirm the folder, it says **Registration unconfirmed**. Registration does not mean a worker started or a change passed verification.
+
+Once the approved registration or workstream declaration (`workstream.add_repository`) runs, the daemon records one `action_approved` wake for the proposing conversation. It waits for the proposing turn to end and checks that the repository is still available. If the turn already started the task there, no extra wake is needed. Approving a task directly starts no extra wake either.
+
+The orchestrator gets your original request and steering messages even if they have left recent chat history. It should delegate only the remaining work or ask for clarification. You do not need to repeat the request. Existing permissions, checks and budgets still apply.
+
+The daemon picks up unfinished approvals and pending wakes after a restart. It does not replay registrations completed before the upgrade. A work pause, a spent wake budget or an unavailable agent delays the reply. A failed or empty reply gets one retry if repeating the turn is safe. Stopping a continuation prevents an automatic retry. If monitoring is off, the request has multiple possible origins, the original turn read untrusted content or the daemon cannot safely retry, the conversation tells you what to check or how to continue.
+
 ## Provider access
 
 MCAO makes no direct calls to a model provider and has no credential store. The agent CLIs talk to their own providers with your own sign-in.

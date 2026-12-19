@@ -32,7 +32,7 @@ use orchestrator_store::{
 use super::authority::{is_autonomous_actor, WAKE_AUTONOMOUS_ACTOR};
 use super::knowledge::knowledge_owner;
 use super::project_root::{root_denial, task_root_detail, unusable_root_detail, ProjectRoots};
-use super::projects_defaults::{envelope_for, grant_denial};
+use super::projects_defaults::{envelope_for, grant_denial, listed_project_for_code};
 use super::workstream_plan::{
     replacement_task_id, CombineTasksParams, ReassignTaskParams, RemoveTaskParams,
     SetTaskPolicyParams, SplitTaskParams,
@@ -44,7 +44,7 @@ use super::workstreams::{
 use super::*;
 
 /// Event actor of every 1c transition: the approver the audit trail records.
-const APPROVER: &str = "user";
+pub(super) const APPROVER: &str = "user";
 /// Most proposals one `conversations.get` page lists, and the most bytes they take.
 const PROPOSAL_PAGE: usize = 100;
 const PROPOSAL_BYTES: usize = 256 * 1024;
@@ -1683,24 +1683,48 @@ fn find_task(api: &DaemonApi, task_id: &str) -> Result<Option<TaskRecord>, Actio
     }
 }
 
-/// A cancel's effect is in place when the task is cancelled, or when its owner has a
-/// cancellation request open. The task itself stops later, when the owner confirms.
-/// Whether the repository at `path` is already registered and not removed: the project's code.
-/// `projects.register` has no idempotency key, so a rerun finds the project it made here.
-fn register_effect(api: &DaemonApi, path: &str) -> Result<Option<String>, ActionError> {
-    let Ok(repository) = Repository::new(std::path::Path::new(path)) else {
-        return Ok(None);
-    };
-    let root = repository.path().display().to_string();
-    let registered =
-        matches!(api.store.get_project(&root), Ok(project) if project.root_path == root);
-    let archived = api
-        .store
-        .project_is_archived(&root)
-        .map_err(ActionError::from)?;
-    Ok((registered && !archived).then(|| project_code(&root)))
+/// Whether `path` is missing or is not a directory. Other metadata failures do not
+/// decide the result; Git or a later store check preserves their own error behavior.
+fn registration_path_state(path: &str) -> bool {
+    match std::fs::metadata(path) {
+        Ok(metadata) => !metadata.is_dir(),
+        Err(error) => matches!(
+            error.kind(),
+            std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+        ),
+    }
 }
 
+/// Whether the repository at `path` is already registered and not removed: the project's code.
+pub(super) fn register_effect(api: &DaemonApi, path: &str) -> Result<Option<String>, ActionError> {
+    if registration_path_state(path) {
+        return Ok(None);
+    }
+    let root = match DaemonApi::registration_root(path) {
+        Ok(root) => root,
+        Err(RpcError::InvalidParams | RpcError::InvalidParamsDetail(_)) => return Ok(None),
+        Err(error) => {
+            // Git can race with removal after the first metadata check. Recheck only
+            // for a missing/non-directory path; otherwise preserve the Git error.
+            if registration_path_state(path) {
+                return Ok(None);
+            }
+            return Err(ActionError::Rpc(error));
+        }
+    };
+    // A claim may have committed before the project write. Only a missing row is
+    // evidence that it is safe to repeat the write. Other store errors must retry.
+    match api.store.get_project(&root) {
+        Ok(project) if project.root_path == root => {
+            Ok((!api.store.project_is_archived(&root)?).then(|| project_code(&root)))
+        }
+        Ok(_) | Err(StoreError::RecordNotFound { .. }) => Ok(None),
+        Err(error) => Err(error.into()),
+    }
+}
+
+/// A cancel's effect is in place when the task is cancelled, or when its owner has a
+/// cancellation request open. The task itself stops later, when the owner confirms.
 fn cancel_effect(api: &DaemonApi, task_id: &str) -> Result<Option<String>, ActionError> {
     let Some(task) = find_task(api, task_id)? else {
         return Ok(None);
@@ -3412,6 +3436,27 @@ impl DaemonApi {
         })
     }
 
+    /// What a card that adds a repository shows (DPES-1106, P02 pair 3): the folder name of the
+    /// project it registered once it ran, else of the folder it asks to add, so a receipt never
+    /// names nothing. Once it ran, `registered` says whether that repository is in the repository
+    /// list now, so the card cannot claim a repository that Repositories does not show.
+    fn register_target(&self, proposal: &ActionProposal, path: &str) -> Value {
+        let mut target = json!({"project_name": project_name(path)});
+        if let (ProposalState::Executed, Some(code)) = (proposal.state, &proposal.result_ref) {
+            match listed_project_for_code(&self.store, code) {
+                Ok(Some(id)) => {
+                    target["project_name"] = json!(project_name(&id));
+                    target["registered"] = json!(true);
+                }
+                Ok(None) => target["registered"] = json!(false),
+                Err(error) => {
+                    internal("actions", &error);
+                }
+            }
+        }
+        target
+    }
+
     /// What a repository card shows: the folder name of the project it names, never its path.
     fn repository_target(&self, code: &str) -> Value {
         match self.resolve_project(code) {
@@ -3644,6 +3689,9 @@ impl DaemonApi {
                 });
             }
             Action::ProjectRemove(remove) => return self.remove_target(&remove.project),
+            Action::ProjectRegister(register) => {
+                return self.register_target(proposal, &register.path)
+            }
             Action::WorkstreamAddRepository(add) => return self.repository_target(&add.project),
             Action::KnowledgeSet(SetKnowledge {
                 project: Some(project),

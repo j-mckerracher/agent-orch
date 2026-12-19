@@ -33,6 +33,9 @@ use super::*;
 #[path = "wake_model_tests.rs"]
 mod model;
 
+#[path = "wake_approval_tests.rs"]
+mod approval;
+
 const MINUTE: u64 = 60_000;
 /// Slack past a whole interval: a session's start is the database clock cut to the second.
 const SLACK: u64 = 2_000;

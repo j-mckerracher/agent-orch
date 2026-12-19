@@ -640,6 +640,22 @@ fn a_repeated_request_links_the_turn_to_the_card_it_matched() {
         Some(cards[0].id.as_str())
     );
     assert_eq!(outcomes[0].disposition, ActionDisposition::PendingApproval);
+
+    store.approve_action_proposal(&cards[0].id, "user").unwrap();
+    store
+        .record_action_outcome(
+            &cards[0].id,
+            ActionOutcome::Executed {
+                result_ref: "workstream-alpha",
+            },
+            "user",
+        )
+        .unwrap();
+    assert_eq!(
+        store.approval_request_turn(&cards[0].id).unwrap(),
+        None,
+        "one card shared by multiple requesting turns is ambiguous"
+    );
 }
 
 #[test]
@@ -1251,6 +1267,7 @@ fn migration_0038_applies_to_a_0037_database_with_proposals_and_keeps_them() {
             "action_proposals_grant_untried",
             "action_proposals_one_pending_digest",
             "action_proposals_pending_subject",
+            "action_proposals_unwoken_executed",
             // Added by 0141 for action-failure wake scans.
             "action_proposals_unwoken_failed",
         ]

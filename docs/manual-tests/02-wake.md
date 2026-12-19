@@ -1,6 +1,6 @@
 # 02 Wake: the Global Orchestrator wakes to check on its agents
 
-Setup: [00-setup.md](00-setup.md). Wake events are listed in setup section 8d. Run these tests with **Let the orchestrator act on its own** off (setup section 6, step 5), so "approve the task" means a click on **Approve**.
+Setup: [00-setup.md](00-setup.md). Wake events are listed in setup section 8d. Except for TC-W-19, run these tests with **Let the orchestrator act on its own** off (setup section 6, step 5), so "approve the task" means a click on **Approve**.
 
 Before TC-W-01, create a second target. In **Global orchestrator**, send `Propose exactly one action and nothing else: workstream.create with title "Second target", summary "Second target for the manual tests" and ref "second".` Approve the card if the switch is off. The picker then lists `Second target orchestrator`. It gives you a second target to stay on while you wait.
 
@@ -325,3 +325,34 @@ Repeat with the writing task message, so the task changes a file and its deliver
 - Step 3: a notice reads "Report from task `<task id>` is ready; automatic relay failed. Open the task to read it." Under it reads "The automatic reply failed." The notice has an **Open task** link.
 - Step 2: the **Global orchestrator** entry has the badge "1 update".
 - Only two wake turns ran for this report.
+
+## TC-W-19 Approving a repository resumes the request that waited on it
+
+**Source:** `docs/how-it-works.md` "Automatic wakes and heartbeats"; `crates/orchestrator-daemon/src/wake.rs` (`approval_scan`); `crates/orchestrator-daemon/src/wake_approval_tests.rs`.
+**Real agent:** Sonnet (alias), medium, for the chat turns and the task. Cost: medium.
+**Preconditions:** Mode **On**. `other-project` is not registered. Turn on **Let the orchestrator act on its own** in the isolated test instance. Registration still requires approval in **Review**.
+
+1. Replace `$HOME` with the absolute path to the test home and send the following to **Global orchestrator**:
+
+   ```text
+   In the repository at $HOME/agent-orch-manual-test/projects/other-project, add the line 'Manual test line.' at the end of README.md. Leave one local candidate for review. Change no other file and do not publish anything.
+   ```
+
+2. Wait for the reply. Read the card it shows.
+3. Open **Review**. Confirm the exact `other-project` path before clicking **Approve**. Send nothing else.
+4. Return to **Workspace** and read the card. Open **Repositories**.
+5. Open **Global orchestrator** and wait up to 5 minutes. Read the notice and the reply.
+6. Open **Local agents**.
+
+**Expected:**
+
+- Step 2: the card reads "Proposed: Add a repository" and shows the folder path.
+- Step 4: the card reads `Added the repository “other-project”.` The name is never empty. **Repositories** lists `other-project` without a reload.
+- Step 5: the notice names `other-project` and its project code. It reads `MCAO queued an automatic reply to your original request.` The reply proposes the task without another user message.
+- Step 6: **Local agents** shows exactly one task for `other-project`. Check its objective, candidate and verification separately. The registration card proves none of them.
+
+**Recovery:** On a fresh run, restart the daemon after registration but before the automatic reply. Expect the same single task and a named receipt. If replay is unsafe or both automatic attempts fail, record the notice with its next step. Do not send another message to make the test pass.
+
+**Model-dependent:** if the orchestrator proposes a task without the "Change no other file" limit, or asks a question instead, count a miss and keep the transcript.
+
+**Reset:** discard the test task, remove `other-project` in **Repositories** and restore the original **Agent Permissions** setting.

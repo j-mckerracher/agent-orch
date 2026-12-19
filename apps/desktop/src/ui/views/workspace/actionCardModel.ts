@@ -4,8 +4,11 @@
  * guesses an outcome.
  */
 import { APPROVER_REQUIRED_NOTICE, presentError, type DaemonError } from "../../../daemon/errors";
+import type { ProjectRow } from "../../../daemon/types";
 import type { ActionProposal, QuestionItem, UndeclaredRepository } from "../../../sources/surfaces/types";
 import { parseInstant } from "../../../sources/surfaces/instant";
+import { basename } from "../../format";
+import { isWorktreeProject, repositoryPathProblem } from "../../repositoryPath";
 import type { Tone } from "../../theme";
 import { formatHoldDay } from "../review/holdDates";
 import { agoText, checkLine, mergeMethodText, mergeVerdict, plainRemote, shortSha } from "../review/pullsModel";
@@ -416,6 +419,7 @@ export interface ViewContext {
   /** True while this card's decision is in flight. */
   deciding: boolean;
   names: WorkstreamNames;
+  projectFolders?: ProjectFolders;
 }
 
 export interface Control {
@@ -570,6 +574,8 @@ function subjectOf(p: ActionProposal, names: WorkstreamNames): string {
   }
   if (p.kind === "decision.answer" || p.kind === "decision.escalate") return text(p.params.question_id);
   if (p.kind === "project.remove") return shorten(p.target?.projectName || text(p.params.project));
+  // The daemon names the registered folder; a card from an older daemon still has the folder it asked to add.
+  if (p.kind === "project.register") return shorten(text(p.target?.projectName).trim() || basename(text(p.params.path)).trim());
   if (p.kind === "workstream.add_repository" || p.kind === "workstream.remove_repository") return shorten(p.target?.projectName || text(p.params.project));
   if (p.kind === "memory.set" || KNOWLEDGE_KINDS.includes(p.kind)) return shorten(text(p.params.key));
   if (p.kind === "coordinator.route") {
@@ -686,6 +692,8 @@ export function briefOf(p: ActionProposal): { why: string | null; approve: strin
 /** The later of the transcript's record and the daemon's answer to a decision, by `updatedAt`. */
 export function newerRecord(listed: ActionProposal, confirmed: ActionProposal | undefined): ActionProposal {
   if (confirmed === undefined) return listed;
+  // The daemon recomputes the target on each read. Removing a repository does not edit the original proposal.
+  if (confirmed.state === listed.state && confirmed.updatedAt === listed.updatedAt) return listed;
   return parseInstant(confirmed.updatedAt) >= parseInstant(listed.updatedAt) ? confirmed : listed;
 }
 
@@ -1104,11 +1112,19 @@ export function failureText(p: ActionProposal): string {
   return code === null ? "The action failed." : `The action failed (${code}).`;
 }
 
-/** Each project's full folder by its `p-xxxxxxxx` code. Only rows that carry a code are listed, so an older daemon gives none. */
+/** Visible repository folders by unambiguous `p-xxxxxxxx` code. An older daemon may send no codes. */
 export type ProjectFolders = ReadonlyMap<string, string>;
 
-export function projectFoldersOf(rows: readonly { id: string; code?: string }[]): ProjectFolders {
-  return new Map(rows.flatMap((row) => (row.code ? [[row.code, row.id] as const] : [])));
+export function projectFoldersOf(rows: readonly ProjectRow[]): ProjectFolders {
+  const folders = new Map<string, string>();
+  const seen = new Set<string>();
+  for (const row of rows) {
+    if (!row.code || row.archived || isWorktreeProject(row)) continue;
+    if (seen.has(row.code)) folders.delete(row.code);
+    else folders.set(row.code, row.id);
+    seen.add(row.code);
+  }
+  return folders;
 }
 
 /** The full folder of the project a proposal names, shown in its Details. Null when no row carries that project's code. */
@@ -1272,8 +1288,6 @@ function executedText(p: ActionProposal, names: WorkstreamNames): string {
       return `Sent the message to the waiting worker of “${subjectOf(p, names)}”. It continues with it.`;
     case "project.remove":
       return `Removed repository “${subjectOf(p, names)}”. Its tasks stay in history.`;
-    case "project.register":
-      return `Added the repository “${subjectOf(p, names)}”.`;
     case "task.archive":
       return `Archived the task “${subjectOf(p, names)}”. It leaves the task lists.`;
     case "task.discard":
@@ -1413,6 +1427,25 @@ export function viewOf(p: ActionProposal, parent: ActionProposal | null, ctx: Vi
         },
       );
     case "executed": {
+      if (p.kind === "project.register") {
+        const folder = ctx.connected && p.resultRef && /^p-[0-9a-f]{8}$/.test(p.resultRef)
+          ? ctx.projectFolders?.get(p.resultRef)
+          : undefined;
+        if (p.target?.registered === false && folder === undefined) {
+          return closedView(state, { tone: "neutral", text: "Not listed" }, {
+            tone: "neutral", text: "This repository is not in Repositories.",
+          });
+        }
+        const name = folder && repositoryPathProblem(folder) === null && basename(folder).trim();
+        if (!name || /^[\\/]+$/.test(name)) {
+          return closedView(state, { tone: "warn", text: "Registration unconfirmed" }, {
+            tone: "warn", text: "Cannot confirm the registration. Check Repositories.",
+          });
+        }
+        return closedView(state, { tone: "ok", text: "Added" }, {
+          tone: "ok", text: `Added the repository “${shorten(name)}”.`,
+        });
+      }
       // A bulk cancel that cancelled nothing must not read as "Cancellations requested". Skipped tasks warn in the message.
       const cancel = p.kind === "task.cancel_open" ? cancelCountsOf(p.resultRef) : null;
       const pill: CardView["pill"] =
@@ -1462,6 +1495,9 @@ export function viewOf(p: ActionProposal, parent: ActionProposal | null, ctx: Vi
 
 /** What the polite region says once the daemon has answered a decision. */
 export function outcomeAnnouncement(p: ActionProposal, parent: ActionProposal | null, names: WorkstreamNames): string {
+  if (p.kind === "project.register" && p.state === "executed" && p.target?.registered !== false) {
+    return "Registration approved. Checking Repositories.";
+  }
   const phrase = actionPhrase(p, names);
   // A task's words can already end in a full stop or an ellipsis.
   const sentence = /[.…]$/.test(phrase) ? phrase : `${phrase}.`;

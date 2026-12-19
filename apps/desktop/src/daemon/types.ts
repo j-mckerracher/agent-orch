@@ -1277,6 +1277,8 @@ export interface ProposalTargetWire {
   request_answered?: boolean;
   /** Present only on a `workstream.create` card that declares repositories: each one's folder name, in the order of the card's `repositories` codes. */
   repository_names?: string[] | null;
+  /** Present only on a `project.register` card: whether the repository it names is in the repository list now. */
+  registered?: boolean;
 }
 
 /** A repository a pending proposal touches that its target workstream does not declare. The card offers to declare it. */

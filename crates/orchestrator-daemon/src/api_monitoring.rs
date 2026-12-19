@@ -273,6 +273,15 @@ pub(super) fn wake_record_wire(record: &WakeRecord) -> Value {
     // An outcome that a quiet reply did not answer always notifies: its notice is the only word
     // the user gets about it. A quiet check, a heartbeat that found nothing changed, never does.
     let quiet_check = record.kind == WakeKind::WorkCheck && record.state == WakeState::Noticed;
+    let notice = match (record.kind, record.state) {
+        (WakeKind::ActionApproved, WakeState::Skipped) => {
+            "The approved action ran but the automatic continuation was skipped. Open the conversation and send a message to continue."
+        }
+        (WakeKind::ActionApproved, WakeState::Noticed) if record.needs_model => {
+            super::wake_events::APPROVAL_NO_LONGER_CURRENT
+        }
+        _ => &record.notice,
+    };
     let notify = !quiet_check
         && (matches!(
             record.state,
@@ -286,7 +295,7 @@ pub(super) fn wake_record_wire(record: &WakeRecord) -> Value {
         "id": record.id,
         "event": record.kind.as_str(),
         "subject": record.subject,
-        "notice": record.notice,
+        "notice": notice,
         "state": record.state.as_str(),
         "outcome": record.outcome.map(WakeOutcome::as_str),
         "skip_reason": record.skip_reason.map(|reason| reason.as_str()),

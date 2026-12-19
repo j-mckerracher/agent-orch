@@ -178,7 +178,7 @@ export function ReviewQueue({ client, session, projectId }: { client: ReviewClie
     names: directory.names,
     parents: directory.parents,
     parentOf: (proposal) => proposalItems.find((other) => other.proposal.id === proposal.dependsOn)?.proposal ?? null,
-    projectFolders: projectFoldersOf(registered.data ?? []),
+    projectFolders: projectFoldersOf(registered.status === "ready" ? registered.data ?? [] : []),
     canDecide: !live || (gate.can("orchestrator_actions") && gate.connection.approver),
     connected: !live || gate.connected,
     approver: !live || gate.connection.approver,

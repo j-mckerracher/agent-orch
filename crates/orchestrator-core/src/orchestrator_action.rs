@@ -489,6 +489,55 @@ impl ActionKind {
         }
     }
 
+    /// Whether a card of this kind, once the user approves it and it runs, unblocks a request that
+    /// waited on it, so its orchestrator is woken to resume that request (DPES-1106). Adding a
+    /// repository is a prerequisite the user grants, not the work itself: the request that needed it
+    /// continues without a second prompt. Every other kind is the work, or ends it. The match has
+    /// no wildcard, so a new kind must be classed here.
+    pub const fn resumes_on_approval(self) -> bool {
+        match self {
+            Self::ProjectRegister | Self::WorkstreamAddRepository => true,
+            Self::WorkstreamCreate
+            | Self::WorkstreamUpdate
+            | Self::ObjectiveAdd
+            | Self::ObjectiveRevise
+            | Self::TaskPropose
+            | Self::TaskCancel
+            | Self::TaskRetry
+            | Self::WorkstreamLinkTask
+            | Self::TaskRevise
+            | Self::DeliveryMerge
+            | Self::ProjectRemove
+            | Self::TaskArchive
+            | Self::TaskDiscard
+            | Self::MemoryRemove
+            | Self::WorkstreamUnlinkTask
+            | Self::WorkstreamPrioritize
+            | Self::DecisionHold
+            | Self::DecisionAsk
+            | Self::DecisionAnswer
+            | Self::DecisionEscalate
+            | Self::TaskMessage
+            | Self::MemorySet
+            | Self::KnowledgeSet
+            | Self::KnowledgeRemove
+            | Self::CoordinatorRoute
+            | Self::CoordinatorReport
+            | Self::WorkstreamRemoveRepository
+            | Self::WorkstreamTransferWork
+            | Self::PullRequestStopWatch
+            | Self::TaskCancelOpen
+            | Self::TaskInterrupt
+            | Self::TaskSteer
+            | Self::TaskRecover
+            | Self::WorkstreamSplitTask
+            | Self::WorkstreamCombineTasks
+            | Self::WorkstreamRemoveTask
+            | Self::WorkstreamReassignTask
+            | Self::WorkstreamSetTaskPolicy => false,
+        }
+    }
+
     /// Who may make an action of this kind happen. One match with no wildcard, so a new kind
     /// does not compile until it is classified. [`Action::authority`] narrows one case further.
     ///

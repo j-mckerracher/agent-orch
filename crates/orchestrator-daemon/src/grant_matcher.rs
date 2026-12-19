@@ -75,7 +75,7 @@ impl TryState {
 /// What one pass did.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct MatchReport {
-    /// Grant-approved proposals found approved and run again (a stopped run, or a restart).
+    /// Already approved proposals whose execution the pass finished.
     pub reconciled: usize,
     /// New proposals looked at.
     pub tried: usize,
@@ -191,9 +191,8 @@ impl DaemonApi {
 
     /// One pass at `now_ms`.
     ///
-    /// 1. Runs again every proposal a grant approved and that is still approved: a crash or a
-    ///    store error between the claim and the end of the execution leaves one. The run
-    ///    checks the grant first, so a revoked or expired grant fails it instead.
+    /// 1. Finishes interrupted executions of grant and autonomous approvals, and prerequisites
+    ///    the user already approved. The run still checks for revoked and expired grants.
     /// 2. With no open grant, stops: nothing else is read or written.
     /// 3. Tries each new pending proposal once, oldest first.
     pub(super) fn grant_matcher_tick(&self, now_ms: u64) -> MatchReport {
@@ -208,7 +207,7 @@ impl DaemonApi {
                 return report;
             }
         }
-        self.reconcile_grant_approvals(now_ms, &mut report);
+        self.reconcile_approvals(now_ms, &mut report);
         let grants = match self.store.standing_grants(false, now_ms, GRANT_PAGE) {
             Ok(grants) => grants,
             Err(_) => {
@@ -256,8 +255,7 @@ impl DaemonApi {
         report
     }
 
-    fn reconcile_grant_approvals(&self, now_ms: u64, report: &mut MatchReport) {
-        // Reconcile both grant-approved and autonomous-approved proposals left approved after a crash or pause.
+    fn reconcile_approvals(&self, now_ms: u64, report: &mut MatchReport) {
         let approved = match self.store.approved_action_proposals() {
             Ok(approved) => approved,
             Err(_) => {
@@ -287,13 +285,19 @@ impl DaemonApi {
                     continue;
                 }
             };
-            let approver = self
-                .store
-                .proposal_approver(&current.id)
-                .ok()
-                .flatten()
-                .unwrap_or_default();
-            if !super::authority::is_autonomous_actor(&approver) && !approver.starts_with("grant:")
+            let Ok(Some(approver)) = self.store.proposal_approver(&current.id) else {
+                self.config
+                    .diagnostics
+                    .warn(LOG, "approval_actor_unread", &[]);
+                continue;
+            };
+            // A failed receipt write after a user decision must not require another
+            // click or a restart. Replay the same execution key, never a pending card.
+            let prerequisite =
+                approver == super::actions::APPROVER && current.kind.resumes_on_approval();
+            if !prerequisite
+                && !super::authority::is_autonomous_actor(&approver)
+                && !approver.starts_with("grant:")
             {
                 continue;
             }

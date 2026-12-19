@@ -20,7 +20,7 @@ static MIGRATIONS: Migrator = sqlx::migrate!("./migrations");
 
 /// Every wake kind. The match below has no wildcard, so a new kind does not compile until it is
 /// listed here too.
-const WAKE_KINDS: [WakeKind; 15] = [
+const WAKE_KINDS: [WakeKind; 16] = [
     WakeKind::TaskFailed,
     WakeKind::TaskStalled,
     WakeKind::DeliveryWaiting,
@@ -36,6 +36,7 @@ const WAKE_KINDS: [WakeKind; 15] = [
     WakeKind::RoutedRequest,
     WakeKind::CoordinatorReport,
     WakeKind::ActionFailed,
+    WakeKind::ActionApproved,
 ];
 
 #[allow(dead_code)]
@@ -55,7 +56,8 @@ fn listed(kind: WakeKind) {
         | WakeKind::WorkerBlocked
         | WakeKind::RoutedRequest
         | WakeKind::CoordinatorReport
-        | WakeKind::ActionFailed => {}
+        | WakeKind::ActionFailed
+        | WakeKind::ActionApproved => {}
     }
 }
 
@@ -210,7 +212,7 @@ fn takes_every_kind_and_keeps_every_column(path: &Path) {
     }
     assert!(columns(path, "orchestrator_settings").contains(&"autonomous_actions".to_owned()));
     let proposals = columns(path, "action_proposals");
-    for column in ["denial", "grant_tried"] {
+    for column in ["denial", "grant_tried", "approval_woken"] {
         assert!(proposals.contains(&column.to_owned()), "{column}");
     }
 }

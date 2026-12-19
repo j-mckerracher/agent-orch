@@ -181,7 +181,7 @@ export function seedBinary(): string {
   return process.env.ORCH_SEED_BIN ?? join(dirname(daemonBinary()), "examples", "seed_review");
 }
 
-function git(cwd: string, ...args: string[]): void {
+export function git(cwd: string, ...args: string[]): void {
   execFileSync(
     "git",
     ["-c", "user.name=e2e", "-c", "user.email=e2e@example.invalid", "-c", "commit.gpgsign=false", ...args],
@@ -240,9 +240,15 @@ export function noAgentsEnv(): Record<string, string> {
  * (19.3.0 or later). The fake's own banner names codex, and it reads one version for the whole daemon, which the codex
  * pin in fakeAgentEnv depends on, so only the OMP program carries this banner.
  */
-function fakeOmpProgram(): string {
-  const program = join(workRoot(), "fake-omp");
-  const script = `#!/bin/sh\nif [ "$1" = "--version" ]; then echo "omp/19.4.0"; exit 0; fi\nexec "${fakeAgentBinary()}" "$@"\n`;
+export function fakeOmpProgram(dir = workRoot()): string {
+  const program = join(dir, "fake-omp");
+  const script = `#!/bin/sh
+case "$1" in
+  --version) echo "omp/19.4.0"; exit 0 ;;
+  --help) printf '  %s <value>\\n' --mode --approval-mode --tools --config --model --thinking --session-dir --resume --plan --append-system-prompt; exit 0 ;;
+esac
+exec "${fakeAgentBinary()}" "$@"
+`;
   writeFileSync(program, script, { mode: 0o700 });
   return program;
 }

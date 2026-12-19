@@ -51,7 +51,7 @@ async function connectedHook(resolve: ConversationSource["resolve"]) {
   const wrapper = ({ children }: { children: ReactNode }) => <ServicesProvider services={services}>{children}</ServicesProvider>;
   const reload = vi.fn();
   const hook = renderHook(() => useActionDecisions({ scope: "global", resolve, announce: vi.fn(), reload }), { wrapper });
-  return { fake, hook, reload, before };
+  return { fake, hook, reload, before, services };
 }
 
 describe("useActionDecisions pending list", () => {
@@ -67,5 +67,41 @@ describe("useActionDecisions pending list", () => {
     await act(async () => hook.result.current.decide(pending, "reject", null, new Map()));
     expect(hook.result.current.errors.get(pending.id)?.kind).toBe("timeout");
     await until(() => fake.callsTo("actions.pending").length > before, "another actions.pending");
+  });
+});
+
+describe("useActionDecisions repository list (P02 pair 3)", () => {
+  const ROOT = "/Users/me/code/range-counter";
+  const register: ActionProposal = { ...pending, kind: "project.register", params: { path: ROOT }, target: null };
+  const listed = (services: { data: { getSnapshot(): { projects: { data: Array<{ id: string }> | null } } } }) =>
+    services.data.getSnapshot().projects.data?.some((row) => row.id === ROOT) === true;
+
+  it("an_approved_registration_reads_the_repository_list_again_so_repositories_shows_it", async () => {
+    let daemon: FakeDaemon | null = null;
+    const { fake, hook, services } = await connectedHook(() => {
+      // The daemon writes the project row, then answers the decision. No stream event follows it.
+      daemon!.projects = [...daemon!.projects, { id: ROOT, code: "p-1a2b3c4d" }];
+      return Promise.resolve(answer({ ...register, state: "executed", resultRef: "p-1a2b3c4d" }));
+    });
+    daemon = fake;
+    await until(() => services.data.getSnapshot().projects.status === "ready", "the first projects.list");
+    expect(listed(services)).toBe(false);
+    const before = fake.callsTo("projects.list").length;
+    await act(async () => hook.result.current.decide(register, "approve", null, new Map()));
+    await until(() => fake.callsTo("projects.list").length > before, "another projects.list");
+    await until(() => listed(services), "the added repository in the list");
+  });
+
+  it("a_decision_with_an_unknown_outcome_reads_the_repository_list_again", async () => {
+    let daemon: FakeDaemon | null = null;
+    const { fake, hook, services } = await connectedHook(() => {
+      // The daemon registered the repository, but the answer never reached the app.
+      daemon!.projects = [...daemon!.projects, { id: ROOT, code: "p-1a2b3c4d" }];
+      return Promise.reject(new DaemonError("timeout", "actions.resolve timed out"));
+    });
+    daemon = fake;
+    await until(() => services.data.getSnapshot().projects.status === "ready", "the first projects.list");
+    await act(async () => hook.result.current.decide(register, "approve", null, new Map()));
+    await until(() => listed(services), "the added repository in the list");
   });
 });

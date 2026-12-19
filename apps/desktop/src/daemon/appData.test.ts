@@ -740,6 +740,83 @@ describe("AppData proposals", () => {
     expect(data.getSnapshot().proposals.status).toBe("idle");
   });
 
+  it("reconciles Repositories when another client decides a registration, even after a failed list read", async () => {
+    const fake = new FakeDaemon();
+    const row = { id: "/work/range-counter", code: "p-12345678" };
+    const card = { ...pendingWire("add"), kind: "project.register", params: { path: row.id } };
+    fake.stub("actions.pending", { proposals: [card], more: false });
+    const { connection, data } = setup(fake);
+    connection.start();
+    await until(() => every(data));
+    expect(data.getSnapshot().projects.data).not.toContainEqual(row);
+
+    stubPending(fake, []);
+    fake.projects = [...fake.projects, row];
+    fake.failNext("projects.list", { code: -32603, message: "store busy" });
+    await data.refreshProposals();
+    expect(data.getSnapshot().proposals.data).toEqual([]);
+    expect(data.getSnapshot().projects.status).toBe("error");
+    await data.refreshProposals();
+    expect(data.getSnapshot().projects.data).toContainEqual(row);
+    expect(data.getSnapshot().projects.status).toBe("ready");
+  });
+
+  it("sees registration and removal completed between polls without ever seeing the pending card", async () => {
+    const fake = new FakeDaemon();
+    stubPending(fake, []);
+    const { connection, data } = setup(fake);
+    connection.start();
+    await until(() => every(data));
+    const row = { id: "/work/range-counter", code: "p-12345678" };
+    fake.projects = [row];
+    await data.refreshProposals();
+    expect(data.getSnapshot().projects.data).toEqual([row]);
+    fake.projects = [];
+    await data.refreshProposals();
+    expect(data.getSnapshot().projects.data).toEqual([]);
+  });
+
+  it("does not confirm a registration from the previous daemon while reconnecting", async () => {
+    const fake = new FakeDaemon();
+    const row = { id: "/work/range-counter", code: "p-12345678" };
+    fake.projects = [row];
+    stubPending(fake, []);
+    const { connection, data } = setup(fake);
+    connection.start();
+    await until(() => every(data));
+    expect(data.getSnapshot().projects.data).toEqual([row]);
+
+    fake.projects = [];
+    const connected = new Promise<void>((resolve) => connection.onConnected(resolve));
+    connection.reconnect({ fresh: true });
+    await connected;
+    expect(data.getSnapshot().projects.data).not.toEqual([row]);
+    await until(() => every(data));
+    expect(data.getSnapshot().projects.data).toEqual([]);
+  });
+
+  it("keeps a confirmed registration during a background read and ignores an older response after removal", async () => {
+    const fake = new FakeDaemon();
+    const row = { id: "/work/range-counter", code: "p-12345678" };
+    fake.projects = [row];
+    stubPending(fake, []);
+    const { connection, data } = setup(fake);
+    connection.start();
+    await until(() => every(data));
+    let answer!: (rows: typeof fake.projects) => void;
+    const held = new Promise<typeof fake.projects>((resolve) => { answer = resolve; });
+    const api = connection.api();
+    vi.spyOn(connection, "api").mockReturnValue(api);
+    const read = vi.spyOn(api, "projectsList").mockReturnValueOnce(held).mockResolvedValueOnce([]);
+    const older = data.refreshAll();
+    expect(data.getSnapshot().projects.status).toBe("ready");
+    await data.refreshProposals();
+    expect(read).toHaveBeenCalledTimes(2);
+    answer([row]);
+    await older;
+    expect(data.getSnapshot().projects).toMatchObject({ status: "ready", data: [] });
+  });
+
   it("a_failed_proposals_read_keeps_the_previous_list_and_records_the_error", async () => {
     const fake = new FakeDaemon();
     stubPending(fake);

@@ -1091,6 +1091,7 @@ fn wake_turn(
         routed_request_ids: Vec::new(),
         may_be_quiet: false,
         open_items: Vec::new(),
+        waiting_request: None,
     };
     api.conversations
         .start_wake(target, id, &brief, None, route)

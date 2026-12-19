@@ -77,6 +77,9 @@ pub enum WakeKind {
     CoordinatorReport,
     /// An action proposal failed; a wake turn gives the orchestrator a chance to fix and retry it.
     ActionFailed,
+    /// The user approved a card that a request waited on, such as `project.register`, and it ran.
+    /// A wake turn resumes the request without a second prompt (DPES-1106).
+    ActionApproved,
 }
 
 impl WakeKind {
@@ -97,6 +100,7 @@ impl WakeKind {
             Self::RoutedRequest => "routed_request",
             Self::CoordinatorReport => "coordinator_report",
             Self::ActionFailed => "action_failed",
+            Self::ActionApproved => "action_approved",
         }
     }
 
@@ -117,6 +121,7 @@ impl WakeKind {
             "routed_request" => Some(Self::RoutedRequest),
             "coordinator_report" => Some(Self::CoordinatorReport),
             "action_failed" => Some(Self::ActionFailed),
+            "action_approved" => Some(Self::ActionApproved),
             _ => None,
         }
     }
@@ -137,6 +142,7 @@ impl WakeKind {
                 | Self::RoutedRequest
                 | Self::CoordinatorReport
                 | Self::ActionFailed
+                | Self::ActionApproved
         )
     }
 }
@@ -1132,6 +1138,73 @@ impl SqliteStore {
                     },
                 )
                 .collect())
+        })
+    }
+
+    /// Follow prerequisite and retry turns to one user request. Never pick one of several
+    /// possible requests, or carry authority through a turn that read untrusted content.
+    pub fn approval_request_turn(&self, proposal_id: &str) -> Result<Option<String>, StoreError> {
+        let id = proposal_id.to_owned();
+        self.call_read(move |pool| async move {
+            let mut turns: Vec<String> = sqlx::query_scalar(
+                "WITH RECURSIVE origins(id) AS ( \
+                    SELECT turn_id FROM action_proposals WHERE id = ? AND state = 'executed' \
+                    UNION \
+                    SELECT t.id FROM conversation_turns t, json_each(t.action_outcomes) a \
+                    WHERE t.action_outcomes IS NOT NULL \
+                      AND json_extract(a.value, '$.proposal_id') = ? \
+                    UNION \
+                    SELECT p.turn_id FROM origins o \
+                    JOIN wake_records w ON w.turn_id = o.id \
+                    JOIN action_proposals p ON p.id = w.subject AND p.scope = w.scope \
+                    WHERE w.event_kind IN ('action_approved', 'action_failed') \
+                 ) SELECT t.id FROM origins o JOIN conversation_turns t ON t.id = o.id \
+                   WHERE t.trigger_kind = 'user' AND NOT EXISTS ( \
+                       SELECT 1 FROM origins a LEFT JOIN conversation_turns u ON u.id = a.id \
+                       WHERE u.id IS NULL OR u.read_web <> 0 OR u.state <> 'completed' \
+                   ) LIMIT 2",
+            )
+            .bind(id.clone())
+            .bind(id.clone())
+            .fetch_all(&pool)
+            .await?;
+            Ok(if turns.len() == 1 { turns.pop() } else { None })
+        })
+    }
+
+    /// Retire an approval whose prerequisite or request no longer exists. Like a historical
+    /// task event at claim time it stays visible, without charging a turn.
+    pub fn retire_pending_approval(&self, id: &str) -> Result<(), StoreError> {
+        let id = id.to_owned();
+        self.call(move |pool| async move {
+            sqlx::query(
+                "UPDATE wake_records SET state = 'noticed', defer_until = NULL, \
+                 updated_at = CURRENT_TIMESTAMP WHERE id = ? \
+                 AND event_kind = 'action_approved' AND state = 'pending'",
+            )
+            .bind(id)
+            .execute(&pool)
+            .await?;
+            Ok(())
+        })
+    }
+
+    /// Marks executed proposals as checked so a later pass does not wake for them again.
+    pub fn mark_approval_wakes_written(&self, proposal_ids: &[String]) -> Result<(), StoreError> {
+        if proposal_ids.is_empty() {
+            return Ok(());
+        }
+        let ids = proposal_ids.to_vec();
+        self.call(move |pool| async move {
+            let mut transaction = pool.begin_with("BEGIN IMMEDIATE").await?;
+            for id in &ids {
+                sqlx::query("UPDATE action_proposals SET approval_woken = 1 WHERE id = ?")
+                    .bind(id)
+                    .execute(&mut *transaction)
+                    .await?;
+            }
+            transaction.commit().await?;
+            Ok(())
         })
     }
 
@@ -2285,6 +2358,99 @@ mod tests {
             .collect();
         assert_eq!(keys, vec!["failed:t1:2", "failed:t1:3", "failed:t1:4"]);
         assert!(!store.wake_records_page(GLOBAL, 5).unwrap().1);
+    }
+
+    /// Upgrading never wakes for an approval that ran before the upgrade, keeps every wake record
+    /// whole, and admits the new kind under the same state rules (DPES-1106).
+    #[test]
+    fn approval_wake_migration_keeps_records_and_never_wakes_for_historical_approvals() {
+        use sqlx::migrate::Migrator;
+        use std::borrow::Cow;
+
+        static MIGRATIONS: Migrator = sqlx::migrate!("./migrations");
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let pool = sqlx::sqlite::SqlitePoolOptions::new()
+                .max_connections(1)
+                .connect("sqlite::memory:")
+                .await
+                .unwrap();
+            let legacy = Migrator {
+                migrations: Cow::Owned(
+                    MIGRATIONS.iter().filter(|m| m.version < 168).cloned().collect(),
+                ),
+                ..Migrator::DEFAULT
+            };
+            legacy.run(&pool).await.unwrap();
+            sqlx::raw_sql(
+                "INSERT INTO conversations (id, target_kind) VALUES ('conversation:global', 'global');
+                 INSERT INTO conversation_turns (id, conversation_id, state, runtime_name, runtime_version)
+                    VALUES ('turn-1', 'conversation:global', 'completed', 'test-runtime', '1.0.0');
+                 INSERT INTO action_proposals
+                    (id, scope, turn_id, idx, kind, params_json, digest, subject, state, result_ref)
+                    VALUES ('done', 'conversation:global', 'turn-1', 0, 'project.register', '{}',
+                            '0000000000000000000000000000000000000000000000000000000000000001',
+                            'Subject', 'executed', 'p-12345678'),
+                           ('waiting', 'conversation:global', 'turn-1', 1, 'project.register', '{}',
+                            '0000000000000000000000000000000000000000000000000000000000000002',
+                            'Subject', 'pending', NULL);
+                 INSERT INTO wake_records (rowid, id, scope, event_kind, subject, dedupe_key, notice,
+                    needs_model, state, defer_until, claims)
+                    VALUES (5, 'old', 'conversation:global', 'action_failed', 'x', 'action_failed:x',
+                    'Failed.', 1, 'pending', '2026-01-01T00:00:00Z', 2);",
+            )
+            .execute(&pool)
+            .await
+            .unwrap();
+            MIGRATIONS.run(&pool).await.unwrap();
+
+            let woken: Vec<(String, i64)> =
+                sqlx::query_as("SELECT id, approval_woken FROM action_proposals ORDER BY id")
+                    .fetch_all(&pool)
+                    .await
+                    .unwrap();
+            assert_eq!(woken, vec![("done".into(), 1), ("waiting".into(), 0)]);
+            let row = sqlx::query(
+                "SELECT rowid, state, defer_until, claims FROM wake_records WHERE id = 'old'",
+            )
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            assert_eq!(row.get::<i64, _>("rowid"), 5);
+            assert_eq!(row.get::<String, _>("state"), "pending");
+            assert_eq!(
+                row.get::<Option<String>, _>("defer_until").as_deref(),
+                Some("2026-01-01T00:00:00Z")
+            );
+            assert_eq!(row.get::<i64, _>("claims"), 2);
+
+            sqlx::query(
+                "INSERT INTO wake_records (id, scope, event_kind, subject, dedupe_key, notice,
+                    needs_model, state)
+                 VALUES ('new', 'conversation:global', 'action_approved', 'done',
+                    'action_approved:done', 'Approved.', 1, 'pending')",
+            )
+            .execute(&pool)
+            .await
+            .unwrap();
+            // A resolved cause still keeps its notice without a turn (0166), and nothing else moves.
+            sqlx::query("UPDATE wake_records SET state = 'noticed' WHERE id = 'new'")
+                .execute(&pool)
+                .await
+                .unwrap();
+            for statement in [
+                "UPDATE wake_records SET state = 'pending' WHERE id = 'new'",
+                "UPDATE wake_records SET event_kind = 'action_failed' WHERE id = 'new'",
+                "DELETE FROM wake_records",
+                "UPDATE action_proposals SET approval_woken = 2 WHERE id = 'waiting'",
+            ] {
+                assert!(sqlx::query(statement).execute(&pool).await.is_err(), "{statement}");
+            }
+            pool.close().await;
+        });
     }
 
     #[test]

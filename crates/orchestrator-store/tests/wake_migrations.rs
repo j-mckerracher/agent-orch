@@ -254,6 +254,7 @@ fn migration_0115_rebuilds_wake_records_preserving_rows_indexes_and_triggers() {
             "wake_records_by_batch",
             "wake_records_by_scope",
             "wake_records_by_state",
+            "wake_records_by_turn",
         ]
     );
     assert_eq!(

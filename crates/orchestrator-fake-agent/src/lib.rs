@@ -30,6 +30,8 @@
 //!   into pieces at each `---split---`, then completes.
 //!   `[fake:script-fail]` exits non-zero after the pieces, and
 //!   `[fake:script-hang]` stops after them without finishing the turn.
+//! - `FAKE_AGENT_OMP_REPLY` names a reply file read on each OMP prompt, including
+//!   automatic turns whose current message has no user-supplied marker.
 //!
 //! Environment: `AGENT_ORCH_FAKE_VERSION` (default `0.0.0-fake`),
 //! `AGENT_ORCH_FAKE_VERSION_MODE` (`fail`, `garbage`, `hang` or `flood`: how
@@ -528,7 +530,10 @@ fn omp_rpc(args: &[String]) {
                     })
                     .to_string(),
                 );
-                let reply = format!("omp reply to: {}", turn_message(message).trim());
+                let reply = match std::env::var_os("FAKE_AGENT_OMP_REPLY") {
+                    Some(path) => std::fs::read_to_string(path).expect("read scripted OMP reply"),
+                    None => format!("omp reply to: {}", turn_message(message).trim()),
+                };
                 emit(
                     &json!({
                         "type": "message_update",

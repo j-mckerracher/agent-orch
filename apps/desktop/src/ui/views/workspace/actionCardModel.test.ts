@@ -1692,3 +1692,61 @@ describe("bulk cancel scope, outcome and steer copy", () => {
     expect(briefOf(bulkCancel({ params: {} })).approve).toBe("Each open task in this scope is asked to stop. It stops when its agent confirms.");
   });
 });
+
+describe("project.register receipt (P02 pair 3)", () => {
+  const added = (over: Partial<ActionProposal> = {}) =>
+    proposal({ kind: "project.register", params: { path: "/Users/me/code/range-counter/" }, state: "executed", resultRef: "p-1a2b3c4d", ...over });
+  const listed = { ...LIVE, projectFolders: projectFoldersOf([{ id: "/work/range-counter", code: "p-1a2b3c4d" }]) };
+
+  it("names the actual listed folder even when the approved path or optional display name differs", () => {
+    for (const card of [
+      added(),
+      added({ params: { path: "C:\\work\\range-counter\\" } }),
+      added({ params: {}, target: { projectName: "  ", registered: true } }),
+      added({ params: { path: "/slot/other" }, target: { projectName: "other", registered: true } }),
+    ]) {
+      const view = viewOf(card, null, listed);
+      expect(view.pill.text).toBe("Added");
+      expect(view.message.text).toBe("Added the repository “range-counter”.");
+    }
+    expect(actionPhrase(added({ params: { path: "C:\\work\\range-counter\\" } }), NAMES)).toContain("range-counter");
+  });
+
+  it("does not announce success for a receipt without evidence or a missing, ambiguous or hidden repository", () => {
+    const row = { id: "/work/range-counter", code: "p-1a2b3c4d" };
+    const card = added({ target: { projectName: "range-counter", registered: true } });
+    for (const rows of [
+      [], [{ ...row, id: " " }], [{ ...row, archived: true as const }], [{ ...row, id: "/work/.treehouse/slot" }],
+      [{ ...row, id: "not-a-path" }], [{ ...row, id: "https://example.invalid/range-counter" }],
+      [row, { ...row, id: "/work/other" }],
+    ]) {
+      const ctx = { ...LIVE, projectFolders: projectFoldersOf(rows) };
+      const view = viewOf(card, null, ctx);
+      expect(view.pill.text).not.toBe("Added");
+      expect(view.message.text).toContain("Repositories");
+      expect(view.message.tone).not.toBe("ok");
+    }
+    expect(viewOf(added({ resultRef: null }), null, listed).pill.text).not.toBe("Added");
+    for (const code of [" ", "project", "p-gggggggg", "p-1234"]) {
+      const ctx = { ...LIVE, projectFolders: projectFoldersOf([{ ...row, code }]) };
+      expect(viewOf(added({ resultRef: code }), null, ctx).pill.text).not.toBe("Added");
+    }
+    expect(outcomeAnnouncement(added({ params: {} }), null, NAMES)).not.toMatch(/Added|“”/);
+  });
+
+  it("does not keep the old success after removal, even though the proposal timestamp stays the same", () => {
+    const removed = added({ target: { projectName: "range-counter", registered: false } });
+    const receipt = added({ target: { projectName: "range-counter", registered: true } });
+    const view = viewOf(newerRecord(removed, receipt), null, { ...LIVE, projectFolders: new Map() });
+    expect(view.pill.text).not.toBe("Added");
+    expect(view.message.text).toContain("not in Repositories");
+    expect(outcomeAnnouncement(removed, null, NAMES)).not.toContain("Added");
+  });
+
+  it("lets a live project-list match override stale registered:false card metadata", () => {
+    const stale = added({ target: { projectName: "range-counter", registered: false } });
+    const view = viewOf(stale, null, listed);
+    expect(view.pill.text).toBe("Added");
+    expect(view.message.text).toBe("Added the repository “range-counter”.");
+  });
+});

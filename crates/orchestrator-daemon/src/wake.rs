@@ -18,6 +18,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use orchestrator_core::orchestrator_action::{Action, ActionKind};
 use orchestrator_core::question::{holding_tier, tier_above, QuestionRouting};
 use orchestrator_core::scheduler::StartGate;
 use orchestrator_core::supervision::{
@@ -30,10 +31,11 @@ use orchestrator_core::workstream::WorkstreamState;
 use orchestrator_diagnostics::Diagnostics;
 use orchestrator_git::Repository;
 use orchestrator_store::{
-    ConversationError, ConversationTarget, CoordinatorFact, CoordinatorTarget, DecisionQuestion,
-    DecisionRecord, GlobalOpenItem, NewCoordinatorFact, NewWakeRecord, OrchestratorSettings,
-    QuestionError, Settle, SkipReason, SqliteStore, Store, StreamEvent, TaskWakeFacts, TurnState,
-    WakeKind, WakeOutcome, WakeRecord, WakeState,
+    ActionDisposition, ActionProposal, ConversationError, ConversationTarget, CoordinatorFact,
+    CoordinatorTarget, DecisionQuestion, DecisionRecord, GlobalOpenItem, NewCoordinatorFact,
+    NewWakeRecord, OrchestratorSettings, QuestionError, Settle, SkipReason, SqliteStore, Store,
+    StreamEvent, TaskWakeFacts, TurnState, WakeKind, WakeOutcome, WakeRecord, WakeState,
+    WorkstreamStoreError,
 };
 use serde::Serialize;
 use sha2::{Digest, Sha256};
@@ -54,12 +56,14 @@ impl Clock for SystemClock {
             })
     }
 }
-use super::actions::ALWAYS_DECIDE_REFUSED;
+use super::actions::{project_code, project_name, ALWAYS_DECIDE_REFUSED, APPROVER};
 use super::authority::{AUTONOMOUS_OFF_DETAIL, WEB_CONTENT_DETAIL, WORK_PAUSED_DETAIL};
+use super::projects_defaults::listed_project_for_code;
 use super::wake_events::{
-    action_failed_notice, classify, coordinator_report_notice, open_item_line, open_work_notice,
-    proposal_id_text, proposal_notice, quiet_check_notice, report_relay_failed_notice,
-    routed_request_notice, stall_candidate, wait_digest_of, wait_note_digest, Candidate,
+    action_approved_notice, action_failed_notice, classify, coordinator_report_notice,
+    open_item_line, open_work_notice, proposal_id_text, proposal_notice, quiet_check_notice,
+    report_relay_failed_notice, routed_request_notice, stall_candidate, wait_digest_of,
+    wait_note_digest, Approved, Candidate,
 };
 use crate::activity::ActivityBoard;
 use crate::executor::{serving, StopGate};
@@ -71,6 +75,8 @@ const WORKSTREAM_PREFIX: &str = "conversation:workstream:";
 const COORDINATOR_PAGE: usize = 64;
 /// Failed action proposals turned into wake records per pass.
 const ACTION_FAILURE_PAGE: usize = 64;
+/// Executed action proposals checked for an approval wake per pass.
+const APPROVAL_PAGE: usize = 64;
 /// Consecutive `ActionFailed` wake turns allowed per scope before stopping automatic retries.
 const MAX_ACTION_FAILURE_WAKES: u32 = 2;
 /// Most open items a global check lists, oldest first. Its brief and its notice both count them.
@@ -85,9 +91,8 @@ const PROPOSAL_WAIT_MS: u64 = 30 * 60 * 1000;
 const LEDGER_KEEP_MS: u64 = 48 * HOUR_MS;
 /// Bytes of a reply read to recognize the quiet token.
 const QUIET_PROBE_BYTES: usize = 64;
-/// Tries a scout report's relay gets before its notice says to read it: the first turn that
-/// offers it and one retry. A quiet or failed turn uses one try.
-const REPORT_RELAY_TRIES: u32 = 2;
+/// A scout report or approved prerequisite gets one retry after a failed or quiet turn.
+const HANDOFF_TRIES: u32 = 2;
 /// Consecutive failed wake turns of the default agent that pause automatic updates.
 const WAKE_FAIL_PAUSE_AFTER: u32 = 3;
 /// How long a pause holds after the newest failed wake turn started, in seconds.
@@ -142,7 +147,8 @@ pub(crate) fn wake_route(kind: WakeKind) -> WakeRoute {
         | WakeKind::AgentFailing
         | WakeKind::RoutedRequest
         | WakeKind::CoordinatorReport
-        | WakeKind::ActionFailed => WakeRoute::Session,
+        | WakeKind::ActionFailed
+        | WakeKind::ActionApproved => WakeRoute::Session,
         WakeKind::DeliveryWaiting
         | WakeKind::ScoutReportReady
         | WakeKind::CandidateReady
@@ -405,6 +411,12 @@ fn work_check_notice(units: u32) -> String {
 
 /// Detail recorded on a turn's `turn_cancelled` entry when the user stops it explicitly.
 const USER_STOP_DETAIL: &str = "user_stop";
+const APPROVAL_PROMPT_TOO_LARGE_NOTICE: &str =
+    "The approval continuation request is too large for the selected agent. Choose another agent or send a shorter message to continue.";
+const USER_STOPPED_APPROVAL_NOTICE: &str =
+    "The automatic continuation was stopped. Send a message to continue it manually.";
+const APPROVAL_PARSE_FAILED_NOTICE: &str =
+    "The continuation proposed work but also contained unreadable action data. Review the conversation and send a message to continue.";
 
 /// Formats a Unix millisecond timestamp as a fixed-width RFC 3339 UTC string for `defer_until`.
 fn format_ms_utc(ms: u64) -> String {
@@ -649,25 +661,16 @@ impl WakeService {
     fn after_recover(&self, recovered: Result<(), String>) -> Result<(), String> {
         if recovered.is_err() {
             self.diagnostics.warn(LOG, "wake_recover_failed", &[]);
-            self.reoffer_pending();
+            if self.offer_eligible(self.boot_ms).is_err() {
+                self.diagnostics.warn(LOG, "wake_pending_unread", &[]);
+            }
         }
         Ok(())
     }
 
-    /// Offers every eligible pending record to the debounce. A read error leaves them to a later pass.
-    fn reoffer_pending(&self) {
-        let now = self.boot_ms;
-        let now_iso = format_ms_utc(now);
-        if let Ok(pending) = self.store.eligible_pending_wake_records(&now_iso) {
-            let mut state = self.state();
-            for record in &pending {
-                state.debounce.offer(&record.scope, &record.id, now);
-            }
-        }
-    }
-
-    /// Offers deferred pending records whose `defer_until` has passed to the debounce window.
-    fn offer_due_deferred(&self, now: u64) -> Result<(), String> {
+    /// Include records missed by a failed startup read. Offering an id already in the
+    /// debounce window does not move its deadline.
+    fn offer_eligible(&self, now: u64) -> Result<(), String> {
         let now_iso = format_ms_utc(now);
         let eligible = self
             .store
@@ -675,9 +678,7 @@ impl WakeService {
             .map_err(|_| "cannot read wake records".to_owned())?;
         let mut state = self.state();
         for record in &eligible {
-            if record.defer_until.is_some() {
-                state.debounce.offer(&record.scope, &record.id, now);
-            }
+            state.debounce.offer(&record.scope, &record.id, now);
         }
         Ok(())
     }
@@ -686,17 +687,7 @@ impl WakeService {
         let now = self.boot_ms;
         let settings = self.settings()?;
         self.settle_running(&settings, now, true)?;
-        let now_iso = format_ms_utc(now);
-        let pending = self
-            .store
-            .eligible_pending_wake_records(&now_iso)
-            .map_err(|_| "cannot read wake records".to_owned())?;
-        {
-            let mut state = self.state();
-            for record in &pending {
-                state.debounce.offer(&record.scope, &record.id, now);
-            }
-        }
+        self.offer_eligible(now)?;
         let recorded = self.observe(&settings, now)?;
         if recorded > 0 {
             let candidate = NewWakeRecord {
@@ -722,12 +713,13 @@ impl WakeService {
         let settings = self.settings()?;
         report.settled = self.settle_running(&settings, now, false)?;
         self.settle_global_launch()?;
-        self.offer_due_deferred(now)?;
+        self.offer_eligible(now)?;
         report.recorded += self.observe(&settings, now)?;
         report.recorded += self.coordinator_scan(&settings, now)?;
         report.recorded += self.proposal_scan(&settings, now)?;
         report.recorded += self.question_scan(&settings, now)?;
         report.recorded += self.action_failure_scan(&settings, now)?;
+        report.recorded += self.approval_scan(&settings, now)?;
         self.start_ready(now, &mut report)?;
         // Drain due batches before arming the next check. At the one-minute floor the
         // interval equals the debounce: checking first would skip every other wake.
@@ -860,7 +852,7 @@ impl WakeService {
                 Settle::Handled(WakeOutcome::Quiet),
                 Settle::Handled(WakeOutcome::Unanswered),
             ),
-            // A failed turn fails everything except a report, which keeps its relay.
+            // A failed turn fails everything except handoffs with a retry left.
             Settle::Failed => self.settle_partly(batch_id, Settle::Failed, Settle::Failed),
             other => self
                 .store
@@ -870,7 +862,7 @@ impl WakeService {
     }
 
     /// Settles a batch whose turn did not relay its reports. Heartbeats close with `heartbeats`,
-    /// every other record with `outcomes`, and a scout report is retried or noticed. A quiet reply
+    /// other records with `outcomes`, and a report or approval is retried or noticed. A quiet reply
     /// is passed as heartbeats only, so an outcome it does not answer stays visible.
     fn settle_partly(
         &self,
@@ -886,16 +878,20 @@ impl WakeService {
             .iter()
             .filter(|record| record.batch_id.as_deref() == Some(batch_id))
             .collect();
-        let (reports, rest): (Vec<&WakeRecord>, Vec<&WakeRecord>) = batch
-            .into_iter()
-            .partition(|record| record.kind == WakeKind::ScoutReportReady);
+        let (handoffs, rest): (Vec<&WakeRecord>, Vec<&WakeRecord>) =
+            batch.into_iter().partition(|record| {
+                matches!(
+                    record.kind,
+                    WakeKind::ScoutReportReady | WakeKind::ActionApproved
+                )
+            });
         let (beats, others): (Vec<&WakeRecord>, Vec<&WakeRecord>) = rest
             .into_iter()
             .partition(|record| matches!(record.kind, WakeKind::WorkCheck | WakeKind::DaemonStart));
         let mut settled = self.settle_records(&beats, heartbeats)?;
         settled += self.settle_records(&others, outcomes)?;
-        for report in reports {
-            settled += self.retry_or_notice_report(report)?;
+        for record in handoffs {
+            settled += self.retry_or_notice_handoff(record)?;
         }
         Ok(settled)
     }
@@ -907,14 +903,11 @@ impl WakeService {
             .map_err(|_| "cannot settle wake batch".to_owned())
     }
 
-    /// A scout report whose turn did not relay it gets another try while one remains. After that
-    /// its notice says where to read it. `relayed_at` stays unset either way.
-    fn retry_or_notice_report(&self, report: &WakeRecord) -> Result<usize, String> {
-        // `attempts` counts the tries that already ended, so this record's next try is number
-        // `attempts + 1`.
-        if report.attempts + 1 < REPORT_RELAY_TRIES {
+    fn retry_or_notice_handoff(&self, record: &WakeRecord) -> Result<usize, String> {
+        // `attempts` counts the tries that already ended, before this one.
+        if record.attempts + 1 < HANDOFF_TRIES {
             let settled = self.settle_records(
-                &[report],
+                &[record],
                 Settle::Requeue {
                     count_attempt: true,
                     defer_until: None,
@@ -922,14 +915,16 @@ impl WakeService {
             )?;
             // The window restarts, as it does for any requeued batch.
             let now = self.clock.now_ms();
-            self.state().debounce.offer(&report.scope, &report.id, now);
+            self.state().debounce.offer(&record.scope, &record.id, now);
             return Ok(settled);
         }
+        let notice = if record.kind == WakeKind::ActionApproved {
+            "The automatic continuation failed twice. Check the conversation and send a message to continue.".to_owned()
+        } else {
+            report_relay_failed_notice(&record.subject)
+        };
         self.store
-            .fail_wake_records_with_notice(
-                std::slice::from_ref(&report.id),
-                &report_relay_failed_notice(&report.subject),
-            )
+            .fail_wake_records_with_notice(std::slice::from_ref(&record.id), &notice)
             .map_err(|_| "cannot fail wake record".to_owned())
     }
 
@@ -985,7 +980,7 @@ impl WakeService {
             .store
             .conversation_turn(&batch.turn_id)
             .map_err(|_| "cannot read wake turn".to_owned())?;
-        let settle = match turn.as_ref().map(|turn| turn.state) {
+        let mut settle = match turn.as_ref().map(|turn| turn.state) {
             Some(TurnState::Running) => return Ok(0),
             Some(TurnState::Completed) => self.completed_outcome(&batch.turn_id)?,
             Some(TurnState::Cancelled) if !recovering && !settings.mode.runs_wake_turns() => {
@@ -1016,6 +1011,88 @@ impl WakeService {
                 defer_until: None,
             },
         };
+        // A valid action may have no prose. Conversely, prose above a broken action
+        // block is not a successful handoff. Never replay an in-turn side effect.
+        if batch.records[0].kind == WakeKind::ActionApproved
+            && !matches!(settle, Settle::Skipped(_))
+        {
+            if let Some(turn) = &turn {
+                if turn.state == TurnState::Failed
+                    && turn.error_code.as_deref() == Some("approval_prompt_too_large")
+                {
+                    let ids: Vec<_> = batch
+                        .records
+                        .iter()
+                        .map(|record| record.id.clone())
+                        .collect();
+                    return self
+                        .store
+                        .fail_wake_records_with_notice(&ids, APPROVAL_PROMPT_TOO_LARGE_NOTICE)
+                        .map_err(|_| "cannot settle oversized approval continuation".to_owned());
+                }
+                if turn.state == TurnState::Cancelled
+                    && turn.detail.as_deref() == Some(USER_STOP_DETAIL)
+                {
+                    let ids: Vec<_> = batch
+                        .records
+                        .iter()
+                        .map(|record| record.id.clone())
+                        .collect();
+                    return self
+                        .store
+                        .fail_wake_records_with_notice(&ids, USER_STOPPED_APPROVAL_NOTICE)
+                        .map_err(|_| "cannot stop approval continuation".to_owned());
+                }
+                let outcomes = self
+                    .store
+                    .turn_action_outcomes(turn)
+                    .map_err(|_| "cannot read continuation actions".to_owned())?;
+                let committed = outcomes.iter().any(|outcome| outcome.proposal_id.is_some());
+                let parse_failed = outcomes
+                    .iter()
+                    .any(|o| o.disposition == ActionDisposition::ParseFailed);
+                if parse_failed {
+                    settle = Settle::Failed;
+                } else if turn.state == TurnState::Completed && committed {
+                    settle = Settle::Handled(WakeOutcome::Replied);
+                }
+                if parse_failed && committed {
+                    let ids: Vec<_> = batch
+                        .records
+                        .iter()
+                        .map(|record| record.id.clone())
+                        .collect();
+                    return self
+                        .store
+                        .fail_wake_records_with_notice(&ids, APPROVAL_PARSE_FAILED_NOTICE)
+                        .map_err(|_| {
+                            "cannot settle parse-failed approval continuation".to_owned()
+                        });
+                }
+                if !matches!(settle, Settle::Handled(WakeOutcome::Replied))
+                    && (committed
+                        || self
+                            .store
+                            .turn_read_web(&turn.id)
+                            .map_err(|_| "cannot read continuation trust".to_owned())?)
+                {
+                    let notice = if committed {
+                        "The continuation ended after proposing work. Check its actions in the conversation before continuing."
+                    } else {
+                        "The continuation read external content. Review the conversation and send a message to continue."
+                    };
+                    let ids: Vec<_> = batch
+                        .records
+                        .iter()
+                        .map(|record| record.id.clone())
+                        .collect();
+                    return self
+                        .store
+                        .fail_wake_records_with_notice(&ids, notice)
+                        .map_err(|_| "cannot fail continuation".to_owned());
+                }
+            }
+        }
         let offer_now = matches!(
             settle,
             Settle::Requeue {
@@ -1966,6 +2043,172 @@ impl WakeService {
         Ok(recorded)
     }
 
+    /// An executed card is evidence of a past write, not of continued access.
+    fn approved_project(&self, proposal: &ActionProposal) -> Result<Option<String>, String> {
+        let (code, workstream) = match serde_json::from_str::<Action>(&proposal.params_json) {
+            Ok(Action::ProjectRegister(_)) => (proposal.result_ref.clone(), None),
+            Ok(Action::WorkstreamAddRepository(add)) => {
+                (Some(add.project), Some(add.workstream_id))
+            }
+            _ => return Ok(None),
+        };
+        let Some(code) = code else {
+            return Ok(None);
+        };
+        let Some(id) = listed_project_for_code(&self.store, &code)
+            .map_err(|_| "cannot read approved project".to_owned())?
+        else {
+            return Ok(None);
+        };
+        if let Some(workstream) = workstream {
+            match self.store.get_workstream(&workstream) {
+                Ok(ws)
+                    if ws.repositories.contains(&id) && ws.state != WorkstreamState::Archived => {}
+                Ok(_) | Err(WorkstreamStoreError::NotFound { .. }) => return Ok(None),
+                Err(_) => return Err("cannot read declared repositories".to_owned()),
+            }
+        }
+        Ok(Some(id))
+    }
+
+    fn task_started(&self, proposal: &ActionProposal, project: &str) -> Result<bool, String> {
+        self.store
+            .turn_started_task_in(&proposal.turn_id, project)
+            .map_err(|_| "cannot read tasks of the proposing turn".to_owned())
+    }
+
+    /// Only an executed, user-approved prerequisite can resume its request. Mark the
+    /// proposals after recording: a crash in between replays the same dedupe keys.
+    fn approval_scan(&self, settings: &OrchestratorSettings, now: u64) -> Result<usize, String> {
+        let executed = self
+            .store
+            .unwoken_executed_proposals(APPROVAL_PAGE)
+            .map_err(|_| "cannot read executed proposals".to_owned())?;
+        if executed.is_empty() {
+            return Ok(0);
+        }
+        let mut records = Vec::new();
+        let mut checked = Vec::with_capacity(executed.len());
+        for proposal in executed {
+            checked.push(proposal.id.clone());
+            if !proposal.kind.resumes_on_approval()
+                || self
+                    .store
+                    .proposal_approver(&proposal.id)
+                    .map_err(|_| "cannot read proposal approval".to_owned())?
+                    .as_deref()
+                    != Some(APPROVER)
+            {
+                continue;
+            }
+            let project = self.approved_project(&proposal)?;
+            let resumes = project.is_some()
+                && settings.mode.runs_wake_turns()
+                && self
+                    .store
+                    .approval_request_turn(&proposal.id)
+                    .map_err(|_| "cannot read approval origin".to_owned())?
+                    .is_some();
+            let notice = if let Some(project) = project {
+                if self.task_started(&proposal, &project)? {
+                    continue;
+                }
+                let name = project_name(&project).unwrap_or_default();
+                let code = project_code(&project);
+                let approved = match proposal.kind {
+                    ActionKind::ProjectRegister => Approved::Repository { name, code: &code },
+                    _ => Approved::Declared { name, code: &code },
+                };
+                action_approved_notice(&approved, resumes)
+            } else {
+                super::wake_events::APPROVAL_NO_LONGER_CURRENT.to_owned()
+            };
+            let id = proposal_id_text(&proposal.id);
+            records.push(NewWakeRecord {
+                scope: proposal.scope,
+                kind: WakeKind::ActionApproved,
+                subject: id.clone(),
+                dedupe_key: format!("action_approved:{id}"),
+                notice,
+                needs_model: resumes,
+                stalled_task_id: None,
+                task_id: None,
+            });
+        }
+        let recorded = if records.is_empty() {
+            0
+        } else {
+            self.record(settings, &records, now)?
+        };
+        self.store
+            .mark_approval_wakes_written(&checked)
+            .map_err(|_| "cannot mark approval wakes".to_owned())?;
+        Ok(recorded)
+    }
+
+    /// One complete user request per continuation. Keep unrelated events out of the batch:
+    /// neither a retry nor a successful reply for this request can settle another one.
+    fn approval_batch<'a>(
+        &self,
+        queued: Vec<&'a WakeRecord>,
+        deferred: &mut Vec<String>,
+    ) -> Result<(Vec<&'a WakeRecord>, Option<String>), String> {
+        if !queued.iter().any(|r| r.kind == WakeKind::ActionApproved) {
+            return Ok((queued, None));
+        }
+        let resuming = queued
+            .first()
+            .is_some_and(|r| r.kind == WakeKind::ActionApproved);
+        let mut origin = None;
+        let mut request = None;
+        let mut records = Vec::new();
+        for record in queued {
+            if (record.kind == WakeKind::ActionApproved) != resuming {
+                deferred.push(record.id.clone());
+                continue;
+            }
+            if resuming {
+                let turn = self
+                    .store
+                    .approval_request_turn(&record.subject)
+                    .map_err(|_| "cannot read approval origin".to_owned())?;
+                if origin.is_some() && origin != turn {
+                    deferred.push(record.id.clone());
+                    continue;
+                }
+                let proposal = self
+                    .store
+                    .action_proposal(&record.subject)
+                    .map_err(|_| "cannot read approved proposal".to_owned())?;
+                let current = match proposal {
+                    Some(card) => match self.approved_project(&card)? {
+                        Some(project) => !self.task_started(&card, &project)?,
+                        None => false,
+                    },
+                    None => false,
+                };
+                if current && request.is_none() {
+                    if let Some(id) = &turn {
+                        request = self
+                            .store
+                            .turn_user_words(id)
+                            .map_err(|_| "cannot read the waiting request".to_owned())?
+                            .filter(|text| !text.trim().is_empty());
+                    }
+                }
+                if !current || request.is_none() {
+                    self.store
+                        .retire_pending_approval(&record.id)
+                        .map_err(|_| "cannot retire stale approval".to_owned())?;
+                    continue;
+                }
+                origin = turn;
+            }
+            records.push(record);
+        }
+        Ok((records, request))
+    }
+
     /// The summary block of the batch's first candidate, when no record holds the text slot. A
     /// candidate's notice always goes in; its summary is the turn's text only when nothing else is.
     fn candidate_evidence(&self, records: &[&WakeRecord]) -> Result<Option<Evidence>, String> {
@@ -2087,6 +2330,14 @@ impl WakeService {
             }
             let ids = self.state().debounce.take(&scope);
             let queued: Vec<&WakeRecord> = ids.iter().filter_map(|id| pending.get(id)).collect();
+            let mut deferred = Vec::new();
+            let (queued, waiting_request) = self.or_offer(
+                self.approval_batch(queued, &mut deferred),
+                &scope,
+                &ids,
+                now,
+            )?;
+            self.offer_due(&scope, &deferred, now);
             // A turn runs one route: the first queued record's. Records of the other route wait
             // for a window of their own, so no turn carries both kinds of work.
             let Some(route) = queued.first().map(|record| wake_route(record.kind)) else {
@@ -2144,6 +2395,10 @@ impl WakeService {
             if !settings.mode.runs_wake_turns() {
                 report.skipped +=
                     self.or_offer(self.skip(&ids, SkipReason::ModeOff), &scope, &ids, now)?;
+                continue;
+            }
+            if settings.work_paused && waiting_request.is_some() {
+                self.offer_again(&scope, &ids, now);
                 continue;
             }
             // Recheck the consecutive action-failure cap at start time so a burst larger than
@@ -2209,63 +2464,46 @@ impl WakeService {
                 now,
             )?;
             if let Admission::Paused { reason, until_ms } = admit(&settings.wake_limits, &usage) {
-                // Periodic checks and notices can be replaced. A report or a routed request
-                // represents a distinct handoff and has no later event to put it back in the queue.
-                let (mut handoffs, mut replaceable) = (Vec::new(), Vec::new());
-                for record in records {
-                    if matches!(
-                        record.kind,
-                        WakeKind::ScoutReportReady
-                            | WakeKind::RoutedRequest
-                            | WakeKind::CoordinatorReport
-                    ) {
-                        handoffs.push(record.id.clone());
+                // A token window has no exact expiry in WakeUsage. Recheck periodically.
+                let retry = until_ms.unwrap_or_else(|| {
+                    now.saturating_add(if reason == PauseReason::Tokens {
+                        5 * DEBOUNCE_MS
                     } else {
-                        replaceable.push(record.id.clone());
-                    }
-                }
-                if !handoffs.is_empty() {
-                    // A token window has no exact expiry in WakeUsage. Recheck it periodically;
-                    // no turn or attempt is charged while it remains paused.
-                    let retry = until_ms.unwrap_or_else(|| {
-                        now.saturating_add(if reason == PauseReason::Tokens {
-                            5 * DEBOUNCE_MS
-                        } else {
-                            DAY_MS
-                        })
-                    });
-                    self.or_offer(
-                        self.store
-                            .defer_pending_wake_records(&handoffs, &format_ms_utc(retry))
-                            .map_err(|_| "cannot defer budget-limited handoff".to_owned()),
-                        &scope,
-                        &ids,
-                        now,
-                    )?;
-                }
+                        DAY_MS
+                    })
+                });
                 report.skipped += self.or_offer(
-                    self.skip(&replaceable, skip_reason(reason)),
+                    self.pause_records(&records, skip_reason(reason), retry),
                     &scope,
                     &ids,
                     now,
                 )?;
                 continue;
             }
-            // The conversation's selected agent cannot run the turn (or its stored selection is
-            // unreadable). Skip with a coalesced visible notice; never run at another level.
-            let (choice, mode) = match resolved {
-                Ok((choice, mode)) => match self
+            // Never substitute another agent or permission level.
+            let available = resolved.and_then(|(choice, mode)| {
+                match self
                     .conversations
                     .selection_unavailable(choice.as_ref(), &mode)
                 {
-                    Some(reason) => {
-                        self.skip_unavailable(&settings, &scope, &ids, &reason, now, report)?;
-                        continue;
-                    }
-                    None => (choice, mode),
-                },
+                    Some(reason) => Err(reason),
+                    None => Ok((choice, mode)),
+                }
+            });
+            let (choice, mode) = match available {
+                Ok(selection) => selection,
                 Err(reason) => {
-                    self.skip_unavailable(&settings, &scope, &ids, &reason, now, report)?;
+                    self.announce_unavailable(&settings, &scope, &ids, &reason, now)?;
+                    report.skipped += self.or_offer(
+                        self.pause_records(
+                            &records,
+                            SkipReason::AgentUnavailable,
+                            now.saturating_add(DEBOUNCE_MS),
+                        ),
+                        &scope,
+                        &ids,
+                        now,
+                    )?;
                     continue;
                 }
             };
@@ -2279,8 +2517,20 @@ impl WakeService {
             }
             // Repeated failures of this scope's selected runtime hold this scope's pending records.
             let runtime = self.conversations.runtime_name(choice.as_ref());
-            if let Some(pause) = self.agent_pause_for(&runtime, now)? {
-                self.hold_scope_for_agent(&settings, &scope, &ids, &pause, now, report)?;
+            if let Some(pause) =
+                self.or_offer(self.agent_pause_for(&runtime, now), &scope, &ids, now)?
+            {
+                self.announce_pause(&settings, &scope, &ids, &pause, now)?;
+                report.skipped += self.or_offer(
+                    self.pause_records(
+                        &records,
+                        SkipReason::AgentFailing,
+                        now.saturating_add(DEBOUNCE_MS),
+                    ),
+                    &scope,
+                    &ids,
+                    now,
+                )?;
                 continue;
             }
             // The turn's evidence is the slot holder's: its report or its note, read when it took
@@ -2343,6 +2593,7 @@ impl WakeService {
                     matches!(record.kind, WakeKind::WorkCheck | WakeKind::DaemonStart)
                 }),
                 open_items,
+                waiting_request,
             };
             match self.conversations.start_wake_with(
                 &target,
@@ -2407,16 +2658,44 @@ impl WakeService {
         }))
     }
 
-    /// Skips a batch whose selected agent is unavailable, coalescing the visible notice to once
-    /// per unavailability episode for `scope`.
-    fn skip_unavailable(
+    /// Periodic checks can be replaced. For a handoff there is no later event to put
+    /// it back in the queue. Wait without claiming a turn or spending an attempt.
+    fn pause_records(
+        &self,
+        records: &[&WakeRecord],
+        reason: SkipReason,
+        retry: u64,
+    ) -> Result<usize, String> {
+        let (mut handoffs, mut replaceable) = (Vec::new(), Vec::new());
+        for record in records {
+            if matches!(
+                record.kind,
+                WakeKind::ScoutReportReady
+                    | WakeKind::RoutedRequest
+                    | WakeKind::CoordinatorReport
+                    | WakeKind::ActionApproved
+            ) {
+                handoffs.push(record.id.clone());
+            } else {
+                replaceable.push(record.id.clone());
+            }
+        }
+        if !handoffs.is_empty() {
+            self.store
+                .defer_pending_wake_records(&handoffs, &format_ms_utc(retry))
+                .map_err(|_| "cannot defer handoff".to_owned())?;
+        }
+        self.skip(&replaceable, reason)
+    }
+
+    /// Announce the unavailable selection once per episode for `scope`.
+    fn announce_unavailable(
         &self,
         settings: &OrchestratorSettings,
         scope: &str,
         ids: &[String],
         reason: &str,
         now: u64,
-        report: &mut TickReport,
     ) -> Result<(), String> {
         let episode = {
             let mut state = self.state();
@@ -2441,24 +2720,17 @@ impl WakeService {
             };
             self.or_offer(self.record(settings, &[notice], now), scope, ids, now)?;
         }
-        report.skipped += self.or_offer(
-            self.skip(ids, SkipReason::AgentUnavailable),
-            scope,
-            ids,
-            now,
-        )?;
         Ok(())
     }
 
-    /// Logs a pause once per failure, writes one notice for `scope`, and skips `ids`.
-    fn hold_scope_for_agent(
+    /// Log a pause once per failure and write one notice for `scope`.
+    fn announce_pause(
         &self,
         settings: &OrchestratorSettings,
         scope: &str,
         ids: &[String],
         pause: &AgentPause,
         now: u64,
-        report: &mut TickReport,
     ) -> Result<(), String> {
         let announce = {
             let mut state = self.state();
@@ -2489,8 +2761,6 @@ impl WakeService {
             task_id: None,
         };
         self.or_offer(self.record(settings, &[notice], now), scope, ids, now)?;
-        report.skipped +=
-            self.or_offer(self.skip(ids, SkipReason::AgentFailing), scope, ids, now)?;
         Ok(())
     }
 

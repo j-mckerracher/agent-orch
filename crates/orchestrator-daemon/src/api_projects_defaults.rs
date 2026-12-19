@@ -169,15 +169,30 @@ pub(super) fn envelope_for(
 
 /// The registered project whose code is `code`, when exactly one matches.
 pub(super) fn project_id_for_code(store: &SqliteStore, code: &str) -> Option<String> {
+    find_project_id(store, code).ok().flatten()
+}
+
+/// As for the actions that use a project code, a collision is not a match. A receipt also
+/// requires a project that is still listed. A failed read is not proof of removal.
+pub(super) fn listed_project_for_code(
+    store: &SqliteStore,
+    code: &str,
+) -> Result<Option<String>, StoreError> {
+    let Some(id) = find_project_id(store, code)? else {
+        return Ok(None);
+    };
+    Ok((!store.project_is_archived(&id)?).then_some(id))
+}
+
+fn find_project_id(store: &SqliteStore, code: &str) -> Result<Option<String>, StoreError> {
     let mut matches = store
-        .list_projects()
-        .ok()?
+        .list_projects()?
         .into_iter()
         .filter(|project| project_code(&project.id) == code);
-    match (matches.next(), matches.next()) {
+    Ok(match (matches.next(), matches.next()) {
         (Some(project), None) => Some(project.id),
         _ => None,
-    }
+    })
 }
 
 /// Prefer a pull request only when the task's current chat permissions allow one.

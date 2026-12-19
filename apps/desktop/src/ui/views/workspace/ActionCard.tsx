@@ -103,7 +103,7 @@ export function ActionCard({
       setDeclaring(false);
     }
   };
-  const view = viewOf(proposal, parent, { canDecide, connected, approver, deciding, names });
+  const view = viewOf(proposal, parent, { canDecide, connected, approver, deciding, names, projectFolders });
   const phrase = actionPhrase(proposal, names, scope !== null);
   const link = view.state === "executed" ? openWorkstreamId(proposal, parent, scope) : null;
   const taskId = view.state === "executed" ? openTaskId(proposal) : null;

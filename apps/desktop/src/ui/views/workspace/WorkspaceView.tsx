@@ -121,7 +121,7 @@ export function WorkspaceView() {
   const route = useStore(router);
   const proposalId = route.name === "global" && route.view === "workspace" ? route.proposalId : undefined;
   const { projects: projectList, tasks: taskList } = useStore(data);
-  const projectFolders = useMemo(() => projectFoldersOf(projectList.data ?? []), [projectList.data]);
+  const projectFolders = useMemo(() => projectFoldersOf(projectList.status === "ready" ? projectList.data ?? [] : []), [projectList]);
   const monitoring = useMonitoring();
   const live = surfaces.conversation.provenance.kind === "daemon";
   // Live targets are Global and the active workstreams and sub-workstreams; fixtures offer the placeholder workstreams.

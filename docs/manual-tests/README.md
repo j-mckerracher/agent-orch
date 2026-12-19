@@ -74,6 +74,7 @@ Tests from `05` on also have a one-line purpose under the heading, a **Reset** l
 | Empty change set fails with a reason | same | TC-W-15 |
 | Candidate ready update | `docs/design/orchestrator-actions.md` "Wake-up loop: the daemon is the watcher" | TC-W-16 |
 | Report relay retried, then a deterministic notice | `docs/design/orchestrator-actions.md` "Wake-up loop: the daemon is the watcher" (bullet **Output**) | TC-W-18 |
+| Approving a repository resumes the request that waited on it | `docs/how-it-works.md` "Automatic wakes and heartbeats" | TC-W-19 |
 | Open task link on a task notice | `docs/design/orchestrator-actions.md` "Wake-up loop: the daemon is the watcher" (bullet **What the user sees**) | TC-W-15, TC-W-16, TC-W-17 |
 | User turn cancels wake | same | TC-W-07 |
 | Limits and "Monitoring paused: limit reached" | same; `docs/settings.md` "Automatic replies" | TC-W-08 |

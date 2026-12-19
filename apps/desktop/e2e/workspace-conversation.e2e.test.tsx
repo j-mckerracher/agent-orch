@@ -1,20 +1,22 @@
 // @vitest-environment jsdom
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it } from "vitest";
 import { DaemonApi } from "../src/daemon/api";
 import { DaemonSession } from "../src/daemon/session";
 import { M5_03_CAPABILITIES } from "../src/daemon/types";
 import { createServices } from "../src/ui/createServices";
+import { ProjectList } from "../src/ui/ProjectList";
 import { ServicesProvider } from "../src/ui/services";
+import { ReviewDecisionsView } from "../src/ui/views/review/ReviewDecisionsView";
 import { WorkspaceView } from "../src/ui/views/workspace/WorkspaceView";
 import { CHOICE_PREFERENCE_KEY } from "../src/ui/views/workspace/modelChoice";
-import { NodeConnector, fakeAgentEnv, noAgentsEnv, startDaemon } from "./harness";
+import { NodeConnector, fakeAgentBinary, fakeAgentEnv, fakeOmpProgram, git, initRepo, noAgentsEnv, startDaemon, workRoot } from "./harness";
 
 const CODEX_MODE_KEY = "agent-orch.chat.mode.codex";
 
@@ -50,10 +52,10 @@ type Reconnect = { backoffMs: number[]; maxAutoAttempts?: number };
 async function prepare(env: Record<string, string> = noAgentsEnv(), reconnect: Reconnect = { backoffMs: [50] }) {
   const daemon = await startDaemon(env);
   const connector = new NodeConnector(daemon.dataDir);
-  const direct = async <T,>(fn: (api: DaemonApi) => Promise<T>): Promise<T> => {
+  const direct = async <T,>(fn: (api: DaemonApi, session: DaemonSession) => Promise<T>): Promise<T> => {
     const s = new DaemonSession(await connector.open(M5_03_CAPABILITIES));
     try {
-      return await fn(new DaemonApi(s));
+      return await fn(new DaemonApi(s), s);
     } finally {
       s.close();
     }
@@ -63,6 +65,7 @@ async function prepare(env: Record<string, string> = noAgentsEnv(), reconnect: R
   await until(() => services.connection.getSnapshot().status === "connected", "connected");
   const stop = async () => {
     cleanup();
+    services.data.dispose();
     services.connection.stop();
     await daemon.stop();
   };
@@ -222,6 +225,157 @@ describe("Workspace conversation and model selector over the real daemon", () =>
       await t.stop();
     }
   }, 60000);
+});
+
+describe("Global local work across a repository approval", () => {
+  it.each(["registered", "approval and restart"])("produces one verified candidate: %s", async (trial) => {
+    const root = realpathSync(mkdtempSync(join(workRoot(), "approval-")));
+    const repo = join(root, "range-counter");
+    const reply = join(root, "reply");
+    const worker = join(root, "worker");
+    const check = [process.execPath, "--test", "range.test.cjs"];
+    const original = "module.exports = (lo, hi) => Math.max(0, hi - lo);\n";
+    const fixed = "module.exports = (lo, hi) => Math.max(0, hi - lo + 1);\n";
+    const objective = `Fix the inclusive upper bound in ${repo}. Leave one verified local candidate for review. Do not publish or change the interface.`;
+    const global = { kind: "global" } as const;
+    const propose = (action: object) => writeFileSync(reply, [
+      "I proposed the next step.", "```mcao-actions", JSON.stringify({ mcao_actions: 1, actions: [action] }), "```",
+    ].join("\n"));
+    const implement = (project: string) => propose({
+      kind: "task.propose", project, objective, agent: "default", delivery: "LocalReview", execution_target: "local",
+    });
+    let t: Awaited<ReturnType<typeof prepare>> | undefined;
+    try {
+      initRepo(repo);
+      writeFileSync(join(repo, "range.cjs"), original);
+      writeFileSync(join(repo, "range.test.cjs"), `
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const count = require("./range.cjs");
+test("inclusive", () => assert.equal(count(2, 4), 3));
+test("reversed", () => assert.equal(count(4, 2), 0));
+`);
+      git(repo, "add", "range.cjs", "range.test.cjs");
+      git(repo, "commit", "-qm", "Add range counter and its tests");
+      git(root, "clone", "--bare", "-q", repo, "origin.git");
+      git(repo, "remote", "add", "origin", join(root, "origin.git"));
+      const baseline = spawnSync(process.execPath, check.slice(1), { cwd: repo, encoding: "utf8" });
+      expect(baseline.status).toBe(1);
+      expect(baseline.stdout).toContain("inclusive");
+      writeFileSync(worker, `#!/bin/sh
+export MCAO_EVAL_SCENARIO="$0.toml" MCAO_EVAL_STATE="$0.state"
+exec "${fakeAgentBinary()}" "$@"
+`, { mode: 0o700 });
+      writeFileSync(`${worker}.toml`, `[[attempts]]
+steps = [
+  { op = "edit", path = "range.cjs", content = ${JSON.stringify(fixed)} },
+  { op = "say", text = "Changed the inclusive bound." }
+]
+`);
+      window.localStorage.setItem(CHOICE_PREFERENCE_KEY, JSON.stringify({ agent: "omp", model: "anthropic/claude-sonnet-4-5", effort: "medium" }));
+      t = await prepare({
+        ...noAgentsEnv(), HOME: root, AGENT_ORCH_OMP_PROGRAM: fakeOmpProgram(root), AGENT_ORCH_CLAUDE_PROGRAM: worker,
+        AGENT_ORCH_GH_PROGRAM: join(root, "no-gh"), FAKE_AGENT_OMP_REPLY: reply, AGENT_ORCH_ENV_PASSTHROUGH: "FAKE_AGENT_OMP_REPLY",
+      }, { backoffMs: [100], maxAutoAttempts: 200 });
+      const { direct, services, daemon } = t;
+      // Pin the same machine checks before either registration. The worker never sets or runs them.
+      await direct((_, session) => session.request("settings.set", {
+        idempotency_key: "local-policy", question_stance: "always_decide",
+        policy_defaults: { mode: "local-only", checks: [check] },
+        dispatch_defaults: { default_agent: "claude-code", providers: { "claude-code": { model: "sonnet", effort: "high" } } },
+      }));
+      const projects = () => direct((api) => api.projectsList());
+      const page = () => direct((api) => api.conversationsGet(global));
+      const pending = () => direct((api) => api.actionsPending());
+      const code = `p-${createHash("sha256").update(repo).digest("hex").slice(0, 8)}`;
+      if (trial === "registered") {
+        await direct((api) => api.projectsRegister(repo));
+        await services.data.refreshAll();
+        implement(code);
+      } else {
+        propose({ kind: "project.register", path: repo });
+      }
+      await until(async () => (await direct((api) => api.agentsCatalog())).some((agent) => agent.agent === "omp" && agent.state === "available"), "OMP ready");
+      const chat = <ServicesProvider services={services}><WorkspaceView /></ServicesProvider>;
+      const view = render(chat);
+      const input = await screen.findByRole("textbox", { name: "Message Global orchestrator" }, { timeout: 15000 });
+      fireEvent.change(input, { target: { value: objective } });
+      const send = screen.getByRole("button", { name: "Send message to Global orchestrator" });
+      await waitFor(() => expect(send.hasAttribute("disabled")).toBe(false), { timeout: 15000 });
+      await userEvent.click(send);
+      await screen.findByText("I proposed the next step.", undefined, { timeout: 20000 });
+      const first = await page();
+      expect(first.turn).toMatchObject({ trigger: "user", state: "completed", runtime: { name: "omp" } });
+      let registration: string | undefined;
+      if (trial !== "registered") {
+        const waiting = await pending();
+        expect(waiting.proposals).toHaveLength(1);
+        const card = waiting.proposals[0]!;
+        expect(card).toMatchObject({ kind: "project.register", params: { path: repo }, state: "pending", turn_id: first.turn!.id });
+        registration = card.id;
+        expect((await projects()).some((p) => p.id === repo)).toBe(false);
+        expect(await direct((api) => api.tasksList())).toEqual([]);
+        view.rerender(<ServicesProvider services={services}><ReviewDecisionsView /></ServicesProvider>);
+        await screen.findByRole("tab", { name: "Needs you 1" }, { timeout: 15000 });
+        const approve = await screen.findByRole("button", { name: "Approve: add a repository range-counter" });
+        expect(approve.closest("li")?.textContent).toContain(repo);
+        await userEvent.click(approve);
+        await screen.findByText("Nothing needs you", undefined, { timeout: 15000 });
+        expect((await pending()).proposals).toEqual([]);
+        const executed = (await page()).proposals?.find((p) => p.id === registration);
+        expect(executed).toMatchObject({ approved_by: "user", state: "executed", result_ref: code, target: { registered: true, project_name: "range-counter" } });
+        view.rerender(chat);
+        await screen.findByText("Added the repository “range-counter”.", undefined, { timeout: 15000 });
+        expect(await direct((api) => api.tasksList())).toEqual([]);
+        implement(code);
+        await until(async () => (await page()).wake_records?.find((r) => r.subject === registration && r.state === "pending"), "durable approval wake");
+        view.unmount();
+        await daemon.restart();
+        await until(() => services.connection.getSnapshot().status === "connected", "desktop reconnect");
+        render(chat);
+        await screen.findByText("Added the repository “range-counter”.", undefined, { timeout: 15000 });
+      } else {
+        expect(first.proposals?.some((p) => p.kind === "project.register")).toBe(false);
+      }
+      expect((await projects()).filter((p) => p.id === repo)).toMatchObject([{ id: repo, code }]);
+      cleanup();
+      render(<ServicesProvider services={services}><ProjectList /></ServicesProvider>);
+      const list = await screen.findByRole("list", { name: "Repositories" }, { timeout: 15000 });
+      expect(within(list).getAllByText(repo)).toHaveLength(1);
+      // A real wake waits for the daemon's debounce. No second message or decision is sent.
+      const task = await until(() => {
+        const row = services.data.getSnapshot().tasks.data?.find((r) => r.contract.project_id === repo);
+        return row && !["Created", "Queued", "Running", "Verifying"].includes(row.state) && row;
+      }, "local worker to finish", 120000);
+      expect(task.state, JSON.stringify(task.attempts)).toBe("Succeeded");
+      expect(task.contract).toMatchObject({
+        project_id: repo, objective, agent: "claude-code", delivery: "LocalReview", execution_target: "local",
+        verification: { Commands: { commands: [check] } },
+      });
+      expect(task.attempts).toHaveLength(1);
+      expect(task.sessions).toMatchObject([{ attempt_id: task.attempts[0]!.id, state: "Exited" }]);
+      const evidence = await direct((api) => api.reviewEvidence(task.contract.id));
+      expect(evidence.candidate.commit).toBeTruthy();
+      expect(evidence.snapshot?.files).toEqual(["range.cjs"]);
+      expect(evidence.snapshot?.diff).toContain(`+${fixed.trim()}`);
+      expect(evidence.verification).toContainEqual(expect.objectContaining({
+        commit: evidence.candidate.commit, matches_candidate: true, status: "passed", id: evidence.test_evidence?.run_id,
+      }));
+      expect(evidence.test_evidence).toMatchObject({ ran: ["Passed"], required: [check] });
+      expect(readFileSync(join(repo, "range.cjs"), "utf8")).toBe(original);
+      const result = await page();
+      const wakes = result.wake_records?.filter((r) => r.event === "action_approved") ?? [];
+      expect(wakes).toHaveLength(registration ? 1 : 0);
+      if (registration) expect(wakes[0]).toMatchObject({ subject: registration, state: "handled" });
+      expect(result.proposals?.filter((p) => p.kind === "task.propose")).toMatchObject([{
+        state: "executed", result_ref: task.contract.id, turn_id: registration ? wakes[0]!.turn_id : first.turn!.id,
+      }]);
+      expect(await direct((api) => api.tasksList())).toHaveLength(1);
+    } finally {
+      await t?.stop();
+      rmSync(root, { recursive: true, force: true, maxRetries: 10 });
+    }
+  }, 180000);
 });
 
 // M7-25: the fake agent is the only installed agent, pinned at its own version.

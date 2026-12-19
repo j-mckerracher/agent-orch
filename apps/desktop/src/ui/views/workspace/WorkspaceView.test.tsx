@@ -154,6 +154,34 @@ async function globalCard(approver: boolean | null): Promise<HTMLElement> {
 }
 
 describe("approval cards need the approver role (DPES-1105)", () => {
+  it("does not confirm an executed registration from the cached list after projects.list fails", async () => {
+    const fake = liveDaemon();
+    const row = { id: "/work/range-counter", code: "p-12345678" };
+    fake.projects = [row];
+    const state = stubConversation(fake, "completed");
+    state.proposals = [{
+      ...pendingCreate(),
+      kind: "project.register",
+      params: { path: row.id },
+      state: "executed",
+      result_ref: row.code,
+      target: { project_name: "range-counter", registered: true },
+    }];
+    const services = track(build({ fake }));
+    const { user } = await mountView(services);
+    await user.type(await screen.findByRole("textbox", { name: "Message Global orchestrator" }), "Add the repository");
+    await user.click(screen.getByRole("button", { name: "Send message to Global orchestrator" }));
+    const added = "Added the repository “range-counter”.";
+    expect(await screen.findByText(added)).toBeTruthy();
+    fake.failNext("projects.list", { code: -32603, message: "store busy" });
+    await act(() => services.data.refreshAll());
+    expect(services.data.getSnapshot().projects.status).toBe("error");
+    expect(screen.queryByText(added)).toBeNull();
+    expect(screen.getByText("Registration unconfirmed")).toBeTruthy();
+    await act(() => services.data.refreshAll());
+    expect(await screen.findByText(added)).toBeTruthy();
+  });
+
   it("a live card is not decidable without the approver role and shows the plain-words notice", async () => {
     const card = await globalCard(false);
     expect(within(card).getByRole("button", { name: "Approve: create workstream Post-MVP work" })).toBeDisabled();
