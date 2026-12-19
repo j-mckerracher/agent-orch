@@ -27,6 +27,7 @@ Start with [Install](install.md) and [Getting started](getting-started.md). The 
 
 - [Build from source](build-from-source.md): requirements, build, and development run.
 - [Contributing](contributing.md): tests, security scan, branch and PR rules.
+- [Systemic failure testing prompt](prompts/systemic-failures.md): give this prompt to a coding agent to reproduce failures, fix their causes, and add regression tests. Include an incident or workflow if you have one.
 - [Release process](RELEASE.md): versioning and how a release is cut.
 - [Release CI](release-ci.md): the CI workflows and gates, including unsigned releases.
 - [Changelog](changelog.md): what changed in each release.
