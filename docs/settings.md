@@ -266,7 +266,7 @@ Finding servers on this computer needs you to be the approver for this app; the 
 - **Read-only task tools in chat**: lets the chat look up a task's state and report. It applies from the next chat message.
 - **Run pull-request tasks without asking** (off by default): autonomous actions and standing approvals may start a task that ends in a pull request without an approval card.
 - **Run full-permission tasks without asking** (off by default): autonomous actions and standing approvals may start a task at the Full level without an approval card. Full lets the agent run any command and edit any file your account can.
-- **Automatically create GitHub pull requests when workers finish** (off by default): when a local task that delivers a pull request succeeds, MCAO pushes its branch and opens a pull request into the repository's base branch. Turning it on also publishes eligible finished tasks already waiting.
+- **Automatically create GitHub pull requests when workers finish** (on by default): MCAO pushes the verified branch and opens a pull request against the repository's base branch. An upgrade keeps the switch off if you previously turned it off or already have pull request tasks. Turning it on manually also publishes eligible finished tasks already waiting.
 - **Default worker permission** (Auto by default): the [permission level](permission-levels.md) a new task starts at when nobody chooses one. The choices are Restricted, Auto, and Full.
 
 A task at the Extended level, or one with a work item attached, always waits for an approval card. An automatic turn, such as a check on running work, acts on its own only on existing work: it may retry, message, ask, answer, escalate, route, or report.

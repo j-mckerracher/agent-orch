@@ -1,4 +1,4 @@
-//! The local pull request worker (`local_pr_create.rs`): off by default, and with the switch on it pushes the
+//! The local pull request worker (`local_pr_create.rs`): on by default, it pushes the
 //! workspace branch to a real bare origin and opens and records one pull request. The host is a `FakeGitHub`,
 //! and every pass takes its clock as a parameter, so no test sleeps.
 
@@ -261,7 +261,8 @@ fn switch_on(api: &DaemonApi) {
 fn origin_head(origin: &Path) -> Option<String> {
     let branch = format!("refs/heads/{BRANCH}");
     let output = Command::new("git")
-        .current_dir(origin)
+        .arg("--git-dir")
+        .arg(origin)
         .args(["rev-parse", "--verify", "--quiet", &branch])
         .output()
         .unwrap();
@@ -283,6 +284,14 @@ fn refusal(api: &DaemonApi) -> Option<&'static str> {
 #[test]
 fn nothing_is_pushed_or_opened_while_the_switch_is_off() {
     let local = local();
+    local
+        .api
+        .store
+        .update_orchestrator_settings(&SettingsPatch {
+            auto_create_pull_requests: Some(false),
+            ..SettingsPatch::default()
+        })
+        .unwrap();
 
     local.api.local_pr_create_pending(NOW);
 
@@ -415,7 +424,6 @@ fn an_objective_keeps_its_markdown_and_an_unclosed_comment_cannot_hide_the_foote
 #[test]
 fn with_the_switch_on_the_branch_is_pushed_and_its_pull_request_is_opened_and_recorded() {
     let local = local();
-    switch_on(&local.api);
 
     local.api.local_pr_create_pending(NOW);
 
@@ -808,7 +816,7 @@ fn a_target_the_remote_does_not_advertise_is_refused_as_missing_before_any_push(
     switch_on(&local.api);
     // The origin loses its base branch, so there is no target to open the pull request against.
     let branch = format!("refs/heads/{BASE}");
-    git(&local.origin, &["update-ref", "-d", &branch]);
+    git(&local.origin, &["--git-dir=.", "update-ref", "-d", &branch]);
 
     local.api.local_pr_create_pending(NOW);
 

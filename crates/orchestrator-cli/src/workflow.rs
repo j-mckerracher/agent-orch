@@ -357,10 +357,10 @@ pub async fn run_task(
         .project_defaults(&project_id)
         .map_err(|error| format!("cannot read defaults of project {project_id}: {error}"))?
         .map(|row| row.typed());
-    let machine = store
+    let settings = store
         .orchestrator_settings()
-        .map_err(|error| format!("cannot read machine defaults: {error}"))?
-        .policy_defaults;
+        .map_err(|error| format!("cannot read machine defaults: {error}"))?;
+    let machine = settings.policy_defaults;
     // The layers a daemon submission resolves (DPES-692): the project's stored row, else the
     // machine default. A CLI task names no choice, so every field inherits.
     let effective = policy_layers::resolve(
@@ -369,6 +369,14 @@ pub async fn run_task(
         &machine,
         project.is_in_place(),
     );
+    let delivery = if settings.auto_create_pull_requests {
+        effective.delivery.value
+    } else {
+        match effective.delivery.value {
+            DeliveryPolicy::PullRequest => DeliveryPolicy::LocalReview,
+            delivery => delivery,
+        }
+    };
     let contract = TaskContract {
         cloud_overflow: None,
         id: task_id.clone(),
@@ -379,7 +387,7 @@ pub async fn run_task(
         agent: "codex".to_string(),
         dependencies: Vec::new(),
         verification: effective.verification.value,
-        delivery: DeliveryPolicy::LocalReview,
+        delivery,
         autonomy: AutonomyPolicy::WorkspaceWrites,
         max_retries: 0,
         max_repairs: 0,

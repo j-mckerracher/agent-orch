@@ -301,7 +301,7 @@
    "executor::tests::a_provider_limit_with_no_retries_left_fails_the_task_without_a_requeue",
    "executor::tests::an_explicitly_named_primary_agent_is_not_switched_on_a_provider_limit",
    "executor::tests::a_backup_that_cannot_run_the_admitted_level_is_never_launched",
-   "executor::tests::pull_request_ownership_follows_the_agent_that_runs",
+   "executor::tests::a_worker_pull_request_report_does_not_skip_candidate_verification",
    "executor::tests::fast_exit_before_identity_preserves_failure_status",
    "executor::tests::cancelling_a_running_task_stops_the_agent_through_its_owner",
    "executor::tests::codex_task_argv_per_level_is_exact",

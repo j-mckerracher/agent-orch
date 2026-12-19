@@ -659,7 +659,7 @@ function settingsSource(ctx: Ctx, gate: "open" | "closed"): SettingsSource {
     unattendedFullPermission: false,
     defaultTaskPermission: "auto",
     workerLimits: { maxConcurrentWorkers: 10, maxWorkersPerProject: 10 },
-    autoCreatePullRequests: false,
+    autoCreatePullRequests: true,
     workPaused: fixtureWorkPaused,
     cloudFirst: fixtureCloudFirst,
   });

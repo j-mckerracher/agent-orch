@@ -4,7 +4,13 @@
 // provenance is served by fixtureDaemon.ts and never reaches a daemon.
 import type { ConnectionManager, ConnectionSnapshot, ConnectionStatus } from "../daemon/connection";
 import { DaemonError, type DaemonErrorKind } from "../daemon/errors";
-import type { DaemonEvent, DeliveryRequest, ResolveDecision, WorkspaceDiffRequest } from "../daemon/types";
+import type {
+  DaemonEvent,
+  DeliveryRequest,
+  ResolveDecision,
+  ReviewApprovalRequest,
+  WorkspaceDiffRequest,
+} from "../daemon/types";
 
 export interface ReviewConnection {
   status: ConnectionStatus;
@@ -58,7 +64,17 @@ export function createReviewClient(manager: ConnectionManager): ReviewClient {
         case "workspaces.diff":
           return (await api.workspacesDiff(params as unknown as WorkspaceDiffRequest)) as T;
         case "review.evidence":
-          return (await api.reviewEvidence(str(params.task_id), str(params.approval_id))) as T;
+          return (await api.reviewEvidence(
+            str(params.task_id),
+            typeof params.approval_id === "string" ? params.approval_id : undefined,
+          )) as T;
+        case "review.request_approval": {
+          const { idempotency_key, ...request } = params;
+          return (await api.reviewRequestApproval(
+            request as unknown as ReviewApprovalRequest,
+            str(idempotency_key),
+          )) as T;
+        }
         case "approvals.resolve":
           return (await api.approvalsResolve(
             str(params.approval_id),

@@ -359,7 +359,8 @@ impl DaemonApi {
         let question = if can_retry {
             format!(
                 "PR #{number} was closed without merging, so the task failed and its worktree is kept. \
-                 Keep the work, retry the task (its worker opens a new pull request), or discard it?"
+                 Keep the work, retry the task (MCAO verifies the new candidate before \
+                 publishing another pull request), or discard it?"
             )
         } else {
             format!(

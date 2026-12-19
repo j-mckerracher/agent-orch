@@ -283,7 +283,10 @@ function AddTaskForm({ group, controls, submit, projectIds }: FormProps & { proj
       <Button type="submit" variant="primary" pending={off} disabled={!ready}>
         Queue task
       </Button>
-      <p className="ws-reason">The task is queued with local review, approval required, and one retry and repair.</p>
+      <p className="ws-reason">
+        {kind === "Implement" ? "The task uses the repository's delivery and verification settings." : "The task returns a report."}
+        {" "}Approval is required. The task allows one retry and one repair.
+      </p>
     </form>
   );
 }

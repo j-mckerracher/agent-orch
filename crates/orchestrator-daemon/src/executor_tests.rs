@@ -561,8 +561,8 @@ fn submit_kind(fixture: &Fixture, api: &DaemonApi, key: &str, kind: &str) -> Str
     task["contract"]["id"].as_str().unwrap().to_owned()
 }
 
-/// A Codex Implement task that delivers by its own pull request, at Restricted so the fixture's
-/// Codex run can wait and resume.
+/// A Codex Implement task with PullRequest delivery, at Restricted so the fixture's Codex run can
+/// report an untrusted pull-request claim.
 fn submit_pull_request(fixture: &Fixture, api: &DaemonApi, key: &str) -> String {
     let task = api
         .dispatch(
@@ -592,52 +592,28 @@ fn submit_pull_request(fixture: &Fixture, api: &DaemonApi, key: &str) -> String 
 }
 
 #[test]
-fn a_worker_that_opened_its_pull_request_waits_for_it_and_a_resumed_run_that_ends_waits_again() {
+fn a_worker_pull_request_report_does_not_skip_candidate_verification() {
     let fixture = Fixture::new();
     let (first, resumed) = (fixture.marker("first-argv"), fixture.marker("resumed-argv"));
-    let program = status_agent(
+    let program = status_agent_with_first_change(
         &fixture,
         &first,
         &resumed,
         &["pr-opened https://github.com/acme/widgets/pull/7 feat/DPES-1108_pr-wait"],
+        true,
     );
     let api = fixture.api(&program);
     let task_id = submit_pull_request(&fixture, &api, "pr-opened-1");
-    wait_state(&api, &task_id, "Waiting");
+    wait_state(&api, &task_id, "Succeeded");
     let store = SqliteStore::new(&fixture.data().join("store.sqlite")).unwrap();
     let attempt_id = format!("{task_id}-attempt-1");
-    let parked = store.get(&task_id).unwrap();
-    assert_eq!(
-        parked.events.last(),
-        Some(&AuditEvent::WorkerAwaitingPullRequest)
-    );
-    assert!(store.open_questions().unwrap().is_empty());
-    assert!(store.attempt_reported_pull_request(&attempt_id).unwrap());
-
-    api.dispatch(
-        "tasks.message",
-        json!({
-            "task_id": task_id,
-            "text": "The pull request is open; keep watching it.",
-            "idempotency_key": "pr-message-1"
-        }),
-    )
-    .unwrap();
-    wait_until("the resumed run to end", || {
-        store
-            .get(&task_id)
-            .is_ok_and(|task| task.sessions.len() == 2 && task.state == TaskState::Waiting)
-    });
     let task = store.get(&task_id).unwrap();
-    assert_eq!(task.attempts[0].state, AttemptState::Waiting);
-    assert!(
-        !task.events.contains(&AuditEvent::CandidateRecorded),
-        "a worker that reported its pull request never reaches verification"
-    );
-    assert_eq!(
-        task.events.last(),
-        Some(&AuditEvent::WorkerAwaitingPullRequest)
-    );
+    assert!(task.events.contains(&AuditEvent::CandidateRecorded));
+    assert!(task.events.contains(&AuditEvent::VerificationNotRun));
+    assert!(!task.events.contains(&AuditEvent::WorkerAwaitingPullRequest));
+    assert!(store.open_questions().unwrap().is_empty());
+    assert!(!store.attempt_reported_pull_request(&attempt_id).unwrap());
+    assert_eq!(store.claims_to_check(10).unwrap().len(), 0);
     let workstream = api
         .dispatch(
             "workstreams.create",
@@ -698,27 +674,28 @@ fn a_worker_that_opened_its_pull_request_waits_for_it_and_a_resumed_run_that_end
 }
 
 #[test]
-fn a_pull_request_wait_survives_a_restart_with_its_claim_still_to_check() {
+fn an_untrusted_pull_request_report_is_not_adopted_after_a_restart() {
     let fixture = Fixture::new();
     let (first, resumed) = (fixture.marker("first-argv"), fixture.marker("resumed-argv"));
-    let program = status_agent(
+    let program = status_agent_with_first_change(
         &fixture,
         &first,
         &resumed,
         &["pr-opened https://github.com/acme/widgets/pull/7 feat/DPES-1108_pr-wait"],
+        true,
     );
     let api = fixture.api(&program);
     let task_id = submit_pull_request(&fixture, &api, "pr-restart-1");
-    wait_state(&api, &task_id, "Waiting");
+    wait_state(&api, &task_id, "Succeeded");
     api.shutdown();
 
     let api = fixture.api(&program);
     let other = fixture.submit(&api, "plain", 0);
     wait_state(&api, &other, "Succeeded");
-    assert_eq!(task(&api, &task_id)["state"], "Waiting");
+    assert_eq!(task(&api, &task_id)["state"], "Succeeded");
     let store = SqliteStore::new(&fixture.data().join("store.sqlite")).unwrap();
     assert!(store.open_questions().unwrap().is_empty());
-    assert_eq!(store.claims_to_check(10).unwrap().len(), 1);
+    assert_eq!(store.claims_to_check(10).unwrap().len(), 0);
     api.shutdown();
 }
 
@@ -1318,24 +1295,6 @@ fn a_backup_that_cannot_run_the_admitted_level_is_never_launched() {
     assert!(!launches_at("codex", PermissionLevel::Extended));
     assert!(launches_at("codex", PermissionLevel::Auto));
     assert!(launches_at("claude-code", PermissionLevel::Extended));
-}
-
-#[test]
-fn pull_request_ownership_follows_the_agent_that_runs() {
-    let owns = |agent: &str| {
-        worker_environment::owns_pull_request(
-            TaskKind::Implement,
-            DeliveryPolicy::PullRequest,
-            false,
-            true,
-            true,
-            true,
-            agent,
-            PermissionLevel::Auto,
-        )
-    };
-    assert!(owns("claude-code"));
-    assert!(!owns("codex"));
 }
 
 #[test]
@@ -3532,7 +3491,7 @@ fn launch_failure_is_reported_without_leaking_the_credential_in_the_program_path
 }
 
 #[test]
-fn a_remote_less_local_review_candidate_can_be_rejected_without_delivery() {
+fn a_remote_less_candidate_keeps_its_diff_without_requesting_local_approval() {
     let fixture = Fixture::new();
     let program = fixture.script(
         "review-codex",
@@ -3557,23 +3516,13 @@ fn a_remote_less_local_review_candidate_can_be_rejected_without_delivery() {
         .as_str()
         .unwrap()
         .contains("+Manual test line."));
-    assert_eq!(evidence["review_state"], "awaiting_decision");
+    assert_eq!(evidence["review_state"], "not_requested");
     assert_eq!(evidence["decision_ready"], false);
-    let approval_id = evidence["approval"]["id"].as_str().unwrap();
-    assert!(matches!(
-        api.dispatch(
-            "approvals.resolve",
-            json!({"approval_id": approval_id, "decision": "approve", "idempotency_key": "approve"}),
-        ),
-        Err(RpcError::ConflictDetail(_))
-    ));
-    let rejection = api
-        .dispatch(
-            "approvals.resolve",
-            json!({"approval_id": approval_id, "decision": "reject", "idempotency_key": "reject"}),
-        )
-        .unwrap();
-    assert_eq!(rejection["state"]["state"], "rejected");
+    assert_eq!(evidence["verification"][0]["matches_candidate"], true);
+    assert_eq!(
+        api.dispatch("approvals.list", Value::Null).unwrap(),
+        json!([])
+    );
     assert_eq!(
         fs::read_to_string(fixture.repo.join("sample.txt")).unwrap(),
         "base\n"
@@ -5333,7 +5282,22 @@ fn an_in_place_home_that_became_a_repository_runs_in_a_worktree() {
 /// `resumed`, changes a file and exits cleanly. A task whose objective names `plain` skips the
 /// status file and just changes a file.
 fn status_agent(fixture: &Fixture, first: &Path, resumed: &Path, lines: &[&str]) -> PathBuf {
+    status_agent_with_first_change(fixture, first, resumed, lines, false)
+}
+
+fn status_agent_with_first_change(
+    fixture: &Fixture,
+    first: &Path,
+    resumed: &Path,
+    lines: &[&str],
+    change_first: bool,
+) -> PathBuf {
     let lines: String = lines.iter().map(|line| format!(" '{line}'")).collect();
+    let change = if change_first {
+        "echo first-run-change > agent-output.txt\n"
+    } else {
+        ""
+    };
     fixture.script(
         "status-agent",
         &format!(
@@ -5344,6 +5308,7 @@ fn status_agent(fixture: &Fixture, first: &Path, resumed: &Path, lines: &[&str])
              case \"$*\" in *'objective of plain'*)\n\
              echo plain > agent-output.txt\n{THREAD_STARTED}{TURN_COMPLETED}exit 0;;\nesac\n\
              printf '%s\\n' \"$@\" > '{first}.tmp' && mv '{first}.tmp' '{first}'\n\
+             {change}\
              dir=''\nprev=''\n\
              for arg in \"$@\"; do if [ \"$prev\" = --add-dir ] && [ -z \"$dir\" ]; then dir=\"$arg\"; fi; prev=\"$arg\"; done\n\
              {THREAD_STARTED}printf '%s\\n'{lines} >> \"$dir/status\"\n{TURN_COMPLETED}",

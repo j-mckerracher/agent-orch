@@ -6,7 +6,7 @@
 // daemon connection so an approved-but-undelivered candidate survives leaving and re-entering the view.
 import { useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
 import type { ConnectionManager } from "../../../daemon/connection";
-import type { Approval } from "../../../daemon/types";
+import type { Approval, ReviewEvidenceWire, ReviewApprovalRequest, TaskRecord } from "../../../daemon/types";
 import type { ReviewClient } from "../../../review/client";
 import { createReviewClient } from "../../../review/client";
 import { createDaemonChangeRequestSource, createDaemonReviewEvidenceSource } from "../../../review/daemonSources";
@@ -60,6 +60,7 @@ export function ReviewDecisionsView({
   const route = useStore(router);
   const holds = useHolds();
   const workstreamOf = useWorkstreamOf();
+  const [candidateRequestEpoch, setCandidateRequestEpoch] = useState(0);
   const client = useMemo(
     () => clientOverride ?? (fixtureMode ? createFixtureDaemonClient(evidenceScenario) : createReviewClient(connection)),
     [clientOverride, fixtureMode, evidenceScenario, connection],
@@ -107,9 +108,10 @@ export function ReviewDecisionsView({
           connection={connection}
           taskId={taskId}
           onBack={back}
+          onCandidateReviewRequested={() => setCandidateRequestEpoch((epoch) => epoch + 1)}
         >
           <ReviewScreen
-            key={taskId}
+            key={`${taskId}:${candidateRequestEpoch}`}
             client={client}
             evidenceSource={evidenceSource}
             changeRequestSource={changeRequestSource}
@@ -188,6 +190,7 @@ function TaskDecision({
   connection,
   taskId,
   onBack,
+  onCandidateReviewRequested,
   children,
 }: {
   client: ReviewClient;
@@ -195,6 +198,7 @@ function TaskDecision({
   connection: ConnectionManager;
   taskId: string;
   onBack: () => void;
+  onCandidateReviewRequested: () => void;
   children: ReactNode;
 }) {
   const { data } = useServices();
@@ -252,7 +256,14 @@ function TaskDecision({
     return (
       <>
         {notice}
-        {children}
+        <ManualReviewCandidate
+          key={taskId}
+          taskId={taskId}
+          client={client}
+          onRequested={onCandidateReviewRequested}
+        >
+          {children}
+        </ManualReviewCandidate>
       </>
     );
   }
@@ -287,5 +298,123 @@ function TaskDecision({
         approver={snapshot.approver}
       />
     </>
+  );
+}
+
+function ManualReviewCandidate({
+  taskId,
+  client,
+  onRequested,
+  children,
+}: {
+  taskId: string;
+  client: ReviewClient;
+  onRequested: () => void;
+  children: ReactNode;
+}) {
+  const [candidate, setCandidate] = useState<{ task: TaskRecord; evidence: ReviewEvidenceWire } | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [requested, setRequested] = useState(false);
+  const request = useAction();
+
+  useEffect(() => {
+    let active = true;
+    setLoading(true);
+    setError(null);
+    void Promise.all([
+      client.call<TaskRecord>("tasks.get", { task_id: taskId }),
+      client.call<ReviewEvidenceWire>("review.evidence", { task_id: taskId }),
+    ]).then(
+      ([task, evidence]) => {
+        if (active) setCandidate({ task, evidence });
+      },
+      (reason: unknown) => {
+        if (active) {
+          setCandidate(null);
+          setError(reason instanceof Error ? reason.message : String(reason));
+        }
+      },
+    ).finally(() => {
+      if (active) setLoading(false);
+    });
+    return () => {
+      active = false;
+    };
+  }, [client, taskId]);
+
+  if (loading) return <p role="status">Checking for an undelivered local candidate…</p>;
+  if (candidate === null) {
+    return (
+      <>
+        {error && <p role="alert">Candidate review is unavailable: {error}</p>}
+        {children}
+      </>
+    );
+  }
+  if (requested) return <>{children}</>;
+  const { task, evidence } = candidate;
+  const approver = client.connection().approver;
+  if (
+    task.state !== "Succeeded" ||
+    task.contract.delivery !== "LocalReview" ||
+    evidence.state !== "missing"
+  ) {
+    return <>{children}</>;
+  }
+
+  const commit = evidence.candidate.commit;
+  const workspace = evidence.workspace;
+  const testEvidence = evidence.test_evidence;
+  const admittedRun = testEvidence?.admitted
+    ? evidence.verification.find((run) => run.id === testEvidence.run_id && run.commit === commit && run.status === "passed")
+    : undefined;
+  const ready = commit !== null && workspace !== null && admittedRun !== undefined;
+  const diff = evidence.snapshot?.diff;
+  const requestReview = () => {
+    if (!ready || !workspace || !admittedRun || !commit) return;
+    const body: ReviewApprovalRequest = {
+      task_id: taskId,
+      workspace_id: workspace.id,
+      verification_run_id: admittedRun.id,
+      action: "local_review",
+      target_ref: `refs/heads/orchestrator/review/${taskId}`,
+    };
+    void request.run("Requesting local review…", async () => {
+      await client.call("review.request_approval", {
+        ...body,
+        idempotency_key: crypto.randomUUID(),
+      });
+      setRequested(true);
+      onRequested();
+      return { kind: "saved", text: "Local review requested. The approval is ready for a decision." };
+    });
+  };
+
+  return (
+    <section aria-label="Undelivered candidate" className="ps-section">
+      <h2>Undelivered candidate</h2>
+      {commit && <p>Candidate commit: <code>{commit}</code></p>}
+      {evidence.snapshot?.diff_state === "complete" && diff !== null && diff !== undefined ? (
+        <pre aria-label="Candidate diff" role="region" tabIndex={0} className="diff-text">{diff}</pre>
+      ) : (
+        <p role="status">
+          Candidate diff is unavailable in this preview. Requesting review will open the full candidate review screen if it can be loaded.
+        </p>
+      )}
+      {!approver && <p role="note">Connect as the approver to request a review.</p>}
+      {!admittedRun && (
+        <p role="alert">No admitted verification run is available for this candidate; it cannot be reviewed for delivery.</p>
+      )}
+      <Button
+        variant="primary"
+        pending={request.pending}
+        disabled={!approver || !ready}
+        onClick={requestReview}
+      >
+        Request local review
+      </Button>
+      <ActionStatus action={request} />
+    </section>
   );
 }

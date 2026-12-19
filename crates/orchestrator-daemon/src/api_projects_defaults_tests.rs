@@ -327,6 +327,50 @@ fn a_pr_mode_without_the_chat_setting_asks_for_local_review_and_says_so() {
 }
 
 #[test]
+fn omitted_implementation_delivery_binds_the_permitted_default_before_approval() {
+    use orchestrator_core::orchestrator_action::BlockScope;
+
+    let (_directory, api) = new_api();
+    register_project(&api, ALPHA);
+    let code = project_code(ALPHA);
+    let delivery = |mut task: Value| {
+        task["kind"] = json!("task.propose");
+        task["project"] = json!(code);
+        task["execution_target"] = json!("local");
+        task["objective"] = json!(OBJECTIVE);
+        task["agent"] = json!("codex");
+        let body = json!({"mcao_actions": 1, "actions": [task]});
+        let held = format!("```mcao-actions\n{body}\n```");
+        let card = projects_defaults::parse_proposals(&api.store, &held, BlockScope::Global)
+            .unwrap()
+            .actions()[0]
+            .canonical(None);
+        serde_json::from_str::<Value>(&card.json).unwrap()["delivery"].clone()
+    };
+    assert_eq!(delivery(json!({})), "PullRequest");
+    assert_eq!(delivery(json!({"delivery":"LocalReview"})), "LocalReview");
+    assert_eq!(delivery(json!({"task_kind":"Investigate"})), "ReportOnly");
+    chat_pr_delivery(&api, false);
+    assert_eq!(delivery(json!({})), "LocalReview");
+    chat_pr_delivery(&api, true);
+    set_row(&api, "direct-pr");
+    api.store
+        .update_orchestrator_settings(&orchestrator_store::SettingsPatch {
+            auto_create_pull_requests: Some(false),
+            ..orchestrator_store::SettingsPatch::default()
+        })
+        .unwrap();
+    assert_eq!(delivery(json!({})), "LocalReview");
+    assert!(
+        !projects_defaults::envelope_for(&api.store, Some(ALPHA), TaskKind::Implement)
+            .unwrap()
+            .delivery_grants(DeliveryPolicy::PullRequest)
+    );
+    set_row(&api, "local-only");
+    assert_eq!(delivery(json!({})), "LocalReview");
+}
+
+#[test]
 fn a_pr_mode_with_the_chat_setting_allows_pull_request_delivery() {
     let (_directory, api) = new_api();
     let _root = register_alpha_in_directory(&api);
@@ -745,6 +789,28 @@ fn effective_policy_layers_task_then_project_then_machine() {
     assert_eq!(
         task["verification"],
         json!({"value": "None", "layer": "project"})
+    );
+}
+
+#[test]
+fn effective_policy_keeps_inherited_delivery_local_when_automatic_prs_are_off() {
+    let (_directory, api) = new_api();
+    register_project(&api, ALPHA);
+    set_row(&api, "direct-pr");
+    api.store
+        .update_orchestrator_settings(&orchestrator_store::SettingsPatch {
+            auto_create_pull_requests: Some(false),
+            ..orchestrator_store::SettingsPatch::default()
+        })
+        .unwrap();
+    let resolve = |choice| call(&api, "projects.effective_policy", choice).unwrap();
+    assert_eq!(
+        resolve(json!({"project_id": ALPHA}))["delivery"],
+        json!({"value": "LocalReview", "layer": "project"})
+    );
+    assert_eq!(
+        resolve(json!({"project_id": ALPHA, "delivery": "PullRequest"}))["delivery"],
+        json!({"value": "PullRequest", "layer": "task"})
     );
 }
 

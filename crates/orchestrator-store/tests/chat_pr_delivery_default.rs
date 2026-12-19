@@ -1,4 +1,4 @@
-//! The chat PR-delivery default (DPES-1105, migration 0081).
+//! Chat delivery and automatic pull request defaults.
 //!
 //! Migration 0081 turns the switch on for every install, including one the user switched off. The
 //! store's public API does the reads and writes. A raw connection runs the migration up to a given
@@ -60,6 +60,54 @@ fn migrate_to(path: &Path, target: i64) {
             .unwrap();
         MIGRATOR.run_to(target, &mut connection).await.unwrap();
     });
+}
+
+#[test]
+fn automatic_pr_upgrade_respects_a_recorded_opt_out() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("store.sqlite");
+    migrate_to(&path, 166);
+    try_sql(
+        &path,
+        r#"INSERT INTO process_audit (kind, payload)
+           VALUES ('settings.changed', '{"setting":"auto_create_pull_requests","new_value":false}')"#,
+    )
+    .unwrap();
+    let settings = SqliteStore::new(&path)
+        .unwrap()
+        .orchestrator_settings()
+        .unwrap();
+    assert!(!settings.auto_create_pull_requests);
+    assert!(settings.chat_pr_delivery);
+}
+
+#[test]
+fn automatic_pr_upgrade_does_not_publish_a_backlog() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("store.sqlite");
+    migrate_to(&path, 166);
+    try_sql(
+        &path,
+        "INSERT INTO projects (id, root_path, settings) VALUES ('p1', '/repo', '{}')",
+    )
+    .unwrap();
+    try_sql(
+        &path,
+        r#"INSERT INTO tasks (id, project_id, state, contract_json, version)
+           VALUES ('t1', 'p1', '"Succeeded"', '{"delivery":"PullRequest"}', 1)"#,
+    )
+    .unwrap();
+    let store = SqliteStore::new(&path).unwrap();
+    assert!(
+        !store
+            .orchestrator_settings()
+            .unwrap()
+            .auto_create_pull_requests
+    );
+    assert_eq!(
+        store.local_pull_request_task_page(0, 10).unwrap(),
+        [(1, "t1".to_owned())]
+    );
 }
 
 /// Gives every other setting a value other than its default, and the switch the value an

@@ -46,7 +46,8 @@ The person sets the bounds: budgets, approval settings, destructive-action rules
 Registering a repository lets orchestrators act inside it without asking; per-action approval is an opt-in setting, never the default.
 An orchestrator may clone and register a repository that a goal the person chose needs, and every registration is audited and visible.
 Destructive actions are never automatic and always wait for the person.
-Merging to a protected default branch is the person's act: agents open and update pull requests, and the merge waits for the person.
+Agents submit code changes by pull request by default, including changes to MCAO itself. Repository settings and verification still apply.
+Work outside a repository ends with a report. Merging to a protected default branch is the person's act.
 Every action, grant and use lands in a tamper-evident audit trail, so the person can always see afterwards what ran without them.
 Permission levels harden what an agent does but are not a sandbox, and the docs say so.
 
@@ -62,7 +63,6 @@ It is not a team tool: one person owns the fleet, its authority and its queue, a
 It is not a model provider or a credential store: agents run on the person's own provider sign-ins, and GitHub is read through their own `gh` sign-in.
 It is not an agent harness of its own: it standardizes on one external harness for every orchestrator and worker, so supervision, steering and recovery work one way everywhere.
 It is not a CI system, a project tracker or a terminal multiplexer.
-It never publishes to its own upstream repository.
 
 A change aligns when it lets one person run more agents concurrently with less supervision, or when it makes the evidence that a result is correct stronger, harder to fake or easier to see.
 A change should be resisted when it makes the person approve or watch agent steps that the engine or a reviewer agent could handle, lets any agent certify or weaken its own verification, lets an agent change its own bounds, merge to a protected branch or choose what to work on, adds users beyond the one person, or hides an unknown behind a reassuring state.

@@ -52,7 +52,7 @@ use orchestrator_store::{
 
 use super::actions::{project_name, ALWAYS_DECIDE_REFUSED, SUB_WORKSTREAM_DIRECT_ROUTE_DETAIL};
 use super::conversation_runtime::level_may_act_unattended;
-use super::projects_defaults::{envelope_for, project_id_for_code};
+use super::projects_defaults::{project_default_delivery, project_id_for_code};
 use super::*;
 
 /// The approver an autonomous run records: the orchestrator agent itself. Its proposal names the
@@ -1292,7 +1292,7 @@ impl DaemonApi {
         turn_id: &str,
     ) -> Option<TaskOverride> {
         let chosen = contract.delivery?;
-        let default = self.project_default_delivery(&contract.project_id, contract.kind)?;
+        let default = project_default_delivery(&self.store, &contract.project_id, contract.kind)?;
         (chosen != default).then(|| TaskOverride {
             task_id: String::new(),
             field: "delivery".to_owned(),
@@ -1302,33 +1302,6 @@ impl DaemonApi {
             turn_id: turn_id.to_owned(),
             created_at: String::new(),
         })
-    }
-
-    /// The delivery a chat task of `kind` gets in the project when nobody asks for another: the
-    /// mode's delivery when chat may ask for it, else a local review, else a report. A scout
-    /// always reports, and a project that runs in place can only report.
-    fn project_default_delivery(&self, project_id: &str, kind: TaskKind) -> Option<DeliveryPolicy> {
-        let envelope = envelope_for(&self.store, Some(project_id), kind).ok()?;
-        let mode = self
-            .store
-            .effective_project_defaults(project_id)
-            .ok()?
-            .map(|row| row.typed().mode.delivery());
-        let preferred = match (kind, mode) {
-            (TaskKind::Investigate, _) => DeliveryPolicy::ReportOnly,
-            (TaskKind::Implement, Some(delivery)) => delivery,
-            (TaskKind::Implement, None) => DeliveryPolicy::LocalReview,
-        };
-        Some(
-            [
-                preferred,
-                DeliveryPolicy::LocalReview,
-                DeliveryPolicy::ReportOnly,
-            ]
-            .into_iter()
-            .find(|delivery| envelope.delivery_grants(*delivery))
-            .unwrap_or(DeliveryPolicy::ReportOnly),
-        )
     }
 }
 

@@ -635,7 +635,7 @@ fn the_unattended_worker_and_auto_pr_settings_round_trip_apply_live_and_survive_
         defaults["worker_limits"],
         json!({"max_concurrent_workers": 10, "max_workers_per_project": 10})
     );
-    assert_eq!(defaults["auto_create_pull_requests"], false);
+    assert_eq!(defaults["auto_create_pull_requests"], true);
     assert_eq!(defaults["work_paused"], false);
 
     api.dispatch(
@@ -646,7 +646,7 @@ fn the_unattended_worker_and_auto_pr_settings_round_trip_apply_live_and_survive_
             "unattended_full_permission": true,
             "default_task_permission": "full",
             "worker_limits": {"max_concurrent_workers": 3, "max_workers_per_project": 2},
-            "auto_create_pull_requests": true,
+            "auto_create_pull_requests": false,
             "work_paused": true,
         }),
     )
@@ -659,7 +659,7 @@ fn the_unattended_worker_and_auto_pr_settings_round_trip_apply_live_and_survive_
         saved["worker_limits"],
         json!({"max_concurrent_workers": 3, "max_workers_per_project": 2})
     );
-    assert_eq!(saved["auto_create_pull_requests"], true);
+    assert_eq!(saved["auto_create_pull_requests"], false);
     assert_eq!(saved["work_paused"], true);
     // The running scheduler takes the new pair at its next pass, with no restart.
     let limits = api.config.limits.get();

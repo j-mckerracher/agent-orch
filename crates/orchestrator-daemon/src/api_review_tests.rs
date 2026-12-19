@@ -354,6 +354,7 @@ fn request_approval_binds_the_delivery_digest_and_is_replayable() {
         .unwrap();
     assert_eq!(stored["target_ref"], TARGET_REF);
     assert_eq!(stored["base_sha"], fixture.base_sha.as_str());
+    assert_eq!(stored["workspace_id"], "workspace-1");
 }
 
 #[test]
@@ -444,6 +445,33 @@ fn evidence_without_an_approval_is_missing_and_pinned_to_head() {
         .unwrap()
         .contains("+candidate"));
     assert_eq!(result["verification"][0]["matches_candidate"], true);
+    assert_path_free(&fixture, &result);
+}
+
+#[test]
+fn evidence_without_approval_uses_the_latest_workspace_when_attempts_have_multiple_workspaces() {
+    let fixture = fixture();
+    fixture
+        .api
+        .store
+        .add_workspace(&Workspace {
+            id: "workspace-2".into(),
+            task_id: "task-1".into(),
+            path: fixture.worktree_path.to_string_lossy().into_owned(),
+            branch: "mcao/task-1-retry".into(),
+            base_commit: fixture.base_sha.clone(),
+        })
+        .unwrap();
+
+    let result = evidence(&fixture);
+
+    assert_eq!(result["state"], "missing");
+    assert_eq!(result["workspace"]["id"], "workspace-2");
+    assert_eq!(
+        result["candidate"]["commit"],
+        fixture.candidate_sha.as_str()
+    );
+    assert_eq!(result["snapshot"]["diff_state"], "complete");
     assert_path_free(&fixture, &result);
 }
 

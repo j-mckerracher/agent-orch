@@ -6,23 +6,17 @@
 //! replaces a prior result. It stores evidence only and opens no referenced
 //! worktree or log paths.
 //!
-//! [`SqliteStore::settle_verification`] records a run, settles the candidate
-//! attempt, and queues any local review in one transaction. A result that
-//! arrives after the task leaves `Verifying` is discarded.
+//! [`SqliteStore::settle_verification`] records a run and settles the candidate
+//! attempt in one transaction. A result that arrives after the task leaves
+//! `Verifying` is discarded.
 //!
 //! Updated: 2026-11-07T23:46:24-07:00.
 
-use orchestrator_core::approval::{Actor, ApprovalAction, ApprovalActionKind, ParameterDigest};
-use orchestrator_core::assignment_profile::TaskAssignment;
-use orchestrator_core::authorization::ActionKind;
 use orchestrator_core::records::VerificationRun;
 use orchestrator_core::task::{AttemptState, SessionState, TaskEvent, TaskState, TransitionError};
-use orchestrator_core::verification_selection::status_admits_delivery;
-use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
+use serde_json::Value;
 use sqlx::{Row, Sqlite, Transaction};
 
-use crate::sqlite_approvals::request_approval_in;
 use crate::sqlite_events::append_durable_event;
 use crate::sqlite_ops::{
     apply_task_event_in, bump_task_version, current_task_state, decode, encode, validate_task_id,
@@ -41,102 +35,6 @@ pub enum Settlement {
     /// The task or attempt was no longer `Verifying` and `CandidateReady`, for
     /// example because it was cancelled while the check ran. Nothing was written.
     Superseded,
-}
-
-async fn request_local_review(
-    transaction: &mut Transaction<'_, Sqlite>,
-    run: &VerificationRun,
-    attempt_id: &str,
-    details: &str,
-) -> Result<(), StoreError> {
-    let binding = sqlx::query(
-        "SELECT p.root_path, w.id, w.base_commit, t.assignment_json FROM tasks t \
-         JOIN projects p ON p.id = t.project_id \
-         JOIN attempts a ON a.task_id = t.id AND a.id = ? \
-         JOIN workspaces w ON w.task_id = t.id \
-         WHERE t.id = ? AND json_extract(t.contract_json, '$.delivery') = 'LocalReview' \
-           AND json_extract(t.contract_json, '$.kind') = 'Implement' \
-           AND COALESCE(t.placement, json_extract(t.contract_json, '$.execution_target')) = 'local' \
-         ORDER BY (w.id LIKE '%-' || a.attempt_number) DESC, w.rowid DESC LIMIT 1",
-    )
-    .bind(attempt_id)
-    .bind(&run.task_id)
-    .fetch_optional(&mut **transaction)
-    .await?;
-    let Some(binding) = binding else {
-        return Ok(());
-    };
-    let base: String = binding.try_get("base_commit")?;
-    if run.commit.is_empty() || run.commit == base {
-        return Ok(());
-    }
-
-    let assignment = binding
-        .try_get::<Option<String>, _>("assignment_json")?
-        .as_deref()
-        .map(decode::<TaskAssignment>)
-        .transpose()?;
-    let deliverable = status_admits_delivery(
-        &run.status,
-        &run.task_id,
-        assignment.as_ref(),
-        &decode(details)?,
-    );
-    let destination: String = binding.try_get("root_path")?;
-    let workspace_id: String = binding.try_get("id")?;
-    let rebound = sqlx::query(
-        "UPDATE approval_parameters AS p SET parameters = json_set(p.parameters, '$.workspace_id', ?) \
-         FROM (SELECT id, action, status FROM approvals \
-               WHERE task_id = ? AND json_extract(action, '$.kind.kind') = 'LocalReviewMerge' \
-               ORDER BY rowid DESC LIMIT 1) AS latest \
-         WHERE p.approval_id = latest.id AND latest.status != 'superseded' \
-           AND json_extract(latest.action, '$.candidate_commit') = ? \
-           AND json_extract(p.parameters, '$.destination') = ? \
-           AND json_extract(p.parameters, '$.base_sha') = ?",
-    )
-    .bind(&workspace_id)
-    .bind(&run.task_id)
-    .bind(&run.commit)
-    .bind(&destination)
-    .bind(&base)
-    .execute(&mut **transaction)
-    .await?;
-    if rebound.rows_affected() > 0 {
-        return Ok(());
-    }
-
-    let target = deliverable
-        .then(|| format!("refs/heads/orchestrator/review/{}-{}", run.task_id, run.commit));
-    let mut parameters = json!({
-        "action": "local_review",
-        "destination": destination,
-        "base_sha": base,
-        "target_ref": target,
-    });
-    let digest = Sha256::digest(encode(&parameters)?.as_bytes());
-    parameters["workspace_id"] = json!(workspace_id);
-    let id = format!("local-review-{:x}", Sha256::digest(run.id.as_bytes()));
-    let invalid_approval = |error: orchestrator_core::approval::ApprovalError| StoreError::Corrupt {
-        task_id: run.task_id.clone(),
-        detail: error.to_string(),
-    };
-    let approval = ApprovalAction::new(
-        ApprovalActionKind::Delivery(ActionKind::LocalReviewMerge),
-        ParameterDigest::from_sha256(digest.into()),
-        &run.commit,
-        &run.task_id,
-    )
-    .map_err(invalid_approval)?;
-    request_approval_in(
-        transaction,
-        id,
-        approval,
-        Actor::Agent("local-review".to_owned()),
-        Some(encode(&parameters)?),
-    )
-    .await
-    .map_err(invalid_approval)?;
-    Ok(())
 }
 
 impl SqliteStore {
@@ -249,9 +147,6 @@ impl SqliteStore {
             .bind(&attempt_id)
             .execute(&mut *transaction)
             .await?;
-            if settled == AttemptState::Succeeded {
-                request_local_review(&mut transaction, &run, &attempt_id, &details).await?;
-            }
             bump_task_version(&mut transaction, &task_id).await?;
             let payload = serde_json::json!({
                 "attempt_id": &attempt_id,

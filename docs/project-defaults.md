@@ -15,21 +15,17 @@ On the Repositories page, a filter box appears when more than 10 repositories ar
 
 | Mode | What happens to a finished task |
 | --- | --- |
-| Review only (`local-only`) | It waits for your review on this machine. Nothing leaves it. |
-| Pull request, run checks (`direct-pr`) | It is checked, then offered as a pull request. You open it yourself, except a cloud run's result: you approve it, and the app opens the pull request. |
+| Review only (`local-only`) | The candidate stays on this machine. Finishing a local task does not request approval. |
+| Pull request, run checks (`direct-pr`) | Eligible local changes go to a pull request by default. Cloud candidates still need their own verification and publication permissions. |
 | Pull request, full verification (`no-mistakes`) | Like `direct-pr`, but the repository needs checks and every one must pass first. |
 
 ## Who opens the pull request
 
-On a repository whose delivery is a pull request, an implementation task opens its own pull request when its agent can keep working on it: Claude and Copilot at Auto or Full, and Codex at Full. The agent commits, pushes its branch, opens the pull request, and waits. MCAO watches the pull request and resumes the agent with what needs fixing ([Tasks](tasks.md)). Every other task keeps the old flow, in which MCAO opens the pull request after verification. The rule is not a setting. It does not apply to:
+With [automatic pull requests](settings.md) on, MCAO independently verifies the finished candidate before opening or adopting its pull request. Workers do not publish their own pull requests.
 
-- review-only repositories (`local-only`), which never leave the machine;
-- tasks that are not implementation tasks, or whose delivery is not a pull request;
-- Codex at Auto, whose agent cannot be resumed at its level, and Restricted, which gives the worker no shell.
+With automatic pull requests off, an omitted PullRequest delivery resolves to LocalReview. The candidate stays on this machine until someone opens Review & Decisions and requests a local review; no approval is created before that request.
 
 The agent never merges and never force-pushes. Its git and `gh` use the GitHub account that is active in `gh` on this machine, not a per-task account.
-
-The gate above, the rules that let the agent push and open its pull request, and the merge and force-push denies land with the worker-owned pull request change (DPES-1108 part A). A build without that change keeps the old flow for every task.
 
 ## Base branch
 

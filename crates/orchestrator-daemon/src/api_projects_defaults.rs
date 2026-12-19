@@ -24,7 +24,9 @@ use orchestrator_core::authorization::Authorization;
 use orchestrator_core::contract::{
     DeliveryPolicy, ExecutionTarget, TaskContract, TaskKind, VerificationPolicy,
 };
-use orchestrator_core::orchestrator_action::{Action, ProposeTask};
+use orchestrator_core::orchestrator_action::{
+    parse_block_with_delivery, Action, ActionBlock, BlockError, BlockScope, ProposeTask,
+};
 use orchestrator_core::policy_layers::{
     resolve, resolve_agent, EffectivePolicy, Resolved, TaskChoice,
 };
@@ -160,7 +162,8 @@ pub(super) fn envelope_for(
         return Ok(chat_task_envelope());
     };
     let defaults = row.typed();
-    let setting = store.orchestrator_settings()?.chat_pr_delivery;
+    let settings = store.orchestrator_settings()?;
+    let setting = settings.chat_pr_delivery && settings.auto_create_pull_requests;
     Ok(task_envelope_for(Some(&defaults), setting, kind))
 }
 
@@ -175,6 +178,34 @@ pub(super) fn project_id_for_code(store: &SqliteStore, code: &str) -> Option<Str
         (Some(project), None) => Some(project.id),
         _ => None,
     }
+}
+
+/// Prefer a pull request only when the task's current chat permissions allow one.
+pub(super) fn project_default_delivery(
+    store: &SqliteStore,
+    project_id: &str,
+    kind: TaskKind,
+) -> Option<DeliveryPolicy> {
+    let envelope = envelope_for(store, Some(project_id), kind).ok()?;
+    [
+        DeliveryPolicy::PullRequest,
+        DeliveryPolicy::LocalReview,
+        DeliveryPolicy::ReportOnly,
+    ]
+    .into_iter()
+    .find(|delivery| envelope.delivery_grants(*delivery))
+}
+
+pub(super) fn parse_proposals(
+    store: &SqliteStore,
+    held: &str,
+    scope: BlockScope<'_>,
+) -> Result<ActionBlock, BlockError> {
+    parse_block_with_delivery(held, scope, |code| {
+        project_id_for_code(store, code)
+            .and_then(|id| project_default_delivery(store, &id, TaskKind::Implement))
+            .unwrap_or(DeliveryPolicy::LocalReview)
+    })
 }
 
 /// The envelope's refusal of a `task.propose`, as the reply sink checks it when it stores the
@@ -305,12 +336,18 @@ impl DaemonApi {
             .map_err(map_store_error)?
             .as_ref()
             .map(ProjectDefaultsRow::typed);
-        let machine = self
+        let settings = self
             .store
             .orchestrator_settings()
-            .map_err(map_store_error)?
-            .policy_defaults;
-        Ok(resolve(&task, stored.as_ref(), &machine, in_place))
+            .map_err(map_store_error)?;
+        let mut policy = resolve(&task, stored.as_ref(), &settings.policy_defaults, in_place);
+        if task.delivery.is_none()
+            && !settings.auto_create_pull_requests
+            && policy.delivery.value == DeliveryPolicy::PullRequest
+        {
+            policy.delivery.value = DeliveryPolicy::LocalReview;
+        }
+        Ok(policy)
     }
 
     /// `projects.effective_policy` (DPES-692). Reads only: the delivery, verification and agent a

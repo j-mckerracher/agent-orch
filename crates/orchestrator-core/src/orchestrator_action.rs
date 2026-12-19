@@ -1615,6 +1615,16 @@ struct DeliveryName {
 
 /// Parses held text, which starts at the fence line, into a validated block.
 pub fn parse_block(held: &str, scope: BlockScope<'_>) -> Result<ActionBlock, BlockError> {
+    parse_block_with_delivery(held, scope, |_| default_delivery())
+}
+
+/// Resolve omitted implementation delivery before the card and its digest are stored.
+/// An explicit local choice must never become permission to publish.
+pub fn parse_block_with_delivery(
+    held: &str,
+    scope: BlockScope<'_>,
+    implementation_delivery: impl Fn(&str) -> DeliveryPolicy,
+) -> Result<ActionBlock, BlockError> {
     let (first, after_first) = held.split_once('\n').unwrap_or((held, ""));
     if first.trim_end() != ACTION_FENCE {
         return Err(BlockError::Malformed);
@@ -1645,12 +1655,13 @@ pub fn parse_block(held: &str, scope: BlockScope<'_>) -> Result<ActionBlock, Blo
         .into_iter()
         .map(|entry| (entry.action, entry.why))
         .unzip();
-    // serde fills LocalReview for an omitted delivery. A scout has no candidate to review and its envelope
-    // grants only ReportOnly, so its omitted delivery is ReportOnly.
     for (action, name) in actions.iter_mut().zip(&names.actions) {
         if let Action::TaskPropose(propose) = action {
-            if propose.task_kind == TaskKind::Investigate && name.delivery.is_none() {
-                propose.delivery = DeliveryPolicy::ReportOnly;
+            if name.delivery.is_none() {
+                propose.delivery = match propose.task_kind {
+                    TaskKind::Investigate => DeliveryPolicy::ReportOnly,
+                    TaskKind::Implement => implementation_delivery(&propose.project),
+                };
             }
         }
     }

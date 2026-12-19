@@ -137,6 +137,7 @@ impl DaemonApi {
                     "action": action.as_str(),
                     "destination": destination,
                     "base_sha": workspace.base_commit,
+                    "workspace_id": workspace.id,
                     "target_ref": target_ref,
                 });
                 let approval = self
@@ -253,6 +254,18 @@ impl DaemonApi {
         let bound_workspace = stored
             .as_ref()
             .and_then(|parameters| parameters["workspace_id"].as_str());
+        let latest_workspace = if bound_workspace.is_none() {
+            self.store
+                .latest_workspace_for_task(&request.task_id)
+                .map_err(map_store_error)?
+        } else {
+            None
+        };
+        let bound_workspace = bound_workspace.or_else(|| {
+            latest_workspace
+                .as_ref()
+                .map(|workspace| workspace.id.as_str())
+        });
         // Evidence for a task whose slot went back to the pool carries no checkout.
         let workspace = match self.selected_workspace(&request.task_id, bound_workspace) {
             Ok(workspace) => Some(workspace),

@@ -65,7 +65,7 @@ use orchestrator_cloud::submit::{is_target, is_toolchain_profile};
 use orchestrator_core::assignment_profile::AgentSource;
 use orchestrator_core::battery::{BatteryReading, LowBatteryThreshold};
 use orchestrator_core::cli_permission::{CliGuardPolicy, CliGuardProjection, CliRole};
-use orchestrator_core::contract::{DeliveryPolicy, ExecutionTarget, ModelSelection, TaskKind};
+use orchestrator_core::contract::{ExecutionTarget, ModelSelection, TaskKind};
 use orchestrator_core::mcp_server::McpServerRecord;
 use orchestrator_core::permission::{PermissionLevel, TASK_DEFAULT_PERMISSION};
 use orchestrator_core::records::Workspace;
@@ -5806,12 +5806,11 @@ fn abandon_babysit(inner: &Inner, job: &Job) {
 
 /// The session's status lines that count for its settlement: a `pr-opened` line only for a task
 /// that delivers by its worker's pull request.
-fn reported_lines(store: &SqliteStore, job: &Job, tail: &StatusTail) -> Vec<StatusLine> {
-    let reports = reports_pull_requests(store, &job.task_id);
+fn reported_lines(job: &Job, tail: &StatusTail) -> Vec<StatusLine> {
     tail.lines
         .iter()
         .map(|(_, line)| line.clone())
-        .filter(|line| reports || line.verb != StatusVerb::PullRequestOpened)
+        .filter(|line| job.owns_pull_request || line.verb != StatusVerb::PullRequestOpened)
         .collect()
 }
 
@@ -5835,7 +5834,7 @@ fn continue_unfinished(
         return None;
     }
     let agent_session_id = tail.agent_session_id.clone()?;
-    let lines = reported_lines(store, job, tail);
+    let lines = reported_lines(job, tail);
     let progress = status_rules::continuation(&lines, job.continued.from, job.continued.times)?;
     let session_id = match store.continue_running_session(owner, &job.agent, &agent_session_id) {
         Ok(session_id) => session_id,
@@ -5880,7 +5879,7 @@ fn settled_by_report(
     tail: &StatusTail,
     final_message: Option<&str>,
 ) -> bool {
-    let lines = reported_lines(store, job, tail);
+    let lines = reported_lines(job, tail);
     match status_rules::settle(&lines) {
         Settlement::Ordinary => false,
         Settlement::ReportedFailure(note) => {
@@ -5992,13 +5991,10 @@ fn park(
     }
 }
 
-/// Whether a task's worker may report the pull request it opened: an Implement task that delivers
-/// by pull request. Any other task's `pr-opened` line is ignored.
-fn reports_pull_requests(store: &SqliteStore, task_id: &str) -> bool {
-    store.get(task_id).is_ok_and(|task| {
-        task.contract.kind == TaskKind::Implement
-            && task.contract.delivery == DeliveryPolicy::PullRequest
-    })
+/// A worker's pull-request claim is trusted only when it was given worker-owned publication.
+/// Ordinary tasks leave publication to the daemon after independent verification.
+fn reports_pull_requests(job: &Job) -> bool {
+    job.owns_pull_request
 }
 
 /// Records the pull requests a run reported as claims of its attempt, for MCAO to check and adopt.
@@ -6008,7 +6004,7 @@ fn record_pull_request_claims(
     job: &Job,
     tail: &StatusTail,
 ) -> Result<(), String> {
-    if !reports_pull_requests(store, &job.task_id) {
+    if !reports_pull_requests(job) {
         return Ok(());
     }
     let reports: Vec<PullRequestReport> = tail

@@ -77,7 +77,7 @@ pub struct OrchestratorSettings {
     pub default_task_permission: PermissionLevel,
     /// Migration 0101: the most workers running at once, across all projects and per project.
     pub worker_limits: WorkerLimits,
-    /// Migration 0101: a local task on a pull-request project opens its pull request when it succeeds.
+    /// On by default since migration 0167. Eligible local tasks open a pull request on success.
     pub auto_create_pull_requests: bool,
     /// Migration 0105 (DPES-1220): stops all orchestrators from assigning work to agents when true.
     pub work_paused: bool,
@@ -1243,7 +1243,7 @@ mod tests {
         let store = SqliteStore::new(&path).unwrap();
         let defaults = store.orchestrator_settings().unwrap();
         assert!(!defaults.unattended_pr_tasks && !defaults.unattended_full_permission);
-        assert!(!defaults.auto_create_pull_requests);
+        assert!(defaults.auto_create_pull_requests);
         assert!(!defaults.work_paused);
         assert_eq!(defaults.default_task_permission, PermissionLevel::Auto);
         assert_eq!(defaults.worker_limits, WorkerLimits::default());
@@ -1258,7 +1258,7 @@ mod tests {
                 unattended_full_permission: Some(true),
                 default_task_permission: Some(PermissionLevel::Full),
                 worker_limits: Some(limits),
-                auto_create_pull_requests: Some(true),
+                auto_create_pull_requests: Some(false),
                 work_paused: Some(true),
                 ..SettingsPatch::default()
             })
@@ -1269,7 +1269,7 @@ mod tests {
             .orchestrator_settings()
             .unwrap();
         assert!(saved.unattended_pr_tasks && saved.unattended_full_permission);
-        assert!(saved.auto_create_pull_requests);
+        assert!(!saved.auto_create_pull_requests);
         assert!(saved.work_paused);
         assert_eq!(saved.default_task_permission, PermissionLevel::Full);
         assert_eq!(saved.worker_limits, limits);

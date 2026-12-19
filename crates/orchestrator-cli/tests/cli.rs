@@ -27,7 +27,7 @@ use std::time::{Duration, Instant};
 
 use orchestrator_private_fs::{DataDirectoryLock, FactoryResetAccess, FACTORY_RESET_PENDING};
 use orchestrator_runtime::is_process_running;
-use orchestrator_store::{ProjectDefaultsRow, SqliteStore, Store};
+use orchestrator_store::{ProjectDefaultsRow, SettingsPatch, SqliteStore, Store};
 use tempfile::TempDir;
 
 const CLI: &str = env!("CARGO_BIN_EXE_orchestrator-cli");
@@ -158,6 +158,7 @@ fn run_admits_task_with_project_checks_and_standard_profile() {
     run_success(&fixture, "checked-task");
     let store = SqliteStore::new(&fixture.data.join("store.sqlite")).unwrap();
     let task = store.get("checked-task").unwrap();
+    assert_eq!(task.contract.delivery, DeliveryPolicy::PullRequest);
     assert_eq!(
         task.contract.verification,
         VerificationPolicy::Commands {
@@ -167,6 +168,26 @@ fn run_admits_task_with_project_checks_and_standard_profile() {
     assert_eq!(
         task.assignment.map(|assignment| assignment.profile()),
         Some(AssignmentProfile::Standard)
+    );
+}
+
+#[test]
+fn cli_uses_local_review_when_automatic_pull_requests_are_disabled() {
+    let fixture = fixture(successful_script());
+    register_project_with_checks(&fixture, "direct-pr", vec![vec!["true".to_owned()]]);
+    let store = SqliteStore::new(&fixture.data.join("store.sqlite")).unwrap();
+    store
+        .update_orchestrator_settings(&SettingsPatch {
+            auto_create_pull_requests: Some(false),
+            ..SettingsPatch::default()
+        })
+        .unwrap();
+
+    run_success(&fixture, "local-review-task");
+
+    assert_eq!(
+        store.get("local-review-task").unwrap().contract.delivery,
+        DeliveryPolicy::LocalReview
     );
 }
 

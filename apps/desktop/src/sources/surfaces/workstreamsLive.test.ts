@@ -205,7 +205,7 @@ describe("live workstreams adapter", () => {
           profile: "standard",
           dependencies: [],
           verification: "None",
-          delivery: "LocalReview",
+          delivery: "ReportOnly",
           execution_target: "local",
           autonomy: "ApprovalRequired",
           max_retries: 1,

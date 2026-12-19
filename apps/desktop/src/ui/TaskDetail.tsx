@@ -150,7 +150,7 @@ export const DISCARD_CONFIRM_TEXT =
 
 const DELIVERY_PHRASE = {
   ReportOnly: "reports only",
-  LocalReview: "ends in a local review",
+  LocalReview: "keeps changes local",
   PullRequest: "ends in a pull request",
 } as const;
 
@@ -296,7 +296,8 @@ function TaskView({ projectId, taskId, questionId, record }: { projectId: string
 
   // One primary action by state; an action the task or the daemon cannot take is not shown.
   const failed = record.state === "Failed" || record.state === "VerificationFailed";
-  const primary = awaitingReview ? (
+  const canReviewCandidate = record.state === "Succeeded" && record.contract.delivery === "LocalReview" && !archived && !discarded;
+  const primary = awaitingReview || canReviewCandidate ? (
     <Button variant="primary" onClick={() => router.navigate({ name: "global", view: "review", taskId })}>
       Review changes
     </Button>

@@ -928,11 +928,14 @@ describe("live mutations", () => {
       await user.click(within(form).getByRole("button", { name: "Queue task" }));
       expect(await screen.findByText(/Add task "Add a REPL": recorded by the daemon/)).toBeInTheDocument();
       await waitFor(() => expect(rowOf("Add a REPL")).toHaveTextContent("Docs"));
-      expect(paramsOf(fake, "workstreams.add_task")[0]).toMatchObject({
+      const request = paramsOf(fake, "workstreams.add_task")[0];
+      expect(request).toMatchObject({
         workstream_id: "ws-a",
         objective_id: "obj-a2",
         contract: { project_id: A, objective: "Add a REPL", kind: "Implement", agent: "codex" },
       });
+      expect(request).not.toHaveProperty("contract.delivery");
+      expect(request).not.toHaveProperty("contract.verification");
       expect(screen.queryByRole("form", { name: "Add task" })).not.toBeInTheDocument();
     });
 

@@ -9,13 +9,12 @@
 use std::fs::{self, File, OpenOptions};
 use std::path::{Path, PathBuf};
 
-use orchestrator_agents::task_session;
 use orchestrator_agents::workflow_agent::{self, WorkflowAgent};
 use orchestrator_core::brief::{
     KnowledgeEntry, KnowledgeSource, ShellAccess, StagedInput, WorkstreamContext,
     WorkstreamInstructions,
 };
-use orchestrator_core::contract::{DeliveryPolicy, TaskContract, TaskKind};
+use orchestrator_core::contract::{TaskContract, TaskKind};
 use orchestrator_core::knowledge::{check_key, is_stale, DocumentKind, KnowledgeOwner};
 use orchestrator_core::permission::PermissionLevel;
 use orchestrator_core::project_mode::ProjectMode;
@@ -92,39 +91,9 @@ pub(crate) fn shell_access(agent: &str, level: PermissionLevel) -> ShellAccess {
     }
 }
 
-/// Whether an agent has pre-execution merge denial rules. Only agents that enforce pre-execution
-/// merge denials may own pull requests, because the brief and post-hoc detection cannot undo an
-/// irreversible merge.
+/// Whether an agent has pre-execution merge denial rules.
 pub(crate) fn agent_enforces_merge_denial(agent: &str) -> bool {
     matches!(agent, "claude-code" | "github-copilot")
-}
-
-/// Whether a task's worker opens and owns its pull request (DPES-1108). Only an Implement task
-/// that delivers by pull request, in a project that is not LocalOnly, with
-/// `auto_create_pull_requests` enabled, and whose destination is positively identified as a
-/// permitted HTTPS GitHub repository with a validated base branch, owns it, and only at Auto or
-/// Full. The agent must both resume at that level and enforce pre-execution merge denials (Claude
-/// Code and GitHub Copilot; Codex and OMP lack per-command merge denials).
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn owns_pull_request(
-    kind: TaskKind,
-    delivery: DeliveryPolicy,
-    project_local_only: bool,
-    auto_create_pull_requests: bool,
-    permitted_https_origin: bool,
-    has_validated_base: bool,
-    agent: &str,
-    level: PermissionLevel,
-) -> bool {
-    kind == TaskKind::Implement
-        && delivery == DeliveryPolicy::PullRequest
-        && !project_local_only
-        && auto_create_pull_requests
-        && permitted_https_origin
-        && has_validated_base
-        && matches!(level, PermissionLevel::Auto | PermissionLevel::Full)
-        && agent_enforces_merge_denial(agent)
-        && task_session::resume_refusal(agent, level).is_none()
 }
 
 /// Returns `true` only when `project_id`'s `origin` is positively identified as a single,
@@ -238,32 +207,14 @@ fn check_babysit_endpoint(bound: &RepoRef, endpoint: &str) -> Result<(), &'stati
     Ok(())
 }
 
-/// [`owns_pull_request`] for a task run by `agent`, with its project's mode, publishing switch,
-/// permitted HTTPS origin, and validated base branch read now. Any unreadable setting,
-/// ambiguous or SSH origin, or unresolved base fails closed (no ownership). A failover
-/// launch passes the backup's agent: ownership follows the agent that actually runs.
+/// A task run never gives its worker publication ownership. The daemon publishes a verified
+/// candidate after the task has settled successfully.
 pub(crate) fn owns_pull_request_for(
-    store: &SqliteStore,
-    contract: &TaskContract,
-    agent: &str,
+    _store: &SqliteStore,
+    _contract: &TaskContract,
+    _agent: &str,
 ) -> bool {
-    let project_local_only = landing_of(store, &contract.project_id)
-        .map_or(true, |(mode, _)| mode == ProjectMode::LocalOnly);
-    let auto_create_pull_requests = store
-        .orchestrator_settings()
-        .is_ok_and(|settings| settings.auto_create_pull_requests);
-    let permitted_https_origin = project_has_permitted_https_origin(&contract.project_id);
-    let has_validated_base = pull_request_base_for(store, &contract.project_id).is_some();
-    owns_pull_request(
-        contract.kind,
-        contract.delivery,
-        project_local_only,
-        auto_create_pull_requests,
-        permitted_https_origin,
-        has_validated_base,
-        agent,
-        contract.permission,
-    )
+    false
 }
 /// The refusal for an implementation task whose level gives it no shell that can build or test.
 /// Read-only tasks are never refused here.
@@ -600,90 +551,6 @@ mod tests {
             shell_refusal(TaskKind::Implement, "claude-code", Auto),
             None
         );
-    }
-
-    #[test]
-    fn only_a_pull_request_implementation_in_a_shared_project_at_auto_or_full_owns_its_pull_request(
-    ) {
-        use DeliveryPolicy::{LocalReview, PullRequest};
-        use PermissionLevel::{Auto, Extended, Full, Restricted};
-        let owner = |agent: &str, level, local_only| {
-            owns_pull_request(
-                TaskKind::Implement,
-                PullRequest,
-                local_only,
-                true,
-                true,
-                true,
-                agent,
-                level,
-            )
-        };
-        assert!(owner("claude-code", Auto, false));
-        assert!(owner("claude-code", Full, false));
-        assert!(owner("github-copilot", Auto, false));
-        assert!(owner("github-copilot", Full, false));
-        // Codex and OMP lack per-command merge denials, so neither owns pull requests.
-        assert!(!owner("codex", Full, false));
-        assert!(!owner(orchestrator_agents::OMP_AGENT, Auto, false));
-        assert!(!owner(orchestrator_agents::OMP_AGENT, Full, false));
-        assert!(!owner("codex", Auto, false));
-        assert!(!owner("codex", Extended, false));
-        assert!(!owner("codex", Restricted, false));
-        assert!(!owner("claude-code", Restricted, false));
-        assert!(!owner("claude-code", Auto, true));
-        assert!(!owner("claude-code", Full, true));
-        // Publishing switch off, unpermitted/SSH/ambiguous origin, or unresolved base disables ownership.
-        assert!(!owns_pull_request(
-            TaskKind::Implement,
-            PullRequest,
-            false,
-            false,
-            true,
-            true,
-            "claude-code",
-            Auto,
-        ));
-        assert!(!owns_pull_request(
-            TaskKind::Implement,
-            PullRequest,
-            false,
-            true,
-            false,
-            true,
-            "claude-code",
-            Auto,
-        ));
-        assert!(!owns_pull_request(
-            TaskKind::Implement,
-            PullRequest,
-            false,
-            true,
-            true,
-            false,
-            "claude-code",
-            Auto,
-        ));
-        assert!(!owns_pull_request(
-            TaskKind::Implement,
-            LocalReview,
-            false,
-            true,
-            true,
-            true,
-            "claude-code",
-            Auto,
-        ));
-        assert!(!owns_pull_request(
-            TaskKind::Investigate,
-            PullRequest,
-            false,
-            true,
-            true,
-            true,
-            "claude-code",
-            Auto,
-        ));
     }
 
     #[test]

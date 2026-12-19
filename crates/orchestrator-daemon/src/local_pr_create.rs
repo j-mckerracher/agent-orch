@@ -1,5 +1,4 @@
-//! Pull request creation for a local task once the user turns `auto_create_pull_requests` on
-//! (DPES-1105).
+//! Pull request creation for local tasks while `auto_create_pull_requests` is on (the default).
 //!
 //! The switch is the user's approval: a local task that succeeded and delivers by pull request is
 //! pushed and opened here under the user's `gh` login, with no card. The remote rules are the cloud

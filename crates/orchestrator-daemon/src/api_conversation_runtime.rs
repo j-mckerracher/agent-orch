@@ -31,8 +31,8 @@ use serde_json::Value;
 use orchestrator_agents::modes::{ModeRequest, ResolvedMode};
 use orchestrator_agents::{AgentCatalog, ImageInput, SelectionReason, UsageReport};
 use orchestrator_core::orchestrator_action::{
-    parse_block, Action, ActionBlock, ActionKind, BlockError, BlockScope, HeldBlock, ReplyFilter,
-    ACTION_FENCE, MAX_ACTION_BLOCK_BYTES,
+    Action, ActionBlock, ActionKind, BlockError, BlockScope, HeldBlock, ReplyFilter, ACTION_FENCE,
+    MAX_ACTION_BLOCK_BYTES,
 };
 use orchestrator_core::permission::{PermissionLevel, PERMISSION_LEVEL_UNSUPPORTED};
 use orchestrator_core::workstream::WorkstreamState;
@@ -54,7 +54,7 @@ use super::home_directory::with_in_place_delivery;
 use super::landing_api::{merge_denial, with_project_merge_methods};
 use super::load::LoadHandle;
 use super::project_root::{root_denial, task_root_detail, ProjectRoots};
-use super::projects_defaults::{denial_of, revise_denial};
+use super::projects_defaults::{denial_of, parse_proposals, revise_denial};
 use super::skills::{invocation, skill_roots, with_skill};
 use super::split_nudge::{proposes_split, SplitNudges};
 use super::wake::{wake_effort, wake_effort_tier, WakeRoute};
@@ -837,7 +837,7 @@ impl Shared {
             ConversationTarget::Workstream(id) => Some(self.workstream_level(id)),
             ConversationTarget::Global => None,
         };
-        let block = match parse_block(&held, block_scope(target, level.as_ref())) {
+        let block = match parse_proposals(&self.store, &held, block_scope(target, level.as_ref())) {
             Ok(block) => block,
             Err(error) => {
                 let reason = error.code();
@@ -1484,7 +1484,11 @@ impl ReplySink {
             ConversationTarget::Workstream(id) => Some(self.shared.workstream_level(id)),
             _ => None,
         };
-        match parse_block(&text, block_scope(&self.target, level.as_ref())) {
+        match parse_proposals(
+            &self.shared.store,
+            &text,
+            block_scope(&self.target, level.as_ref()),
+        ) {
             // Each `task.propose` is checked against its own project's envelope as it is
             // now. `resolve_as` checks a task again on approve, because the project's mode
             // or `chat_pr_delivery` may change before the user decides (DPES-1105).
