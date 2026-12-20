@@ -103,7 +103,7 @@ export class FakeChannel implements RpcChannel {
   finish(reason: DaemonError | null): void {
     if (this.closed) return;
     this.closed = true;
-    this.daemon.releaseChannel(this);
+    this.daemon.releaseChannel();
     for (const listener of this.closeListeners) listener(reason);
   }
 }
@@ -372,14 +372,14 @@ export class FakeDaemon implements DaemonConnector {
     for (const channel of this.channels) channel.finish(new DaemonError("disconnected", "connection lost"));
   }
 
-  /** Releases one live channel slot when a channel closes, idempotent per channel via `closed`. */
-  releaseChannel(channel: FakeChannel): void {
+  /** Releases one live channel slot when a channel closes (no per-channel state needed). */
+  releaseChannel(): void {
     const release = () => {
       this.liveChannels = Math.max(0, this.liveChannels - 1);
     };
-    // closeDelayMs: 0 defers one macrotask too long for sequential probes; release on the
-    // microtask so the slot frees before the next probe opens (matches the fire-and-forget
-    // close path in tauriConnector). Any positive delay is a genuine macrotask delay.
+    // closeDelayMs: 0 releases on the microtask queue so the slot frees before the next
+    // sequential probe opens (matches the fire-and-forget close path in tauriConnector).
+    // Any positive delay is a genuine macrotask delay via setTimeout.
     if (this.closeDelayMs === 0) {
       queueMicrotask(release);
     } else if (this.closeDelayMs !== undefined) {
