@@ -103,6 +103,7 @@ export class FakeChannel implements RpcChannel {
   finish(reason: DaemonError | null): void {
     if (this.closed) return;
     this.closed = true;
+    this.daemon.releaseChannel(this);
     for (const listener of this.closeListeners) listener(reason);
   }
 }
@@ -194,6 +195,14 @@ export class FakeDaemon implements DaemonConnector {
   /** Capability names an older daemon does not know: a handshake naming one is rejected, as `auth.rs` does. */
   unknownCapabilities: Capability[] = [];
   openRequests: Capability[][] = [];
+  /** When set, `open()` rejects with an io-style refusal once this many channels are live. */
+  maxLiveChannels?: number;
+  /** When set, decrementing `liveChannels` on `channel.close()` is deferred by this many ms (0 = next macrotask). */
+  closeDelayMs?: number;
+  /** Live channels opened but not yet released; mirrors the daemon's connection cap. */
+  private liveChannels = 0;
+  /** Count of `open()` refusals due to the live-channel cap, exposed for assertions. */
+  capRefusals = 0;
   /** Journal identity advertised in the Welcome; null omits it, as an older daemon would. */
   journalEpoch: string | null = "epoch-1";
   /** Approver flag advertised in the Welcome; null omits it, as an older daemon would. */
@@ -314,6 +323,11 @@ export class FakeDaemon implements DaemonConnector {
     if (requested.some((capability) => this.unknownCapabilities.includes(capability))) {
       throw new DaemonError("capability-unavailable", "the daemon does not offer a requested capability", -32002);
     }
+    if (this.maxLiveChannels !== undefined && this.liveChannels >= this.maxLiveChannels) {
+      this.capRefusals += 1;
+      throw new DaemonError("disconnected", "too many open daemon connections");
+    }
+    this.liveChannels += 1;
     const channel = new FakeChannel(this);
     this.channels.push(channel);
     return {
@@ -356,6 +370,23 @@ export class FakeDaemon implements DaemonConnector {
   /** Drops every live connection as a crash or restart would. */
   drop(): void {
     for (const channel of this.channels) channel.finish(new DaemonError("disconnected", "connection lost"));
+  }
+
+  /** Releases one live channel slot when a channel closes, idempotent per channel via `closed`. */
+  releaseChannel(channel: FakeChannel): void {
+    const release = () => {
+      this.liveChannels = Math.max(0, this.liveChannels - 1);
+    };
+    // closeDelayMs: 0 defers one macrotask too long for sequential probes; release on the
+    // microtask so the slot frees before the next probe opens (matches the fire-and-forget
+    // close path in tauriConnector). Any positive delay is a genuine macrotask delay.
+    if (this.closeDelayMs === 0) {
+      queueMicrotask(release);
+    } else if (this.closeDelayMs !== undefined) {
+      setTimeout(release, this.closeDelayMs);
+    } else {
+      release();
+    }
   }
 
   get live(): FakeChannel[] {

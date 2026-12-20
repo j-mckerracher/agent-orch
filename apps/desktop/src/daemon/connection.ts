@@ -225,8 +225,12 @@ export class ConnectionManager extends Store<ConnectionSnapshot> {
     const bare = await this.connector.open(required);
     try {
       const optional = this.requested.filter((capability) => this.optional.includes(capability));
-      const offered = await Promise.all(optional.map((capability) => this.offers(required, capability)));
-      const kept = new Set(optional.filter((_, index) => offered[index]));
+      const kept = new Set<Capability>();
+      // Probe one optional capability at a time so fire-and-forget closes cannot collide
+      // with Bridge::MAX_CONNECTIONS (8); a live probe channel holds one slot until it closes.
+      for (const capability of optional) {
+        if (await this.offers(required, capability)) kept.add(capability);
+      }
       if (kept.size === 0) return bare;
       bare.channel.close();
       return await this.connector.open(
