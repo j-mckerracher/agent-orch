@@ -13,6 +13,8 @@ export interface DecisionNotificationSnapshot {
   error: string | null;
   /** True while the first-run step that asks for notifications is still owed. A turn-on or turn-off answers it. */
   onboarding: boolean;
+  /** Why reminders are paused right now, or absent/empty when they are not. */
+  reminder_paused_reason?: string | null;
 }
 
 export interface DecisionNotificationSettings {
@@ -49,6 +51,7 @@ const PREVIEW_SNAPSHOT: DecisionNotificationSnapshot = {
   pending_count: null,
   error: "Native notifications are unavailable in this preview.",
   onboarding: false,
+  reminder_paused_reason: null,
 };
 
 function validInterval(value: unknown): value is number | null {
@@ -95,7 +98,9 @@ function parseSnapshot(value: unknown): DecisionNotificationSnapshot {
     !("error" in value) ||
     !(value.error === null || (typeof value.error === "string" && value.error.length <= 240)) ||
     !("onboarding" in value) ||
-    typeof value.onboarding !== "boolean"
+    typeof value.onboarding !== "boolean" ||
+    !("reminder_paused_reason" in value) ||
+    !(value.reminder_paused_reason === null || typeof value.reminder_paused_reason === "string")
   ) {
     throw new Error("Native notifications returned invalid status.");
   }
@@ -110,6 +115,7 @@ function parseSnapshot(value: unknown): DecisionNotificationSnapshot {
     pending_count: value.pending_count,
     error: value.error,
     onboarding: value.onboarding,
+    reminder_paused_reason: value.reminder_paused_reason ?? null,
   };
 }
 
