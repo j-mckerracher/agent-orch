@@ -126,6 +126,9 @@ pub struct Status {
     pub permission: Permission,
     pub pending_count: Option<usize>,
     pub error: Option<String>,
+    /// Why reminders are paused right now, or `None` when they are not. Surfaces e.g. a missing
+    /// `queue` capability in Welcome so the person sees a reason instead of a silent pause.
+    pub reminder_paused_reason: Option<String>,
 }
 
 /// A turn-on or turn-off's place in the order its page made them: the session of the page load it came from, and its
@@ -291,6 +294,9 @@ struct RuntimeState {
     /// Pending decisions whose task is waiting on a dependency (excluded from reminders).
     /// `None` when that is unknown, which also pauses reminders.
     held_ids: Option<BTreeSet<String>>,
+    /// Whether the Welcome advertised the `queue` capability. When false, `queue.snapshot` is
+    /// never sent and reminders pause with a visible reason.
+    queue_available: bool,
     /// Tickets issued to permission reads and answers, and the newest ticket whose result was applied.
     permission_issued: u64,
     permission_applied: u64,
@@ -356,6 +362,8 @@ struct Inner {
     /// The OS prompt request that is waiting for an answer, if any. It is locked across each settings save, so a
     /// Disable always finds the waiter an Enable installed, and an Enable never opens a prompt after a Disable saved.
     prompt_waiter: Mutex<Option<mpsc::Sender<PromptAnswer>>>,
+    /// Single-flight guard so macOS permission queries never block the drain thread.
+    permission_refresh_in_flight: Arc<AtomicBool>,
 }
 
 #[derive(Clone)]
@@ -381,6 +389,7 @@ impl Service {
             permission_issued: 0,
             permission_applied: 0,
             refresh_generation: 0,
+            queue_available: true,
         };
         Ok(Self(Arc::new(Inner {
             app,
@@ -397,6 +406,7 @@ impl Service {
             toggle_order: Mutex::new(ToggleOrder::default()),
             page_sessions: AtomicU64::new(0),
             prompt_waiter: Mutex::new(None),
+            permission_refresh_in_flight: Arc::new(AtomicBool::new(false)),
         })))
     }
 
@@ -609,6 +619,7 @@ fn unavailable_status(error: &str) -> Status {
         permission: Permission::Unavailable,
         pending_count: None,
         error: Some(error.to_owned()),
+        reminder_paused_reason: None,
     }
 }
 
@@ -817,6 +828,13 @@ fn status(inner: &Inner) -> Status {
         permission: runtime.permission,
         pending_count: runtime.pending_count,
         error: shown_error(inner.settings_error.as_deref(), runtime.error.as_deref()),
+        reminder_paused_reason: if runtime.queue_available {
+            None
+        } else {
+            Some(
+                "Reminders paused: the local daemon does not report a queue capability.".to_owned(),
+            )
+        },
     }
 }
 
@@ -944,12 +962,34 @@ async fn await_os_answer(answer: mpsc::Receiver<PromptAnswer>) -> Result<(), &'s
     }
 }
 
+#[cfg(test)]
+type PermissionQueryFn = dyn Fn() -> Option<Permission> + Send + Sync;
+
+/// Test-only replacement for the OS permission read, so a slow query can be injected. A field on
+/// `Inner` would be unreachable: no test can build an `Inner` (it owns a real `AppHandle`), so the
+/// seam lives where the query is read.
+#[cfg(test)]
+static PERMISSION_QUERY_OVERRIDE: Mutex<Option<Box<PermissionQueryFn>>> = Mutex::new(None);
+
+/// The OS permission read, or the injected one under test.
+fn query_permission() -> Option<Permission> {
+    #[cfg(test)]
+    if let Some(query) = PERMISSION_QUERY_OVERRIDE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+    {
+        return query();
+    }
+    os_permission()
+}
+
 fn refresh_permission(inner: &Inner) {
     let ticket = {
         let mut runtime = inner.runtime.lock().unwrap_or_else(|e| e.into_inner());
         take_permission_ticket(&mut runtime)
     };
-    let (state, error) = match os_permission() {
+    let (state, error) = match query_permission() {
         Some(state) => (state, None),
         None => (Permission::Unavailable, Some(OS_UNAVAILABLE)),
     };
@@ -1115,7 +1155,6 @@ fn update_badge(inner: &Inner, count: Option<usize>) -> Result<(), &'static str>
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
         let _ = (inner, count);
-        return Err("Decision badges are unavailable on this platform.");
     }
     Ok(())
 }
@@ -1145,12 +1184,119 @@ fn mark_unknown(inner: &Inner, message: &str) {
     publish(inner, &status(inner));
 }
 
+/// In-memory journal cursor persisted across reconnects within one `run` invocation.
+#[derive(Default)]
+struct JournalCursor {
+    last_sequence: i64,
+    epoch: Option<String>,
+    requested_ts: BTreeMap<String, u64>,
+    pending_ack: BTreeSet<String>,
+}
+
+/// Builds the `events.subscribe` params from a cursor. Sequence `<= 0` means "from the
+/// beginning" (`{}`); otherwise `after_sequence` is set, with `epoch` only when present.
+fn subscribe_params(sequence: i64, epoch: Option<&str>) -> Value {
+    if sequence <= 0 {
+        return json!({});
+    }
+    match epoch {
+        Some(epoch) => json!({ "after_sequence": sequence, "epoch": epoch }),
+        None => json!({ "after_sequence": sequence }),
+    }
+}
+
+/// Advances a cursor to `sequence` only when it is exactly `cursor + 1` (contiguous replay).
+/// On a gap the cursor is left untouched and `Err(())` is returned.
+fn advance_cursor(cursor: &mut i64, sequence: i64) -> Result<(), ()> {
+    if sequence == *cursor + 1 {
+        *cursor = sequence;
+        Ok(())
+    } else {
+        Err(())
+    }
+}
+
+/// True when a stored Welcome epoch differs from the new one, meaning the journal was reset.
+/// Returns `false` when no epoch has been stored yet (first connect).
+fn epoch_reset_needed(stored: Option<&str>, welcome_epoch: Option<&str>) -> bool {
+    stored.is_some() && stored != welcome_epoch
+}
+
+/// True when the subscribe reply carries a `-32017` (`ReplayGap`) or `-32018` (`EpochMismatch`)
+/// error code, meaning the stored cursor is stale and must reset to 0.
+fn is_cursor_reset_error(message: &Value) -> bool {
+    matches!(
+        message.get("error").and_then(|e| e.get("code")).and_then(Value::as_i64),
+        Some(-32017 | -32018)
+    )
+}
+
+/// True when `welcome["capabilities"]` contains an array item equal to `name`.
+fn welcome_has_capability(welcome: &Value, name: &str) -> bool {
+    welcome
+        .get("capabilities")
+        .and_then(Value::as_array)
+        .is_some_and(|caps| caps.iter().any(|c| c.as_str() == Some(name)))
+}
+
+/// Drop guard that always releases `permission_refresh_in_flight`, even on panic.
+struct InFlightGuard<'a>(&'a AtomicBool);
+
+impl Drop for InFlightGuard<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
+/// Claims the single-flight permission-refresh slot on `flag`, spawns `work` on a background
+/// thread, and always releases the slot when the thread finishes (even on panic) or the spawn
+/// fails. Returns `true` when this call won the claim, `false` when a refresh is already in flight
+/// or could not be started.
+fn try_start_permission_refresh(
+    flag: Arc<AtomicBool>,
+    work: impl FnOnce() + Send + 'static,
+) -> bool {
+    if flag
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
+        return false;
+    }
+    let flag_clone = Arc::clone(&flag);
+    let spawned = std::thread::Builder::new()
+        .name("decision-notifications-permission".into())
+        .spawn(move || {
+            let _guard = InFlightGuard(flag_clone.as_ref());
+            work();
+        });
+    if spawned.is_err() {
+        flag.store(false, Ordering::Release);
+        return false;
+    }
+    true
+}
+
+/// Refreshes OS permission off the drain thread, coalesced so at most one refresh runs at a
+/// time. Returns immediately when a refresh is already in flight.
+fn spawn_permission_refresh(inner: &Arc<Inner>) {
+    let inner = Arc::clone(inner);
+    let flag = Arc::clone(&inner.permission_refresh_in_flight);
+    let work = move || {
+        refresh_permission(&inner);
+        if !inner.stop.load(Ordering::Acquire) {
+            publish(&inner, &status(&inner));
+        }
+    };
+    let _ = try_start_permission_refresh(flag, work);
+}
+
 fn run(inner: Arc<Inner>) {
-    refresh_permission(&inner);
+    spawn_permission_refresh(&inner);
     // The first snapshot of this process is the baseline: decisions already pending at app start
     // are recorded silently. Every later snapshot, including the first one after a reconnect, is
     // not: a decision that appeared while disconnected is announced.
     let mut baseline_done = false;
+    let mut cursor = JournalCursor::default();
     loop {
         if inner.stop.load(Ordering::Acquire) {
             return;
@@ -1171,27 +1317,45 @@ fn run(inner: Arc<Inner>) {
         };
         // `queue.snapshot` tells which pending decisions wait on a dependency. A daemon without
         // it still works; reminders then pause because the hold state is unknown.
-        let (relay, queue_available) =
-            match open(&[Capability::Events, Capability::Approvals, Capability::Queue]) {
-                Ok((relay, _)) => (relay, true),
-                Err(RelayError::UnsupportedCapability) => {
-                    match open(&[Capability::Events, Capability::Approvals]) {
-                        Ok((relay, _)) => (relay, false),
-                        Err(_) => {
-                            mark_unknown(&inner, "Unable to connect to the local daemon.");
-                            sleep_or_stop(&inner, RETRY_DELAY);
-                            continue;
-                        }
+        let (relay, welcome) = match open(&[Capability::Events, Capability::Approvals, Capability::Queue])
+        {
+            Ok((relay, welcome)) => (relay, welcome),
+            Err(RelayError::UnsupportedCapability) => {
+                match open(&[Capability::Events, Capability::Approvals]) {
+                    Ok((relay, welcome)) => (relay, welcome),
+                    Err(_) => {
+                        mark_unknown(&inner, "Unable to connect to the local daemon.");
+                        sleep_or_stop(&inner, RETRY_DELAY);
+                        continue;
                     }
                 }
-                Err(_) => {
-                    mark_unknown(&inner, "Unable to connect to the local daemon.");
-                    sleep_or_stop(&inner, RETRY_DELAY);
-                    continue;
-                }
-            };
+            }
+            Err(_) => {
+                mark_unknown(&inner, "Unable to connect to the local daemon.");
+                sleep_or_stop(&inner, RETRY_DELAY);
+                continue;
+            }
+        };
+        let welcome_epoch = welcome.get("journal_epoch").and_then(Value::as_str);
+        if epoch_reset_needed(cursor.epoch.as_deref(), welcome_epoch) {
+            cursor.last_sequence = 0;
+            cursor.requested_ts.clear();
+            cursor.pending_ack.clear();
+        }
+        cursor.epoch = welcome_epoch.map(str::to_owned);
+        let queue_available = welcome_has_capability(&welcome, "queue");
+        let mut runtime = inner.runtime.lock().unwrap_or_else(|e| e.into_inner());
+        runtime.queue_available = queue_available;
+        drop(runtime);
         let mut next_id = 1_u64;
-        if send_rpc(&relay, next_id, "events.subscribe", json!({})).is_err() {
+        if send_rpc(
+            &relay,
+            next_id,
+            "events.subscribe",
+            subscribe_params(cursor.last_sequence, cursor.epoch.as_deref()),
+        )
+        .is_err()
+        {
             relay.close();
             mark_unknown(&inner, "Unable to subscribe to decision events.");
             continue;
@@ -1210,11 +1374,13 @@ fn run(inner: Arc<Inner>) {
         let subscription_deadline = Instant::now() + Duration::from_secs(10);
         let mut initial = false;
         // Real journal timestamps of unresolved `approval.requested` events (replayed or live).
-        let mut requested_ts = BTreeMap::<String, u64>::new();
-        let mut pending_ack = BTreeSet::<String>::new();
+        // Kept on the cursor so they survive reconnects instead of being lost each iteration.
         let mut snapshot_deadline = Instant::now() + SNAPSHOT_INTERVAL;
         let mut new_deadline: Option<Instant> = None;
         let mut reminder_deadline = Instant::now() + Duration::from_secs(30);
+        // One-shot flag: after a -32017/-32018 rejection with cursor > 0, reconnect immediately
+        // once instead of sleeping RETRY_DELAY, so the notifier does not tight-loop at cursor 0.
+        let mut immediate_reconnect = false;
         loop {
             if inner.stop.load(Ordering::Acquire) {
                 relay.close();
@@ -1253,7 +1419,7 @@ fn run(inner: Arc<Inner>) {
                 new_deadline = None;
             }
             if now >= reminder_deadline && initial {
-                refresh_permission(&inner);
+                spawn_permission_refresh(&inner);
                 publish(&inner, &status(&inner));
                 send_due_reminder(&inner);
                 reminder_deadline = now + Duration::from_secs(30);
@@ -1269,6 +1435,14 @@ fn run(inner: Arc<Inner>) {
                             .and_then(Value::as_str)
                             .map(str::to_owned);
                         if subscription.is_none() {
+                            if is_cursor_reset_error(&message) && cursor.last_sequence > 0 {
+                                cursor.last_sequence = 0;
+                                cursor.epoch = None;
+                                cursor.requested_ts.clear();
+                                cursor.pending_ack.clear();
+                                immediate_reconnect = true;
+                                break;
+                            }
                             mark_unknown(&inner, "Decision event subscription was rejected.");
                             break;
                         }
@@ -1305,8 +1479,8 @@ fn run(inner: Arc<Inner>) {
                                 &ids,
                                 held,
                                 !baseline_done,
-                                &requested_ts,
-                                &pending_ack,
+                                &cursor.requested_ts,
+                                &cursor.pending_ack,
                             );
                             refresh_known_count(&inner);
                             initial = true;
@@ -1314,7 +1488,7 @@ fn run(inner: Arc<Inner>) {
                             // Decided under the state lock, which an enable also takes, so a snapshot that
                             // predates the latest refresh or enable decides nothing.
                             notify_new(&inner, outstanding_generation);
-                            pending_ack.clear();
+                            cursor.pending_ack.clear();
                             snapshot_deadline = Instant::now() + SNAPSHOT_INTERVAL;
                             publish(&inner, &status(&inner));
                         }
@@ -1334,7 +1508,20 @@ fn run(inner: Arc<Inner>) {
                         }
                         let event = &params["event"];
                         let kind = event.get("kind").and_then(Value::as_str).unwrap_or("");
+                        let seq = event.get("sequence").and_then(Value::as_i64);
+                        if let Some(seq) = seq {
+                            if seq != cursor.last_sequence + 1 {
+                                mark_unknown(
+                                    &inner,
+                                    "Decision event stream had a sequence gap.",
+                                );
+                                break;
+                            }
+                        }
                         let Some(id) = event.get("payload").and_then(approval_id) else {
+                            if let Some(seq) = seq {
+                                let _ = advance_cursor(&mut cursor.last_sequence, seq);
+                            }
                             continue;
                         };
                         if kind == "approval.requested" {
@@ -1344,16 +1531,16 @@ fn run(inner: Arc<Inner>) {
                                 .and_then(Value::as_str)
                                 .and_then(parse_timestamp)
                             {
-                                remember_requested(&mut requested_ts, &id, at);
+                                remember_requested(&mut cursor.requested_ts, &id, at);
                                 adopt_requested_at(&inner, &id, at);
                             }
                             if initial {
                                 new_deadline = Some(Instant::now() + AGGREGATE_WINDOW);
                             }
                         } else if is_acknowledgement_event(kind) {
-                            requested_ts.remove(&id);
+                            cursor.requested_ts.remove(&id);
                             if answer_must_be_kept(outstanding.as_ref(), kind)
-                                && !insert_acknowledgement_id(&mut pending_ack, &id)
+                                && !insert_acknowledgement_id(&mut cursor.pending_ack, &id)
                             {
                                 mark_unknown(
                                     &inner,
@@ -1363,6 +1550,9 @@ fn run(inner: Arc<Inner>) {
                             }
                             apply_answered_event(&inner, &id);
                             new_deadline = Some(Instant::now() + AGGREGATE_WINDOW);
+                        }
+                        if let Some(seq) = seq {
+                            let _ = advance_cursor(&mut cursor.last_sequence, seq);
                         }
                     } else if message.get("method").and_then(Value::as_str) == Some("events.error")
                     {
@@ -1390,7 +1580,11 @@ fn run(inner: Arc<Inner>) {
                     "Daemon event connection lost; pending state unknown.",
                 );
             }
-            sleep_or_stop(&inner, RETRY_DELAY);
+            let skip_sleep = immediate_reconnect;
+            immediate_reconnect = false;
+            if !skip_sleep {
+                sleep_or_stop(&inner, RETRY_DELAY);
+            }
         }
     }
 }
@@ -1654,6 +1848,7 @@ fn recoverable_daemon_error(error: Option<&str>) -> bool {
                 | "Pending decision snapshot timed out."
                 | "Unable to read pending decisions."
                 | "Decision event stream failed."
+                | "Decision event stream had a sequence gap."
                 | "Decision event backlog exceeded its safe limit."
                 | "Acknowledgement backlog exceeded its safe limit."
                 | "New decision backlog exceeded its safe limit."
@@ -3308,5 +3503,192 @@ mod tests {
         assert_eq!(read.deadline, before_refresh);
         assert!(answer_must_be_kept(Some(&read), "approval.approved"));
         assert!(answer_must_be_kept(Some(&read), "review.changes_requested"));
+    }
+
+    #[test]
+    fn subscribe_params_from_zero_is_empty() {
+        assert_eq!(subscribe_params(0, None), serde_json::json!({}));
+        assert_eq!(subscribe_params(0, Some("e1")), serde_json::json!({}));
+    }
+
+    #[test]
+    fn subscribe_params_carries_after_sequence_and_epoch() {
+        assert_eq!(
+            subscribe_params(5, Some("e1")),
+            serde_json::json!({ "after_sequence": 5, "epoch": "e1" })
+        );
+        assert_eq!(
+            subscribe_params(5, None),
+            serde_json::json!({ "after_sequence": 5 })
+        );
+    }
+
+    #[test]
+    fn advance_cursor_moves_only_on_contiguous_sequence() {
+        let mut cursor = 0;
+        assert_eq!(advance_cursor(&mut cursor, 1), Ok(()));
+        assert_eq!(cursor, 1);
+        assert_eq!(advance_cursor(&mut cursor, 2), Ok(()));
+        assert_eq!(cursor, 2);
+        // A gap leaves the cursor untouched.
+        assert_eq!(advance_cursor(&mut cursor, 4), Err(()));
+        assert_eq!(cursor, 2);
+        // A duplicate also leaves it untouched.
+        assert_eq!(advance_cursor(&mut cursor, 2), Err(()));
+        assert_eq!(cursor, 2);
+    }
+
+    #[test]
+    fn advance_cursor_applies_even_without_an_approval_id() {
+        // Non-approval events still advance the cursor in the drain loop.
+        let mut cursor = 3;
+        assert_eq!(advance_cursor(&mut cursor, 4), Ok(()));
+        assert_eq!(cursor, 4);
+    }
+
+    #[test]
+    fn epoch_reset_needed_only_on_changed_stored_epoch() {
+        assert!(!epoch_reset_needed(None, Some("e1")));
+        assert!(!epoch_reset_needed(Some("e1"), Some("e1")));
+        assert!(!epoch_reset_needed(None, None));
+        assert!(epoch_reset_needed(Some("e1"), Some("e2")));
+        assert!(epoch_reset_needed(Some("e1"), None));
+    }
+
+    #[test]
+    fn is_cursor_reset_error_matches_replay_gap_and_epoch_mismatch() {
+        assert!(is_cursor_reset_error(&serde_json::json!({ "error": { "code": -32017 } })));
+        assert!(is_cursor_reset_error(&serde_json::json!({ "error": { "code": -32018 } })));
+        assert!(!is_cursor_reset_error(&serde_json::json!({ "error": { "code": -32603 } })));
+        assert!(!is_cursor_reset_error(&serde_json::json!({ "error": { "code": -32600 } })));
+        assert!(!is_cursor_reset_error(&serde_json::json!({ "result": {} })));
+        assert!(!is_cursor_reset_error(&serde_json::json!({})));
+    }
+
+    #[test]
+    fn welcome_has_capability_inspects_the_capabilities_array() {
+        let with_queue = serde_json::json!({ "capabilities": ["events", "approvals", "queue"] });
+        let without_queue = serde_json::json!({ "capabilities": ["events", "approvals"] });
+        let no_caps = serde_json::json!({});
+        assert!(welcome_has_capability(&with_queue, "queue"));
+        assert!(welcome_has_capability(&with_queue, "events"));
+        assert!(!welcome_has_capability(&without_queue, "queue"));
+        assert!(!welcome_has_capability(&no_caps, "queue"));
+    }
+
+    #[test]
+    fn try_start_permission_refresh_coalesces_and_releases_after_slow_work() {
+        // AC6: the single-flight helper returns immediately even when work blocks for 2 seconds,
+        // and a second back-to-back call is coalesced. The flag is released after work completes.
+        let flag = Arc::new(AtomicBool::new(false));
+        let started = Arc::new(AtomicBool::new(false));
+        let started_clone = Arc::clone(&started);
+        let second_started = Arc::new(AtomicBool::new(false));
+        let second_started_clone = Arc::clone(&second_started);
+        let start = Instant::now();
+        assert!(
+            try_start_permission_refresh(Arc::clone(&flag), move || {
+                started_clone.store(true, Ordering::Release);
+                std::thread::sleep(Duration::from_secs(2));
+            }),
+            "first call must win the claim"
+        );
+        // Drain-tick-equivalent: call returns well under 100 ms even with 2 s of blocked work.
+        assert!(
+            start.elapsed() < Duration::from_millis(100),
+            "first call returned in {:?}",
+            start.elapsed()
+        );
+        // Flag is set while background work runs.
+        assert!(
+            flag.load(Ordering::Acquire),
+            "flag still set while background work runs"
+        );
+        // Second call coalesces: returns false and its closure never runs.
+        assert!(
+            !try_start_permission_refresh(Arc::clone(&flag), move || {
+                second_started_clone.store(true, Ordering::Release);
+            }),
+            "second call must be coalesced"
+        );
+        assert!(
+            !second_started.load(Ordering::Acquire),
+            "coalesced call did not run its work"
+        );
+        std::thread::sleep(Duration::from_secs(3));
+        assert!(
+            !flag.load(Ordering::Acquire),
+            "flag released after background work finished"
+        );
+    }
+
+    /// Releases every injected permission query, so one test's closure cannot outlive it.
+    struct QueryOverrideGuard;
+
+    impl Drop for QueryOverrideGuard {
+        fn drop(&mut self) {
+            *PERMISSION_QUERY_OVERRIDE
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()) = None;
+        }
+    }
+
+    fn install_permission_query(
+        query: impl Fn() -> Option<Permission> + Send + Sync + 'static,
+    ) -> QueryOverrideGuard {
+        *PERMISSION_QUERY_OVERRIDE
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(Box::new(query));
+        QueryOverrideGuard
+    }
+
+    #[test]
+    fn a_slow_injected_permission_query_never_blocks_the_drain_tick() {
+        // AC6: the drain tick starts a permission refresh and returns at once, even when the OS
+        // query it injects sleeps 2 s. A second tick while the thread runs is coalesced, and the
+        // single-flight flag is released once the thread finishes.
+        let finished = Arc::new(AtomicBool::new(false));
+        let finished_clone = Arc::clone(&finished);
+        let _override = install_permission_query(move || {
+            std::thread::sleep(Duration::from_secs(2));
+            finished_clone.store(true, Ordering::Release);
+            Some(Permission::Granted)
+        });
+        let flag = Arc::new(AtomicBool::new(false));
+        // Exactly what the drain loop does on a startup or 30 s reminder tick.
+        let start = Instant::now();
+        let first = try_start_permission_refresh(Arc::clone(&flag), move || {
+            let _ = query_permission();
+        });
+        let elapsed = start.elapsed();
+        assert!(first, "first tick must win the claim");
+        assert!(
+            elapsed < Duration::from_millis(100),
+            "drain tick took {elapsed:?} with a 2 s query"
+        );
+        assert!(
+            !try_start_permission_refresh(Arc::clone(&flag), move || {
+                let _ = query_permission();
+            }),
+            "second tick while the thread runs must be coalesced"
+        );
+        assert!(
+            flag.load(Ordering::Acquire),
+            "flag stays set while the query runs"
+        );
+        // Wait for the background thread, bounded so a stuck query fails instead of hanging.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !finished.load(Ordering::Acquire) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(finished.load(Ordering::Acquire), "injected query never ran");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while flag.load(Ordering::Acquire) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(
+            !flag.load(Ordering::Acquire),
+            "flag released after the query finished"
+        );
     }
 }

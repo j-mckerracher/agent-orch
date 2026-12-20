@@ -21,6 +21,7 @@ const snapshot = (overrides: Partial<DecisionNotificationSnapshot> = {}): Decisi
   pending_count: null,
   error: null,
   onboarding: false,
+  reminder_paused_reason: null,
   ...overrides,
 });
 
@@ -305,6 +306,27 @@ describe("notifications settings section", () => {
     await user.click(retry);
     expect(await screen.findByText("Notifications enabled.")).toBeInTheDocument();
     expect(vi.mocked(fake.client.set)).toHaveBeenCalledTimes(3);
+  });
+
+  it("renders the reminder-paused reason when the daemon omits the queue capability", async () => {
+    render(
+      <NotificationsSection
+        client={clientFor(
+          snapshot({
+            enabled: true,
+            permission: "granted",
+            pending_count: 1,
+            reminder_paused_reason:
+              "Reminders paused: the local daemon does not report a queue capability.",
+          }),
+        ).client}
+      />,
+    );
+    expect(
+      await screen.findByText(
+        "Reminders paused: the local daemon does not report a queue capability.",
+      ),
+    ).toHaveRole("alert");
   });
 
   it("saves the interval while an Enable waits for the system without sending the setting off", async () => {
