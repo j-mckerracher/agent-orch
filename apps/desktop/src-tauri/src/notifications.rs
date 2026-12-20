@@ -828,10 +828,12 @@ fn status(inner: &Inner) -> Status {
         permission: runtime.permission,
         pending_count: runtime.pending_count,
         error: shown_error(inner.settings_error.as_deref(), runtime.error.as_deref()),
-        reminder_paused_reason: if !runtime.queue_available {
-            Some("Reminders paused: the local daemon does not report a queue capability.".to_owned())
-        } else {
+        reminder_paused_reason: if runtime.queue_available {
             None
+        } else {
+            Some(
+                "Reminders paused: the local daemon does not report a queue capability.".to_owned(),
+            )
         },
     }
 }
@@ -1261,13 +1263,16 @@ fn try_start_permission_refresh(
         return false;
     }
     let flag_clone = Arc::clone(&flag);
-    let _ = std::thread::Builder::new()
+    let spawned = std::thread::Builder::new()
         .name("decision-notifications-permission".into())
         .spawn(move || {
             let _guard = InFlightGuard(flag_clone.as_ref());
             work();
         });
     if spawned.is_err() {
+        flag.store(false, Ordering::Release);
+        return false;
+    }
     true
 }
 
@@ -1843,6 +1848,7 @@ fn recoverable_daemon_error(error: Option<&str>) -> bool {
                 | "Pending decision snapshot timed out."
                 | "Unable to read pending decisions."
                 | "Decision event stream failed."
+                | "Decision event stream had a sequence gap."
                 | "Decision event backlog exceeded its safe limit."
                 | "Acknowledgement backlog exceeded its safe limit."
                 | "New decision backlog exceeded its safe limit."

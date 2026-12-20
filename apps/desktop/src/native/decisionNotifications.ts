@@ -106,6 +106,15 @@ function parseSnapshot(value: unknown): DecisionNotificationSnapshot {
   if (permission !== "granted" && permission !== "denied" && permission !== "prompt" && permission !== "unavailable" && permission !== "unknown") {
     throw new Error("Native notifications returned invalid status.");
   }
+  const reminderPausedReason =
+    "reminder_paused_reason" in value ? value.reminder_paused_reason : undefined;
+  if (
+    reminderPausedReason !== undefined &&
+    reminderPausedReason !== null &&
+    typeof reminderPausedReason !== "string"
+  ) {
+    throw new Error("Native notifications returned invalid status.");
+  }
   return {
     enabled: value.enabled,
     reminder_interval_minutes: value.reminder_interval_minutes,
@@ -113,7 +122,7 @@ function parseSnapshot(value: unknown): DecisionNotificationSnapshot {
     pending_count: value.pending_count,
     error: value.error,
     onboarding: value.onboarding,
-    reminder_paused_reason: value.reminder_paused_reason ?? null,
+    reminder_paused_reason: reminderPausedReason ?? null,
   };
 }
 
