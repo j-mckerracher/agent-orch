@@ -1638,7 +1638,8 @@
    "firstmate_link::tests::a_line_one_byte_over_the_bound_is_oversize",
    "firstmate_link::tests::a_message_over_the_bound_is_refused_before_queueing",
    "firstmate_link::tests::adapter_program_honors_the_override_only_in_debug_builds",
-   "firstmate_link::tests::data_dir_log_is_owner_only"
+   "firstmate_link::tests::data_dir_log_is_owner_only",
+   "firstmate_link::tests::a_dead_adapter_fails_open_without_waiting_out_the_timeout"
   ],
   "git-lib": [
    "identity_failure_fails_acquisition_with_the_os_error_and_keeps_the_artifact",
