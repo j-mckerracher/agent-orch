@@ -3,7 +3,7 @@ import { spawnSync } from "node:child_process";
 import path from "node:path";
 import { test } from "node:test";
 import { pathToFileURL } from "node:url";
-import { buildChildEnv, resolveTargetDir, takeUpdaterSecrets, takeWindowsSecrets, tauriConfigOverride, updaterDecision } from "./env.mjs";
+import { buildChildEnv, devCloudDecision, resolveTargetDir, takeUpdaterSecrets, takeWindowsSecrets, tauriConfigOverride, updaterDecision } from "./env.mjs";
 
 const signed = { sign: true, notarize: false };
 const unsigned = { sign: false, notarize: false };
@@ -106,4 +106,24 @@ test("one Tauri config merges the Windows signing fields and the updater switch,
   assert.deepEqual(JSON.parse(tauriConfigOverride({ windows, updaterPublicKey: "pub" })), {
     bundle: { windows, createUpdaterArtifacts: true }, plugins: { updater: { pubkey: "pub" } },
   });
+});
+
+test("a tag build with MCAO_DEV_CLOUD_DEFAULTS=1 is refused before anything spawns", () => {
+  assert.throws(
+    () => devCloudDecision({ MCAO_DEV_CLOUD_DEFAULTS: "1" }, "tag"),
+    (error) => error instanceof Error && error.message.includes("MCAO_DEV_CLOUD_DEFAULTS") && error.message.includes("tag"),
+  );
+});
+
+test("a non-tag build with MCAO_DEV_CLOUD_DEFAULTS=1 is accepted as an internal opt-in", () => {
+  assert.deepEqual(devCloudDecision({ MCAO_DEV_CLOUD_DEFAULTS: "1" }, "branch"), { enabled: true });
+  assert.deepEqual(devCloudDecision({ MCAO_DEV_CLOUD_DEFAULTS: "1" }, undefined), { enabled: true });
+});
+
+test("any other MCAO_DEV_CLOUD_DEFAULTS value leaves the development cloud defaults off", () => {
+  for (const value of ["0", "", "true", "2", " 1", " 1 ", undefined]) {
+    assert.deepEqual(devCloudDecision({ MCAO_DEV_CLOUD_DEFAULTS: value }, "tag"), { enabled: false }, String(value));
+  }
+  assert.deepEqual(devCloudDecision({}, "tag"), { enabled: false });
+  assert.deepEqual(devCloudDecision(null, "tag"), { enabled: false });
 });

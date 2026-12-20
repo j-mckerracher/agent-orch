@@ -3,6 +3,9 @@
 // The optional JSON is merged over src-tauri/tauri.bundle.conf.json by the Tauri CLI (scripts/release/package.mjs
 // passes the Windows signing fields and the updater switch this way). The updater signing key and password, when
 // present, are handed to the Tauri build only, never to the sidecar staging scripts.
+// MCAO_DEV_CLOUD_DEFAULTS=1 adds `--features dev-cloud-defaults` so the daemon launch injects the
+// development cloud stack; only the exact value 1 enables it, and scripts/release/package.mjs
+// refuses it for tag builds.
 //
 // Tauri's `--ci` flag reads the CI environment variable and accepts only
 // `true` or `false`; many CI systems and harnesses set `CI=1`, which aborts
@@ -20,6 +23,8 @@ if (!bundles.has(bundle) || ![0, 2].includes(rest.length) || (rest.length === 2 
   process.exit(2);
 }
 const config = rest.length === 2 ? ["--config", rest[1]] : [];
+// Explicit opt-in only: the exact value 1 enables the development cloud defaults.
+const devCloud = process.env.MCAO_DEV_CLOUD_DEFAULTS === "1" ? ["--features", "dev-cloud-defaults"] : [];
 
 const here = dirname(fileURLToPath(import.meta.url));
 const desktop = join(here, "..");
@@ -63,6 +68,7 @@ run(process.execPath, [
   "--config",
   "src-tauri/tauri.bundle.conf.json",
   ...config,
+  ...devCloud,
   "--bundles",
   bundle,
 ], updaterSecrets);

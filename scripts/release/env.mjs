@@ -48,6 +48,19 @@ export function updaterDecision(env, role) {
   return { enabled: true, publicKey: env.MCAO_UPDATER_PUBLIC_KEY.trim() };
 }
 
+// Whether this build ships the development cloud defaults. Only the exact value `1` enables the
+// desktop's `dev-cloud-defaults` cargo feature, so an internal build never silently switches the
+// daemon's cloud origin. A tag build with it set is a release hazard: signed release builds must
+// never send cloud traffic or identity tokens to the dev cloud stack, so the decision throws
+// before any child process starts.
+export function devCloudDecision(env, refType) {
+  const requested = env?.MCAO_DEV_CLOUD_DEFAULTS === "1";
+  if (requested && refType === "tag") {
+    throw new Error("Refusing release tag build with MCAO_DEV_CLOUD_DEFAULTS=1: signed release builds must not embed dev cloud defaults.");
+  }
+  return { enabled: requested };
+}
+
 // The one `--config` JSON for the Tauri build, or null when nothing overrides tauri.bundle.conf.json:
 // the Windows signing fields (the thumbprint is not a secret) and the updater switch plus public key.
 export function tauriConfigOverride({ windows, updaterPublicKey }) {

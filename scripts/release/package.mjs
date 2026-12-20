@@ -10,6 +10,8 @@
 // MCAO_UPDATES_ENABLED=true (a `v*` tag run only, see release.yml) also needs MCAO_UPDATER_PUBLIC_KEY,
 // TAURI_SIGNING_PRIVATE_KEY and TAURI_SIGNING_PRIVATE_KEY_PASSWORD; it adds the updater payload and its
 // signature to --out and an `updater` record to release-info.json. SHA256SUMS still lists the manual artifact only.
+// MCAO_DEV_CLOUD_DEFAULTS=1 (an internal opt-in for the dev cloud stack) is refused on a tag build:
+// a signed release must not embed the dev cloud defaults, so the check runs before anything spawns.
 // Secrets are never logged. The Windows certificate and password are removed from this process's
 // environment before anything is spawned and reach only the PowerShell step that imports the
 // certificate; the build child gets the certificate thumbprint through the Tauri --config argument instead.
@@ -22,7 +24,7 @@ import {
 } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { buildChildEnv, resolveTargetDir, takeUpdaterSecrets, takeWindowsSecrets, tauriConfigOverride, updaterDecision } from "./env.mjs";
+import { buildChildEnv, devCloudDecision, resolveTargetDir, takeUpdaterSecrets, takeWindowsSecrets, tauriConfigOverride, updaterDecision } from "./env.mjs";
 import { signingDecision } from "./signing.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -94,6 +96,13 @@ const childEnv = { ...buildChildEnv(platform, process.env, decision), CARGO_TARG
 const version = JSON.parse(readFileSync(join(desktop, "src-tauri", "tauri.conf.json"), "utf8")).version;
 if (process.env.GITHUB_REF_TYPE === "tag" && process.env.GITHUB_REF_NAME !== `v${version}`) {
   console.error(`::error::tag ${process.env.GITHUB_REF_NAME} does not match app version v${version}`);
+  process.exit(1);
+}
+// A tag build must never embed the development cloud defaults; check before any child process starts.
+try {
+  devCloudDecision(process.env, process.env.GITHUB_REF_TYPE);
+} catch (error) {
+  console.error(`::error::${error.message}`);
   process.exit(1);
 }
 const sha256 = (file) => createHash("sha256").update(readFileSync(file)).digest("hex");

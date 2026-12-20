@@ -25,6 +25,9 @@ pub const DAEMON_LOG_MAX_BYTES: u64 = 4 * 1024 * 1024;
 
 /// Dev cloud settings the desktop app gives the daemon for each variable the environment
 /// leaves unset. An app opened from the Dock or the Start menu inherits no shell environment.
+/// Only builds compiled with `dev-cloud-defaults` (internal packaging) use them; release
+/// builds inject nothing, so an unconfigured daemon reports `not_configured`.
+#[cfg_attr(not(any(feature = "dev-cloud-defaults", test)), allow(dead_code))]
 const DEV_CLOUD_DEFAULTS: [(&str, &str); 4] = [
     (
         "AGENT_ORCH_CLOUD_ORIGIN",
@@ -37,6 +40,18 @@ const DEV_CLOUD_DEFAULTS: [(&str, &str); 4] = [
     ("AGENT_ORCH_CLOUD_TARGET", "motif"),
     ("AGENT_ORCH_CLOUD_TOOLCHAIN_PROFILE", "standard"),
 ];
+
+/// The dev cloud defaults a build of this app injects: the table above when compiled with
+/// `dev-cloud-defaults`, nothing otherwise.
+#[cfg(feature = "dev-cloud-defaults")]
+fn dev_cloud_defaults() -> &'static [(&'static str, &'static str)] {
+    &DEV_CLOUD_DEFAULTS
+}
+
+#[cfg(not(feature = "dev-cloud-defaults"))]
+fn dev_cloud_defaults() -> &'static [(&'static str, &'static str)] {
+    &[]
+}
 
 /// Resolves the data directory the same way the daemon does, plus an
 /// `AGENT_ORCH_DATA_DIR` override. The host always passes the resolved path to
@@ -110,7 +125,7 @@ fn daemon_command(program: &Path, data_dir: &Path, stdout: Stdio, stderr: Stdio)
         .stdin(Stdio::piped())
         .stdout(stdout)
         .stderr(stderr);
-    apply_dev_cloud_defaults(&mut command, |key| std::env::var_os(key));
+    apply_dev_cloud_defaults(&mut command, dev_cloud_defaults(), |key| std::env::var_os(key));
     // The daemon can be launched from inside an agent's environment. Its inherited
     // marker would let a cleanup of that agent's process tree match the daemon.
     command
@@ -156,8 +171,12 @@ pub(crate) fn resume_factory_reset_command(
 
 /// Presence decides. An empty value is still set, so the daemon gets it exactly as the
 /// user wrote it.
-fn apply_dev_cloud_defaults(command: &mut Command, current: impl Fn(&str) -> Option<OsString>) {
-    for (key, value) in DEV_CLOUD_DEFAULTS {
+fn apply_dev_cloud_defaults(
+    command: &mut Command,
+    defaults: &[(&str, &str)],
+    current: impl Fn(&str) -> Option<OsString>,
+) {
+    for (key, value) in defaults {
         if current(key).is_none() {
             command.env(key, value);
         }
@@ -346,7 +365,7 @@ mod tests {
     #[test]
     fn an_unset_cloud_variable_gets_the_dev_stack_default() {
         let mut command = Command::new("orchestrator-daemon");
-        apply_dev_cloud_defaults(&mut command, |_| None);
+        apply_dev_cloud_defaults(&mut command, &DEV_CLOUD_DEFAULTS, |_| None);
         for (key, value) in [
             (
                 "AGENT_ORCH_CLOUD_ORIGIN",
@@ -371,7 +390,7 @@ mod tests {
     fn an_explicit_cloud_variable_is_inherited_while_the_others_get_defaults() {
         let mut command = Command::new("orchestrator-daemon");
         let explicit = only_set("AGENT_ORCH_CLOUD_ORIGIN", "https://elsewhere.example");
-        apply_dev_cloud_defaults(&mut command, explicit);
+        apply_dev_cloud_defaults(&mut command, &DEV_CLOUD_DEFAULTS, explicit);
         assert_eq!(set_by_command(&command, "AGENT_ORCH_CLOUD_ORIGIN"), None);
         assert_eq!(
             set_by_command(&command, "AGENT_ORCH_CLOUD_BUCKET").as_deref(),
@@ -382,8 +401,53 @@ mod tests {
     #[test]
     fn an_empty_cloud_variable_is_inherited_rather_than_replaced() {
         let mut command = Command::new("orchestrator-daemon");
-        apply_dev_cloud_defaults(&mut command, only_set("AGENT_ORCH_CLOUD_ORIGIN", ""));
+        apply_dev_cloud_defaults(&mut command, &DEV_CLOUD_DEFAULTS, only_set("AGENT_ORCH_CLOUD_ORIGIN", ""));
         assert_eq!(set_by_command(&command, "AGENT_ORCH_CLOUD_ORIGIN"), None);
+    }
+
+    #[test]
+    fn dev_cloud_defaults_follows_the_feature_gate() {
+        #[cfg(feature = "dev-cloud-defaults")]
+        assert_eq!(dev_cloud_defaults(), &DEV_CLOUD_DEFAULTS);
+        #[cfg(not(feature = "dev-cloud-defaults"))]
+        assert!(
+            dev_cloud_defaults().is_empty(),
+            "a default build injects no cloud defaults"
+        );
+    }
+
+    #[test]
+    fn the_daemon_command_injects_dev_cloud_defaults_only_with_the_feature() {
+        // The launch reads the real environment for the cloud variables; the test process
+        // must leave them unset so the build decides alone. Save and restore either way.
+        let saved: Vec<_> = DEV_CLOUD_DEFAULTS
+            .iter()
+            .map(|(key, _)| (*key, std::env::var_os(key)))
+            .collect();
+        for (key, _) in DEV_CLOUD_DEFAULTS {
+            std::env::remove_var(key);
+        }
+        let command = daemon_command(
+            Path::new("orchestrator-daemon"),
+            Path::new("data"),
+            Stdio::null(),
+            Stdio::null(),
+        );
+        let envs: Vec<_> = command.get_envs().collect();
+        for (key, value) in DEV_CLOUD_DEFAULTS {
+            #[cfg(feature = "dev-cloud-defaults")]
+            assert_eq!(set_by_command(&command, key).as_deref(), Some(value), "{key}");
+            #[cfg(not(feature = "dev-cloud-defaults"))]
+            assert!(
+                !envs.iter().any(|(name, _)| *name == key),
+                "a default build sets no cloud variable for {key}: {envs:?}"
+            );
+        }
+        for (key, value) in saved {
+            if let Some(value) = value {
+                std::env::set_var(key, value);
+            }
+        }
     }
 
     #[test]
