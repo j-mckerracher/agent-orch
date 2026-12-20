@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { AppData, PROPOSALS_REFRESH_MS, timelineKey } from "./appData";
 import { ConnectionManager } from "./connection";
 import { DaemonError } from "./errors";
-import { OPTIONAL_CAPABILITIES, type OutputLine, type TaskSubmission } from "./types";
+import { M5_03_CAPABILITIES, OPTIONAL_CAPABILITIES, type OutputLine, type TaskSubmission } from "./types";
 import { FakeDaemon, mkEvent, mkSession, mkTask, until } from "../test/fakeDaemon";
 
 const submission: TaskSubmission = {
@@ -118,6 +118,27 @@ describe("ConnectionManager", () => {
       expect(capabilities).toContain(capability);
     }
     expect(fake.live).toHaveLength(1);
+  });
+
+  it("survives the live-channel cap while probing optional capabilities sequentially", async () => {
+    const fake = new FakeDaemon();
+    fake.maxLiveChannels = 8;
+    fake.closeDelayMs = 1;
+    fake.unknownCapabilities = ["queue", "host", "workstreams"];
+    const { connection } = setup(fake);
+    connection.start();
+    await until(() => status(connection) === "connected");
+    expect(fake.capRefusals).toBe(0);
+    const { capabilities } = connection.getSnapshot();
+    for (const capability of M5_03_CAPABILITIES.filter((c) => !OPTIONAL_CAPABILITIES.includes(c))) {
+      expect(capabilities).toContain(capability);
+    }
+    for (const capability of OPTIONAL_CAPABILITIES.filter((c) => !fake.unknownCapabilities.includes(c))) {
+      expect(capabilities).toContain(capability);
+    }
+    for (const capability of fake.unknownCapabilities) {
+      expect(capabilities).not.toContain(capability);
+    }
   });
 
   it("asks for the optional capabilities again on the next connection, so an upgraded daemon is used in full", async () => {

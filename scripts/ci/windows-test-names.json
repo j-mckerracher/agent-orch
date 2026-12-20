@@ -1374,6 +1374,7 @@
    "notifications::tests::reminder_fires_at_four_hours_then_every_four_hours_from_the_real_request_time",
    "notifications::tests::tray_indicator_pixels_distinguish_zero_pending_and_unknown",
    "notifications::tests::unavailable_status_preserves_native_command_failure_contract",
+   "bridge::tests::connection_cap_refuses_ninth_open_and_recovers_after_close",
    "bridge::tests::opens_are_refused_while_an_update_installs_and_work_again_afterwards",
    "bridge::tests::the_install_guard_is_set_under_the_launch_mutex_and_can_stay_closed",
    "updates::tests::a_busy_daemon_is_left_running_and_reported_busy",

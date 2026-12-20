@@ -172,6 +172,34 @@ fn the_ui_cannot_shut_the_daemon_down_or_use_another_windows_connection() {
 }
 
 #[test]
+fn connection_cap_refuses_ninth_open_and_recovers_after_close() {
+    let dir = TempDir::new().unwrap();
+    let daemon = serve(dir.path());
+    let bridge = Bridge::new(Some(dir.path().to_path_buf()), None);
+
+    let mut ids = Vec::new();
+    for _ in 0..MAX_CONNECTIONS {
+        let opened = open(&bridge, "main").0;
+        ids.push(opened.connection_id);
+    }
+    assert_eq!(bridge.open_connections(), MAX_CONNECTIONS);
+
+    let (emit, _frames) = collector();
+    let error = bridge.open("main", &[Capability::Events], emit).unwrap_err();
+    assert_eq!(error.code, "io");
+
+    bridge.close("main", ids[0]);
+    assert_eq!(bridge.open_connections(), MAX_CONNECTIONS - 1);
+
+    let reopened = open(&bridge, "main").0;
+    assert_ne!(reopened.connection_id, ids[0]);
+    assert_eq!(bridge.open_connections(), MAX_CONNECTIONS);
+
+    bridge.close_window("main");
+    stop(dir.path(), daemon);
+}
+
+#[test]
 fn a_daemon_that_stops_is_reported_as_a_closed_connection_not_a_task_state() {
     let dir = TempDir::new().unwrap();
     let daemon = serve(dir.path());
