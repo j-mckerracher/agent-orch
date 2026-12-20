@@ -1,3 +1,5 @@
+> **Superseded by [adr-firstmate-backend-cutover.md](adr-firstmate-backend-cutover.md):** real `firstmate` owns local orchestration; the in-process local engine and DPES-1220 local cutover retire in Wave 6. Kept for historical context.
+
 # Plan: firstmate-style agent direction in MCAO
 
 Status: proposal, nothing built. Source: [kunchenguid/firstmate](https://github.com/kunchenguid/firstmate) at commit `427056c`, read directly, plus the two earlier reports (Copilot's single report and the five-file report under `docs/research/firstmate/` in the `firstmate-agent-behavior-81c03f` worktree). MCAO facts were read from this worktree at `347c7ab`.

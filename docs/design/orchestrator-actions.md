@@ -1,3 +1,5 @@
+> **Superseded by [adr-firstmate-backend-cutover.md](adr-firstmate-backend-cutover.md):** real `firstmate` owns local orchestration; the in-process "Global orchestrator must reach everything firstmate can do" design retires in Wave 6. Kept for historical context.
+
 # Orchestrator actions and firstmate parity (DPES-1105)
 
 Status: design, revision 1. No feature code. Parent: DPES-940.
