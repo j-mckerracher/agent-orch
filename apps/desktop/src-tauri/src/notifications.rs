@@ -297,9 +297,6 @@ struct RuntimeState {
     /// Whether the Welcome advertised the `queue` capability. When false, `queue.snapshot` is
     /// never sent and reminders pause with a visible reason.
     queue_available: bool,
-    /// Why reminders are paused right now, or `None` when they are not. Set when `queue_available`
-    /// is false so the surface shows a reason instead of a silent pause.
-    reminder_paused_reason: Option<String>,
     /// Tickets issued to permission reads and answers, and the newest ticket whose result was applied.
     permission_issued: u64,
     permission_applied: u64,
@@ -367,9 +364,6 @@ struct Inner {
     prompt_waiter: Mutex<Option<mpsc::Sender<PromptAnswer>>>,
     /// Single-flight guard so macOS permission queries never block the drain thread.
     permission_refresh_in_flight: Arc<AtomicBool>,
-    /// Test-only override for the OS permission query, so a slow query can be injected.
-    #[cfg(test)]
-    permission_query_override: Mutex<Option<Box<dyn Fn() -> Option<Permission> + Send + Sync>>>,
 }
 
 #[derive(Clone)]
@@ -392,12 +386,11 @@ impl Service {
             error: None,
             pending_ids: BTreeSet::new(),
             held_ids: None,
-    permission_issued: 0,
-    permission_applied: 0,
-    refresh_generation: 0,
-    queue_available: true,
-    reminder_paused_reason: None,
-};
+            permission_issued: 0,
+            permission_applied: 0,
+            refresh_generation: 0,
+            queue_available: true,
+        };
         Ok(Self(Arc::new(Inner {
             app,
             path,
@@ -411,12 +404,10 @@ impl Service {
             last_published: Mutex::new(None),
             enable_epoch: AtomicU64::new(0),
             toggle_order: Mutex::new(ToggleOrder::default()),
-        page_sessions: AtomicU64::new(0),
-        prompt_waiter: Mutex::new(None),
-        permission_refresh_in_flight: Arc::new(AtomicBool::new(false)),
-        #[cfg(test)]
-        permission_query_override: Mutex::new(None),
-    })))
+            page_sessions: AtomicU64::new(0),
+            prompt_waiter: Mutex::new(None),
+            permission_refresh_in_flight: Arc::new(AtomicBool::new(false)),
+        })))
     }
 
     pub fn start(&self) -> Result<(), String> {
@@ -969,29 +960,36 @@ async fn await_os_answer(answer: mpsc::Receiver<PromptAnswer>) -> Result<(), &'s
     }
 }
 
+#[cfg(test)]
+type PermissionQueryFn = dyn Fn() -> Option<Permission> + Send + Sync;
+
+/// Test-only replacement for the OS permission read, so a slow query can be injected. A field on
+/// `Inner` would be unreachable: no test can build an `Inner` (it owns a real `AppHandle`), so the
+/// seam lives where the query is read.
+#[cfg(test)]
+static PERMISSION_QUERY_OVERRIDE: Mutex<Option<Box<PermissionQueryFn>>> = Mutex::new(None);
+
+/// The OS permission read, or the injected one under test.
+fn query_permission() -> Option<Permission> {
+    #[cfg(test)]
+    if let Some(query) = PERMISSION_QUERY_OVERRIDE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+    {
+        return query();
+    }
+    os_permission()
+}
+
 fn refresh_permission(inner: &Inner) {
     let ticket = {
         let mut runtime = inner.runtime.lock().unwrap_or_else(|e| e.into_inner());
         take_permission_ticket(&mut runtime)
     };
-    let state = {
-        #[cfg(test)]
-        let override_state = inner
-            .permission_query_override
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .as_ref()
-            .and_then(|f| f());
-        #[cfg(not(test))]
-        let override_state: Option<Permission> = None;
-        override_state
-    };
-    let (state, error) = match state {
+    let (state, error) = match query_permission() {
         Some(state) => (state, None),
-        None => match os_permission() {
-            Some(state) => (state, None),
-            None => (Permission::Unavailable, Some(OS_UNAVAILABLE)),
-        },
+        None => (Permission::Unavailable, Some(OS_UNAVAILABLE)),
     };
     let mut runtime = inner.runtime.lock().unwrap_or_else(|e| e.into_inner());
     // A read that began before a newer answer must not overwrite it.
@@ -1249,13 +1247,17 @@ impl Drop for InFlightGuard<'_> {
 }
 
 /// Claims the single-flight permission-refresh slot on `flag`, spawns `work` on a background
-/// thread, and always releases the slot when the thread finishes (even on panic). Returns `true`
-/// when this call won the claim, `false` when a refresh is already in flight.
+/// thread, and always releases the slot when the thread finishes (even on panic) or the spawn
+/// fails. Returns `true` when this call won the claim, `false` when a refresh is already in flight
+/// or could not be started.
 fn try_start_permission_refresh(
     flag: Arc<AtomicBool>,
     work: impl FnOnce() + Send + 'static,
 ) -> bool {
-    if flag.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).is_err() {
+    if flag
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
         return false;
     }
     let flag_clone = Arc::clone(&flag);
@@ -1265,6 +1267,7 @@ fn try_start_permission_refresh(
             let _guard = InFlightGuard(flag_clone.as_ref());
             work();
         });
+    if spawned.is_err() {
     true
 }
 
@@ -1338,12 +1341,6 @@ fn run(inner: Arc<Inner>) {
         let queue_available = welcome_has_capability(&welcome, "queue");
         let mut runtime = inner.runtime.lock().unwrap_or_else(|e| e.into_inner());
         runtime.queue_available = queue_available;
-        if !queue_available {
-            runtime.reminder_paused_reason =
-                Some("Reminders paused: the local daemon does not report a queue capability.".to_owned());
-        } else {
-            runtime.reminder_paused_reason = None;
-        }
         drop(runtime);
         let mut next_id = 1_u64;
         if send_rpc(
@@ -3616,6 +3613,76 @@ mod tests {
         assert!(
             !flag.load(Ordering::Acquire),
             "flag released after background work finished"
+        );
+    }
+
+    /// Releases every injected permission query, so one test's closure cannot outlive it.
+    struct QueryOverrideGuard;
+
+    impl Drop for QueryOverrideGuard {
+        fn drop(&mut self) {
+            *PERMISSION_QUERY_OVERRIDE
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()) = None;
+        }
+    }
+
+    fn install_permission_query(
+        query: impl Fn() -> Option<Permission> + Send + Sync + 'static,
+    ) -> QueryOverrideGuard {
+        *PERMISSION_QUERY_OVERRIDE
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(Box::new(query));
+        QueryOverrideGuard
+    }
+
+    #[test]
+    fn a_slow_injected_permission_query_never_blocks_the_drain_tick() {
+        // AC6: the drain tick starts a permission refresh and returns at once, even when the OS
+        // query it injects sleeps 2 s. A second tick while the thread runs is coalesced, and the
+        // single-flight flag is released once the thread finishes.
+        let finished = Arc::new(AtomicBool::new(false));
+        let finished_clone = Arc::clone(&finished);
+        let _override = install_permission_query(move || {
+            std::thread::sleep(Duration::from_secs(2));
+            finished_clone.store(true, Ordering::Release);
+            Some(Permission::Granted)
+        });
+        let flag = Arc::new(AtomicBool::new(false));
+        // Exactly what the drain loop does on a startup or 30 s reminder tick.
+        let start = Instant::now();
+        let first = try_start_permission_refresh(Arc::clone(&flag), move || {
+            let _ = query_permission();
+        });
+        let elapsed = start.elapsed();
+        assert!(first, "first tick must win the claim");
+        assert!(
+            elapsed < Duration::from_millis(100),
+            "drain tick took {elapsed:?} with a 2 s query"
+        );
+        assert!(
+            !try_start_permission_refresh(Arc::clone(&flag), move || {
+                let _ = query_permission();
+            }),
+            "second tick while the thread runs must be coalesced"
+        );
+        assert!(
+            flag.load(Ordering::Acquire),
+            "flag stays set while the query runs"
+        );
+        // Wait for the background thread, bounded so a stuck query fails instead of hanging.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !finished.load(Ordering::Acquire) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(finished.load(Ordering::Acquire), "injected query never ran");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while flag.load(Ordering::Acquire) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(
+            !flag.load(Ordering::Acquire),
+            "flag released after the query finished"
         );
     }
 }
