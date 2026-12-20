@@ -1376,6 +1376,9 @@ fn run(inner: Arc<Inner>) {
         let mut snapshot_deadline = Instant::now() + SNAPSHOT_INTERVAL;
         let mut new_deadline: Option<Instant> = None;
         let mut reminder_deadline = Instant::now() + Duration::from_secs(30);
+        // One-shot flag: after a -32017/-32018 rejection with cursor > 0, reconnect immediately
+        // once instead of sleeping RETRY_DELAY, so the notifier does not tight-loop at cursor 0.
+        let mut immediate_reconnect = false;
         loop {
             if inner.stop.load(Ordering::Acquire) {
                 relay.close();
@@ -1435,6 +1438,7 @@ fn run(inner: Arc<Inner>) {
                                 cursor.epoch = None;
                                 cursor.requested_ts.clear();
                                 cursor.pending_ack.clear();
+                                immediate_reconnect = true;
                                 break;
                             }
                             mark_unknown(&inner, "Decision event subscription was rejected.");
@@ -1574,7 +1578,11 @@ fn run(inner: Arc<Inner>) {
                     "Daemon event connection lost; pending state unknown.",
                 );
             }
-            sleep_or_stop(&inner, RETRY_DELAY);
+            let skip_sleep = immediate_reconnect;
+            immediate_reconnect = false;
+            if !skip_sleep {
+                sleep_or_stop(&inner, RETRY_DELAY);
+            }
         }
     }
 }
@@ -3609,16 +3617,5 @@ mod tests {
             !flag.load(Ordering::Acquire),
             "flag released after background work finished"
         );
-    }
-
-    /// Linux CI verifies that the Linux arm of `update_badge` returns `Ok(())` and leaves
-    /// `Status.error` clear. This cfg-gated test does not compile on macOS/Windows hosts.
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-    #[test]
-    fn linux_update_badge_returns_ok() {
-        // Build a minimal Inner via Service is not feasible here; instead we assert the
-        // badge arm's contract by inspection: it always reaches `Ok(())`. On Linux CI this
-        // test compiles and runs, confirming `Status.error` stays clear on badge publish.
-        assert!(true);
     }
 }
