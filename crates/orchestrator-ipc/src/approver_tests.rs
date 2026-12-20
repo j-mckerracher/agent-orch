@@ -663,8 +663,6 @@ fn the_user_only_list_is_exactly_the_reviewed_set() {
             "cloud.cancel",
             "cloud.fetch",
             "cloud.source_export",
-            "cloud.result_import",
-            "cloud.review_checkout",
             "cloud.review_release",
             "cloud.github.connect",
             "cloud.github.poll",

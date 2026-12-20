@@ -108,7 +108,6 @@ import type {
   McpServersRemoveResultWire,
   McpServersSetEnabledResultWire,
   CloudLogsWire,
-  CloudResultImportWire,
   CloudGithubAuthorizationWire,
   CloudGithubPollWire,
   CloudGithubRevocationWire,
@@ -216,7 +215,7 @@ const FORCE_STOP_TIMEOUT_MS = 480_000;
 /** Bounds `cloud.submit`: the daemon exports the source, uploads its archive and starts the run before it answers. */
 const CLOUD_SOURCE_UPLOAD_TIMEOUT_MS = 60 * 60_000;
 
-/** Bounds `cloud.fetch` and `cloud.result_import`: the daemon downloads and verifies the result bundle before it answers. */
+/** Bounds `cloud.fetch`: the daemon downloads and verifies the result bundle before it answers. */
 const CLOUD_RESULT_DOWNLOAD_TIMEOUT_MS = 60 * 60_000;
 /** A GitHub control call refreshes credentials, mints an ID token, and calls the controller (60 s recv bound each). */
 const CLOUD_GITHUB_TIMEOUT_MS = 180_000;
@@ -1223,14 +1222,6 @@ export class DaemonApi {
    */
   async cloudFetch(runId: string, outDir: string): Promise<CloudFetchWire> {
     return this.session.request("cloud.fetch", { run_id: realId(runId), out_dir: outDir }, CLOUD_RESULT_DOWNLOAD_TIMEOUT_MS);
-  }
-
-  /**
-   * Imports a finished run's result as a local review branch in `repo`. User-only; needs `cloud`.
-   * Send it on a connection of its own (`ConnectionManager.onSeparateConnection`).
-   */
-  async cloudResultImport(runId: string, repo: string): Promise<CloudResultImportWire> {
-    return this.session.request("cloud.result_import", { run_id: realId(runId), repo }, CLOUD_RESULT_DOWNLOAD_TIMEOUT_MS);
   }
 
   /** `cloud.github.status`: whether GitHub sign-in is available here, and the connected login. A read; needs `cloud`. */

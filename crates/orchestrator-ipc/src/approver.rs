@@ -179,8 +179,6 @@ pub const USER_ONLY_METHODS: &[&str] = &[
     "cloud.cancel",
     "cloud.fetch",
     "cloud.source_export",
-    "cloud.result_import",
-    "cloud.review_checkout",
     "cloud.review_release",
     "cloud.github.connect",
     "cloud.github.poll",

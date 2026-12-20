@@ -1202,6 +1202,50 @@ fn an_imported_candidate_is_stamped_before_approval_and_its_review_ref_names_the
     assert_eq!(record.correlation_id, correlation);
 }
 
+/// The reconciler is the sole writer of `cloud-review/<run>-a<attempt>` refs (W0-04): the import
+/// creates the ref, and the requested check approval binds that branch and the stamped commit
+/// with nothing else requested.
+#[test]
+fn import_candidate_creates_the_review_ref_and_binds_it_with_one_check_approval() {
+    let c = candidate();
+    c.fake
+        .import_answers([Imported::Fetched(returned_result(&c, RUN_ID))]);
+    let approvals = CandidateApprovals::local().unwrap();
+    import_candidate(
+        &c.store,
+        &c.fake,
+        &approvals,
+        "requester",
+        &Diagnostics::memory(),
+        "task-1",
+        "run-1",
+    )
+    .unwrap();
+
+    let branch = format!("cloud-review/{RUN_ID}-a1");
+    let stamped = approved_commit(&c);
+    assert_eq!(
+        named(&c, &format!("refs/heads/{branch}")),
+        Some(stamped.clone())
+    );
+    let task = c.store.get("task-1").unwrap();
+    assert_eq!(task.state, TaskState::Verifying);
+    let checks = c.check_approvals();
+    assert_eq!(checks.len(), 1, "exactly one check approval: {checks:?}");
+    assert_eq!(
+        checks[0].action,
+        approval_action(&authorization::candidate_check(
+            "task-1",
+            "run-1",
+            &task.attempts[0].id,
+            &c.base,
+            &branch,
+            &stamped
+        ))
+        .unwrap()
+    );
+}
+
 #[test]
 fn a_repeated_import_of_the_same_result_names_the_same_stamped_commit() {
     let c = candidate();

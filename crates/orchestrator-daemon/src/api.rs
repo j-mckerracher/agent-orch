@@ -802,8 +802,6 @@ impl RpcHandler for DaemonApi {
             "cloud.logs" => self.cloud_logs(params),
             "cloud.cancel" => self.cloud_cancel(params),
             "cloud.fetch" => self.cloud_fetch(params),
-            "cloud.result_import" => self.cloud_result_import(params),
-            "cloud.review_checkout" => self.cloud_review_checkout(params),
             "cloud.review_release" => self.cloud_review_release(params),
             "cloud.github.connect" => self.cloud_github_connect(params),
             "cloud.github.poll" => self.cloud_github_poll(params),

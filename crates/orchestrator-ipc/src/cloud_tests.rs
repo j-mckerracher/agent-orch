@@ -123,8 +123,6 @@ fn the_cloud_methods_reach_the_daemon_with_their_arguments() {
     user.cloud_fetch("run_1", "out").unwrap();
     user.cloud_source_export("repo", "commit", "task", "out")
         .unwrap();
-    user.cloud_result_import("run_1", "repo").unwrap();
-    user.cloud_review_checkout("run_1", "repo").unwrap();
     user.cloud_review_release("repo", "cloud-review/run_1-a1")
         .unwrap();
     user.cloud_github_connect().unwrap();
@@ -153,14 +151,6 @@ fn the_cloud_methods_reach_the_daemon_with_their_arguments() {
             (
                 "cloud.source_export".to_owned(),
                 json!({"repo": "repo", "commit": "commit", "task_file": "task", "out_dir": "out"}),
-            ),
-            (
-                "cloud.result_import".to_owned(),
-                json!({"run_id": "run_1", "repo": "repo"}),
-            ),
-            (
-                "cloud.review_checkout".to_owned(),
-                json!({"run_id": "run_1", "repo": "repo"}),
             ),
             (
                 "cloud.review_release".to_owned(),
@@ -197,8 +187,6 @@ fn the_cloud_methods_need_the_cloud_capability() {
         health_only
             .cloud_source_export("repo", "commit", "task", "out")
             .err(),
-        health_only.cloud_result_import("run_1", "repo").err(),
-        health_only.cloud_review_checkout("run_1", "repo").err(),
         health_only
             .cloud_review_release("repo", "cloud-review/run_1-a1")
             .err(),
@@ -229,7 +217,6 @@ fn a_session_without_the_approver_secret_is_refused_before_the_handler() {
         token_only.cloud_submit(json!({})).err(),
         token_only.cloud_status("run_1").err(),
         token_only.cloud_cancel("run_1").err(),
-        token_only.cloud_review_checkout("run_1", "repo").err(),
         token_only
             .cloud_review_release("repo", "cloud-review/run_1-a1")
             .err(),
@@ -267,8 +254,6 @@ fn a_daemon_with_no_cloud_origin_refuses_every_method_as_invalid_params() {
         user.cloud_fetch("run_1", "out").err(),
         user.cloud_source_export("repo", "commit", "task", "out")
             .err(),
-        user.cloud_result_import("run_1", "repo").err(),
-        user.cloud_review_checkout("run_1", "repo").err(),
         user.cloud_github_connect().err(),
         user.cloud_github_poll("flow_abc-123").err(),
         user.cloud_github_status().err(),
@@ -277,7 +262,7 @@ fn a_daemon_with_no_cloud_origin_refuses_every_method_as_invalid_params() {
     for refusal in refusals {
         assert!(matches!(refusal, Some(IpcError::InvalidParams)));
     }
-    assert_eq!(daemon.calls().len(), 12);
+    assert_eq!(daemon.calls().len(), 10);
     drop(user);
     stop(dir.path(), server);
 }

@@ -182,7 +182,6 @@ const ROWS: Row[] = [
   row("cloudLogs", "cloud.logs", (a) => a.cloudLogs(FX), (a) => a.cloudLogs(REAL)),
   row("cloudCancel", "cloud.cancel", (a) => a.cloudCancel(FX), (a) => a.cloudCancel(REAL)),
   row("cloudFetch", "cloud.fetch", (a) => a.cloudFetch(FX, "/out"), (a) => a.cloudFetch(REAL, "/out")),
-  row("cloudResultImport", "cloud.result_import", (a) => a.cloudResultImport(FX, "/repo"), (a) => a.cloudResultImport(REAL, "/repo")),
   row("cloudGithubPoll", "cloud.github.poll", (a) => a.cloudGithubPoll(FX), (a) => a.cloudGithubPoll(REAL)),
   row("skillsStage", "skills.stage", (a) => a.skillsStage({ kind: "folder", path: "/skill" }, [FX]), (a) => a.skillsStage({ kind: "folder", path: "/skill" }, [REAL])),
   row("skillsInstall", "skills.install", (a) => a.skillsInstall(FX, false, "k"), (a) => a.skillsInstall(REAL, false, "k")),

@@ -2293,13 +2293,6 @@ export interface CloudFetchWire {
   result: unknown;
 }
 
-/** `cloud.result_import` result: the local review branch created in the repo. */
-export interface CloudResultImportWire {
-  branch: string;
-  sha: string;
-  base_sha: string;
-}
-
 /** `cloud.github.status`. With the controller's GitHub source off, or no cloud configuration, `available` is false. */
 export type CloudGithubStatusWire =
   | {

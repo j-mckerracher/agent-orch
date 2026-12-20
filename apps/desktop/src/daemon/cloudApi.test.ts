@@ -20,7 +20,6 @@ describe("DaemonApi cloud client (DPES-881)", () => {
     fake.stub("cloud.cancel", { run_id: RUN, state: "cancel_requested", failure: null });
     fake.stub("cloud.source_export", { base_sha: "b", source_digest: "s", task_digest: "t", archive_path: "/a", archive_sha256: "h", archive_size: 3 });
     fake.stub("cloud.fetch", { run_id: RUN, attempt: 1, base_sha: "b", final_sha: "f", bundle: "/bundle", result: { ok: true } });
-    fake.stub("cloud.result_import", { branch: "cloud-review/x", sha: "f", base_sha: "b" });
     const api = await apiFor(fake);
 
     await expect(api.cloudSubmit(SUBMIT)).resolves.toEqual({ run_id: RUN, request_uuid: "req-1", status: "queued" });
@@ -31,15 +30,11 @@ describe("DaemonApi cloud client (DPES-881)", () => {
       api.cloudSourceExport({ repo: "/repo", commit: "0".repeat(40), task_file: "task.md", out_dir: "/out" }),
     ).resolves.toMatchObject({ archive_size: 3 });
     await expect(api.cloudFetch(RUN, "/out")).resolves.toMatchObject({ final_sha: "f" });
-    await expect(api.cloudResultImport(RUN, "/repo")).resolves.toEqual({ branch: "cloud-review/x", sha: "f", base_sha: "b" });
 
     expect(fake.callsTo("cloud.submit")).toEqual([{ method: "cloud.submit", params: SUBMIT }]);
     expect(fake.callsTo("cloud.status")).toEqual([{ method: "cloud.status", params: { run_id: RUN } }]);
     expect(fake.callsTo("cloud.logs")).toEqual([{ method: "cloud.logs", params: { run_id: RUN, cursor: "c1", limit: 50 } }]);
     expect(fake.callsTo("cloud.fetch")).toEqual([{ method: "cloud.fetch", params: { run_id: RUN, out_dir: "/out" } }]);
-    expect(fake.callsTo("cloud.result_import")).toEqual([
-      { method: "cloud.result_import", params: { run_id: RUN, repo: "/repo" } },
-    ]);
   });
 
   it("refuses a cloud call locally when the daemon did not negotiate cloud", async () => {
@@ -53,7 +48,6 @@ describe("DaemonApi cloud client (DPES-881)", () => {
   it.each([
     ["cloud.submit", (api: DaemonApi) => api.cloudSubmit(SUBMIT)],
     ["cloud.fetch", (api: DaemonApi) => api.cloudFetch(RUN, "/out")],
-    ["cloud.result_import", (api: DaemonApi) => api.cloudResultImport(RUN, "/repo")],
   ] as const)("waits for a %s answer past the session's default request timeout", async (method, call) => {
     const fake = new FakeDaemon();
     fake.stub(method, { ok: true });

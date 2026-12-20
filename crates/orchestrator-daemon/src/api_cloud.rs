@@ -16,8 +16,7 @@ use std::time::Duration;
 use orchestrator_cloud::auth::{GcloudLoginError, GcloudLoginMode};
 use orchestrator_cloud::{auth, import, source, submit, Client, Error as CloudError};
 use orchestrator_git::{
-    is_safe_branch_name, release_review_worktree, reopen_review_worktree, slot_git_command,
-    Released, ReviewGuard, Treehouse,
+    is_safe_branch_name, release_review_worktree, Released, ReviewGuard, Treehouse,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -126,13 +125,6 @@ struct LogsParams {
 struct FetchParams {
     run_id: String,
     out_dir: PathBuf,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ImportParams {
-    run_id: String,
-    repo: PathBuf,
 }
 
 #[derive(Deserialize)]
@@ -298,54 +290,11 @@ impl DaemonApi {
         Ok(fetched_json(&fetched))
     }
 
-    /// Fetches a finished run's result into a scratch directory, then creates its local review
-    /// branch in the registered project `repo`. Create-only: a branch at another commit is refused.
-    pub(super) fn cloud_result_import(&self, params: Value) -> Result<Value, RpcError> {
-        let params: ImportParams = parse_params(params)?;
-        check_run_id(&params.run_id)?;
-        ensure_transfer_configured(&self.config.cloud)?;
-        self.registered_repository(&params.repo)?;
-        let client = connect(&self.config.cloud)?;
-        with_scratch(|scratch| {
-            let fetched = import::fetch(&client, &params.run_id, scratch).map_err(cloud_error)?;
-            // Checked again after the fetch, so a project archived meanwhile gains no ref.
-            let repository = self.registered_repository(&params.repo)?;
-            // Verified and stamped before the lock: nothing here writes a ref.
-            let prepared =
-                import::prepare_review_ref(repository.path(), &fetched, &import::Unstamped)
-                    .map_err(cloud_error)?;
-            // Only the ref writes run under the review checkout lock, like every other creation of a review branch.
-            let _guard = crate::executor::lock(&REVIEW_CHECKOUTS);
-            let review =
-                import::commit_review_ref(repository.path(), &prepared, &import::Unstamped)
-                    .map_err(cloud_error)?;
-            Ok(json!({
-                "branch": review.branch,
-                "sha": review.sha,
-                "base_sha": review.base_sha,
-            }))
-        })
-    }
-
-    /// Imports a finished run's result as its review branch in the registered project `repo`, then
-    /// checks the branch out in a treehouse slot. Only a succeeded run is checked out, and a repeat
-    /// call returns the slot that already holds the branch.
-    pub(super) fn cloud_review_checkout(&self, params: Value) -> Result<Value, RpcError> {
-        let params: ImportParams = parse_params(params)?;
-        check_run_id(&params.run_id)?;
-        ensure_transfer_configured(&self.config.cloud)?;
-        self.registered_repository(&params.repo)?;
-        let client = connect(&self.config.cloud)?;
-        with_scratch(|scratch| {
-            let fetched = import::fetch(&client, &params.run_id, scratch).map_err(cloud_error)?;
-            let repository = self.registered_repository(&params.repo)?;
-            self.checkout_review(&repository, &fetched)
-        })
-    }
-
     /// Returns the slot that holds a review branch to the pool. A dirty slot is never forced: it
     /// stays leased, and the answer says so with `"status": "dirty"`. Nothing is sent, so no cloud
-    /// configuration is needed.
+    /// configuration is needed. This RPC stays because it only returns the operator's own review
+    /// leases; the user checkouts that made them are gone, and the cloud reconciler, sole writer
+    /// of `cloud-review/<run>-a<attempt>` refs, never leases a slot.
     pub(super) fn cloud_review_release(&self, params: Value) -> Result<Value, RpcError> {
         let params: ReviewReleaseParams = parse_params(params)?;
         if !is_review_branch(&params.branch) {
@@ -385,80 +334,6 @@ impl DaemonApi {
         }))
     }
 
-    /// Creates the review branch for a fetched result, then checks it out in a pool slot. A run
-    /// that did not succeed is refused before any ref is written.
-    fn checkout_review(
-        &self,
-        repository: &Repository,
-        fetched: &import::FetchedResult,
-    ) -> Result<Value, RpcError> {
-        if fetched.result.get("outcome").and_then(Value::as_str) != Some("succeeded") {
-            return Err(RpcError::InvalidParamsDetail(RUN_NOT_SUCCEEDED.to_owned()));
-        }
-        let prepared = import::prepare_review_ref(repository.path(), fetched, &import::Unstamped)
-            .map_err(cloud_error)?;
-        let _guard = crate::executor::lock(&REVIEW_CHECKOUTS);
-        let review_guard = ReviewGuard::for_repository(repository).map_err(review_error)?;
-        let review = import::commit_review_ref(repository.path(), &prepared, &import::Unstamped)
-            .map_err(cloud_error)?;
-        let slot = self.lease_review_slot(repository, &review, &review_guard)?;
-        Ok(json!({
-            "branch": review.branch,
-            "sha": review.sha,
-            "base_sha": review.base_sha,
-            "path": slot.display().to_string(),
-        }))
-    }
-
-    /// The slot that holds `review`, or a new lease when none does. A slot that already holds the
-    /// branch is returned only while it is still at the reviewed commit. A branch checked out in any
-    /// other work tree is refused, so git never moves it.
-    fn lease_review_slot(
-        &self,
-        repository: &Repository,
-        review: &import::ReviewRef,
-        review_guard: &ReviewGuard,
-    ) -> Result<PathBuf, RpcError> {
-        // Under the slot gate, as task leases are: retention checks and cleans idle slots under it.
-        let _slot = crate::executor::lock(&self.slot_gate);
-        let (root, treehouse) = self.review_pool()?;
-        let slot = match leased_review_slot(&treehouse, &root, repository, &review.branch)? {
-            Some(slot) => {
-                if !slot_holds_review(&slot, review)? {
-                    return Err(RpcError::InvalidParamsDetail(REVIEW_SLOT_MOVED.to_owned()));
-                }
-                slot
-            }
-            None => {
-                let in_use = repository
-                    .branch_checked_out(&review.branch)
-                    .map_err(|error| internal("cloud", &error))?;
-                if in_use {
-                    return Err(RpcError::InvalidParamsDetail(
-                        REVIEW_BRANCH_IN_USE.to_owned(),
-                    ));
-                }
-                let worktree = reopen_review_worktree(
-                    repository,
-                    &review.branch,
-                    &review.base_sha,
-                    &root,
-                    &treehouse,
-                    &review.branch,
-                    review_guard,
-                )
-                .map_err(review_error)?;
-                worktree.path().to_path_buf()
-            }
-        };
-        // Counted as a use, so retention sees the slot as busy and idles it from this lease.
-        let project = repository.path().display().to_string();
-        self.store
-            .record_worktree_use(&slot.display().to_string(), &project, unix_now_ms())
-            .map_err(|error| internal("cloud", &error))?;
-        Ok(slot)
-    }
-
     /// The canonical worktrees root and the treehouse that leases review slots under it.
     fn review_pool(&self) -> Result<(PathBuf, Treehouse), RpcError> {
         fs::create_dir_all(&self.config.worktrees_root)
@@ -482,21 +357,6 @@ impl DaemonApi {
         }
     }
 
-    /// The repository at `path`, when it is a registered project that is not archived. This runs
-    /// before anything is fetched or written, so a refusal leaves nothing behind.
-    fn registered_repository(&self, path: &Path) -> Result<Repository, RpcError> {
-        let repository = self.project_repository(path)?;
-        let root = repository.path().display().to_string();
-        // Checked only for a registered project: the store answers an unknown id with an error.
-        let archived = self
-            .store
-            .project_is_archived(&root)
-            .map_err(|error| internal("cloud", &error))?;
-        if archived {
-            return Err(not_registered());
-        }
-        Ok(repository)
-    }
 }
 
 /// The client for one call. With no configured origin the call is refused before any credential is read. Only an
@@ -637,12 +497,6 @@ fn not_registered() -> RpcError {
     RpcError::InvalidParamsDetail(NOT_REGISTERED.to_owned())
 }
 
-/// The code for a checkout of a run that did not succeed. Such a run has no code to review.
-const RUN_NOT_SUCCEEDED: &str = "run_not_succeeded";
-/// The code for a review branch that another work tree has checked out. It is refused, never moved.
-const REVIEW_BRANCH_IN_USE: &str = "review_branch_in_use";
-/// The code for a slot that holds its review branch at another commit. It is refused, never moved.
-const REVIEW_SLOT_MOVED: &str = "review_slot_moved";
 /// The code for a release that names something other than a review branch.
 const NOT_REVIEW_BRANCH: &str = "not_review_branch";
 /// Serializes review checkouts and releases, so two calls for one branch cannot both lease a slot.
@@ -4039,26 +3893,12 @@ fn is_review_branch(branch: &str) -> bool {
     branch.starts_with("cloud-review/") && is_safe_branch_name(branch)
 }
 
-/// Whether the slot at `slot` has `review`'s branch checked out, at the reviewed commit. A detached or
-/// switched HEAD fails even when the commit matches, so a repeat never hands out another branch.
-fn slot_holds_review(slot: &Path, review: &import::ReviewRef) -> Result<bool, RpcError> {
-    let symbolic = slot_git_command(slot)
-        .args(["symbolic-ref", "--quiet", "HEAD"])
-        .output()
-        .map_err(|error| internal("cloud", &error))?;
-    let branch = format!("refs/heads/{}", review.branch);
-    let on_branch = String::from_utf8_lossy(&symbolic.stdout).trim() == branch;
-    let head = Repository::new(slot)
-        .and_then(|checkout| checkout.resolve_base_ref("HEAD"))
-        .map_err(|error| internal("cloud", &error))?;
-    Ok(on_branch && head == review.sha)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::executor::ExecutorConfig;
-    use orchestrator_git::{create_task_worktree, BranchPrefix};
+    use orchestrator_cloud::import::ReviewStamp;
+    use orchestrator_git::reopen_review_worktree;
 
     const INVOKER: &str = "invoker@project.iam.gserviceaccount.com";
     const RUN_ID: &str = "run_0123456789abcdef0123456789abcdef";
@@ -4455,15 +4295,12 @@ mod tests {
         let logs = json!({"run_id": RUN_ID});
         let fetch =
             json!({"run_id": RUN_ID, "out_dir": directory.join("out").display().to_string()});
-        let import = json!({"run_id": RUN_ID, "repo": directory.display().to_string()});
         [
             ("submit", api.cloud_submit(submit_params())),
             ("status", api.cloud_status(run.clone())),
             ("logs", api.cloud_logs(logs)),
             ("cancel", api.cloud_cancel(run)),
             ("fetch", api.cloud_fetch(fetch)),
-            ("result_import", api.cloud_result_import(import.clone())),
-            ("review_checkout", api.cloud_review_checkout(import)),
         ]
         .into_iter()
         .map(|(name, result)| (name, result.unwrap_err()))
@@ -4518,12 +4355,9 @@ mod tests {
             "run_id": RUN_ID,
             "out_dir": directory.path().join("out").display().to_string(),
         });
-        let import = json!({"run_id": RUN_ID, "repo": directory.path().display().to_string()});
         for error in [
             api.cloud_submit(submit_params()).unwrap_err(),
             api.cloud_fetch(fetch).unwrap_err(),
-            api.cloud_result_import(import.clone()).unwrap_err(),
-            api.cloud_review_checkout(import).unwrap_err(),
         ] {
             assert_eq!(
                 error,
@@ -4775,146 +4609,52 @@ mod tests {
             .collect()
     }
 
-    fn no_review_ref(repository: &Repository) -> bool {
-        git(
-            repository.path(),
-            &["for-each-ref", "refs/heads/cloud-review"],
-        )
-        .is_empty()
+    /// The stamp a test uses to make a review ref the way the daemon's user checkouts once did:
+    /// no trailers, so no task is recorded.
+    struct Bare;
+
+    impl ReviewStamp for Bare {
+        fn stamp(
+            &self,
+            _repo: &Path,
+            _base: &str,
+            tip: &str,
+            _branch: &str,
+        ) -> std::result::Result<String, String> {
+            Ok(tip.to_owned())
+        }
     }
 
-    #[test]
-    fn a_slot_whose_head_left_the_review_branch_is_refused_not_reused() {
-        let (directory, api) = new_api(configured("https://control.example.invalid"));
-        let repository = registered_project(&api, directory.path());
-        let fetched = returned_run(
-            directory.path(),
-            &repository,
-            &[("returned.txt", "returned\n")],
-        );
-        let checkout = api.checkout_review(&repository, &fetched).unwrap();
-        let slot = PathBuf::from(checkout["path"].as_str().unwrap());
-        git(&slot, &["switch", "-q", "--detach"]);
-
-        assert_eq!(
-            api.checkout_review(&repository, &fetched).unwrap_err(),
-            RpcError::InvalidParamsDetail(REVIEW_SLOT_MOVED.to_owned())
-        );
-        assert_eq!(leased_slots(&api, &repository, &review_branch()).len(), 1);
-    }
-
-    #[test]
-    fn two_checkouts_of_one_run_return_one_slot() {
-        let (directory, api) = new_api(configured("https://control.example.invalid"));
-        let repository = registered_project(&api, directory.path());
-        let fetched = returned_run(
-            directory.path(),
-            &repository,
-            &[("returned.txt", "returned\n")],
-        );
-
-        let first = api.checkout_review(&repository, &fetched).unwrap();
-        let second = api.checkout_review(&repository, &fetched).unwrap();
-
-        assert_eq!(first["branch"].as_str(), Some(review_branch().as_str()));
-        let slot = fs::canonicalize(first["path"].as_str().unwrap()).unwrap();
-        assert_eq!(
-            fs::canonicalize(second["path"].as_str().unwrap()).unwrap(),
-            slot
-        );
-        assert_eq!(
-            leased_slots(&api, &repository, &review_branch()),
-            vec![slot]
-        );
-    }
-
-    #[test]
-    fn a_branch_checked_out_in_another_slot_is_refused_and_not_moved() {
-        let (directory, api) = new_api(configured("https://control.example.invalid"));
-        let repository = registered_project(&api, directory.path());
-        let fetched = returned_run(
-            directory.path(),
-            &repository,
-            &[("returned.txt", "returned\n")],
-        );
-        import::create_review_ref(repository.path(), &fetched, &import::Unstamped).unwrap();
+    /// Makes the review branch at the run's tip and leases a slot with it checked out, without
+    /// any of the deleted checkouts.
+    fn review_slot(
+        scratch: &Path,
+        api: &DaemonApi,
+        repository: &Repository,
+        files: &[(&str, &str)],
+    ) -> PathBuf {
+        let fetched = returned_run(scratch, repository, files);
+        import::create_review_ref(repository.path(), &fetched, &Bare).unwrap();
         let (root, treehouse) = api.review_pool().unwrap();
-        let other = create_task_worktree(
-            &repository,
-            "other",
-            "HEAD",
+        let guard = ReviewGuard::for_repository(repository).unwrap();
+        let slot = reopen_review_worktree(
+            repository,
+            &review_branch(),
+            &fetched.base_sha,
             &root,
-            &BranchPrefix::default(),
             &treehouse,
-            "other-holder",
+            &review_branch(),
+            &guard,
         )
         .unwrap();
-        git(other.path(), &["switch", "-q", &review_branch()]);
-
-        assert_eq!(
-            api.checkout_review(&repository, &fetched).unwrap_err(),
-            RpcError::InvalidParamsDetail(REVIEW_BRANCH_IN_USE.to_owned())
-        );
-        assert_eq!(
-            git(other.path(), &["rev-parse", "--abbrev-ref", "HEAD"]),
-            review_branch()
-        );
-        assert!(leased_slots(&api, &repository, &review_branch()).is_empty());
-    }
-
-    #[test]
-    fn a_failed_run_gets_no_checkout_and_no_ref() {
-        let (directory, api) = new_api(configured("https://control.example.invalid"));
-        let repository = registered_project(&api, directory.path());
-        let mut fetched = returned_run(
-            directory.path(),
-            &repository,
-            &[("returned.txt", "returned\n")],
-        );
-        fetched.result = json!({"outcome": "failed"});
-
-        assert_eq!(
-            api.checkout_review(&repository, &fetched).unwrap_err(),
-            RpcError::InvalidParamsDetail(RUN_NOT_SUCCEEDED.to_owned())
-        );
-        assert!(no_review_ref(&repository));
-        assert!(leased_slots(&api, &repository, &review_branch()).is_empty());
-    }
-
-    #[test]
-    fn a_driver_in_the_returned_attributes_is_refused_before_checkout() {
-        let (directory, api) = new_api(configured("https://control.example.invalid"));
-        let repository = registered_project(&api, directory.path());
-        let fetched = returned_run(
-            directory.path(),
-            &repository,
-            &[
-                (".gitattributes", "*.bin filter=lfs\n"),
-                ("data.bin", "bytes\n"),
-            ],
-        );
-
-        let refused = api.checkout_review(&repository, &fetched).unwrap_err();
-
-        assert!(
-            matches!(refused, RpcError::InvalidParamsDetail(_)),
-            "{refused:?}"
-        );
-        assert!(no_review_ref(&repository));
-        assert!(leased_slots(&api, &repository, &review_branch()).is_empty());
+        fs::canonicalize(slot.path()).unwrap()
     }
 
     #[test]
     fn a_dirty_release_is_refused_and_reported_and_the_slot_stays_leased() {
         let (directory, api) = new_api(configured("https://control.example.invalid"));
         let repository = registered_project(&api, directory.path());
-        let fetched = returned_run(
-            directory.path(),
-            &repository,
-            &[("returned.txt", "returned\n")],
-        );
-        let checkout = api.checkout_review(&repository, &fetched).unwrap();
-        let slot = fs::canonicalize(checkout["path"].as_str().unwrap()).unwrap();
+        let slot = review_slot(directory.path(), &api, &repository, &[("returned.txt", "returned\n")]);
         fs::write(slot.join("scratch.txt"), "uncommitted\n").unwrap();
         let repo = repository.path().display().to_string();
         let release = json!({"repo": repo, "branch": review_branch()});
@@ -4945,54 +4685,12 @@ mod tests {
         );
     }
 
-    #[test]
-    fn an_unregistered_repo_is_refused_before_anything_is_fetched_or_written() {
-        let (directory, api) = new_api(configured("https://control.example.invalid"));
-        let loose = directory.path().join("loose");
-        fs::create_dir_all(&loose).unwrap();
-        git(&loose, &["init", "-q"]);
-        let params = json!({"run_id": RUN_ID, "repo": loose.display().to_string()});
-        let not_registered = RpcError::InvalidParamsDetail(NOT_REGISTERED.to_owned());
-
-        assert_eq!(
-            api.cloud_review_checkout(params.clone()).unwrap_err(),
-            not_registered
-        );
-        assert_eq!(api.cloud_result_import(params).unwrap_err(), not_registered);
-        assert!(!api.config.worktrees_root.join(".treehouse").exists());
-    }
-
     /// A filter command that records its run by appending to `marker`, then passes its input on.
     fn marker_filter(marker: &Path) -> String {
         format!(
             "sh -c 'printf ran >> {}; cat'",
             marker.display().to_string().replace('\\', "/")
         )
-    }
-
-    #[test]
-    fn a_local_attribute_macro_setting_a_filter_is_not_honoured_by_a_checkout() {
-        let (directory, api) = new_api(configured("https://control.example.invalid"));
-        let repository = registered_project(&api, directory.path());
-        let macros = directory.path().join("macros");
-        fs::write(&macros, "[attr]lfs filter=evil\n*.bin lfs\n").unwrap();
-        git(
-            repository.path(),
-            &["config", "core.attributesFile", path_str(&macros)],
-        );
-        let marker = directory.path().join("ran");
-        let filter = marker_filter(&marker);
-        git(
-            repository.path(),
-            &["config", "filter.evil.smudge", filter.as_str()],
-        );
-        let fetched = returned_run(directory.path(), &repository, &[("data.bin", "raw\n")]);
-
-        let checkout = api.checkout_review(&repository, &fetched).unwrap();
-
-        assert!(!marker.exists(), "the laptop's filter ran on returned code");
-        let slot = PathBuf::from(checkout["path"].as_str().unwrap());
-        assert_eq!(fs::read_to_string(slot.join("data.bin")).unwrap(), "raw\n");
     }
 
     #[test]
@@ -5011,9 +4709,7 @@ mod tests {
             repository.path(),
             &["config", "filter.lfs.clean", filter.as_str()],
         );
-        let fetched = returned_run(directory.path(), &repository, &[("data.bin", "raw\n")]);
-        let checkout = api.checkout_review(&repository, &fetched).unwrap();
-        let slot = fs::canonicalize(checkout["path"].as_str().unwrap()).unwrap();
+        let slot = review_slot(directory.path(), &api, &repository, &[("data.bin", "raw\n")]);
         // The same size, so git must hash the file to see the change.
         fs::write(slot.join("data.bin"), "raz\n").unwrap();
         let release = json!({
@@ -5036,29 +4732,10 @@ mod tests {
     }
 
     #[test]
-    fn a_shared_attributes_file_with_rules_refuses_the_checkout_before_anything_is_written() {
-        let (directory, api) = new_api(configured("https://control.example.invalid"));
-        let repository = registered_project(&api, directory.path());
-        let shared = repository.git_common_dir().join("info").join("attributes");
-        fs::create_dir_all(shared.parent().unwrap()).unwrap();
-        fs::write(&shared, "*.bin filter=lfs\n").unwrap();
-        let fetched = returned_run(directory.path(), &repository, &[("data.bin", "raw\n")]);
-
-        assert_eq!(
-            api.checkout_review(&repository, &fetched).unwrap_err(),
-            RpcError::InvalidParamsDetail(ATTRIBUTES_NOT_NEUTRALISED.to_owned())
-        );
-        assert!(no_review_ref(&repository));
-        assert!(leased_slots(&api, &repository, &review_branch()).is_empty());
-    }
-
-    #[test]
     fn a_review_release_is_refused_while_the_shared_attributes_hold_rules() {
         let (directory, api) = new_api(configured("https://control.example.invalid"));
         let repository = registered_project(&api, directory.path());
-        let fetched = returned_run(directory.path(), &repository, &[("data.bin", "raw\n")]);
-        let checkout = api.checkout_review(&repository, &fetched).unwrap();
-        let slot = fs::canonicalize(checkout["path"].as_str().unwrap()).unwrap();
+        let slot = review_slot(directory.path(), &api, &repository, &[("data.bin", "raw\n")]);
         let shared = repository.git_common_dir().join("info").join("attributes");
         fs::create_dir_all(shared.parent().unwrap()).unwrap();
         fs::write(&shared, "*.bin filter=lfs\n").unwrap();
