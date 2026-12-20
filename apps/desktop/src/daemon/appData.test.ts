@@ -123,7 +123,7 @@ describe("ConnectionManager", () => {
   it("survives the live-channel cap while probing optional capabilities sequentially", async () => {
     const fake = new FakeDaemon();
     fake.maxLiveChannels = 8;
-    fake.closeDelayMs = 0;
+    fake.closeDelayMs = 1;
     fake.unknownCapabilities = ["queue", "host", "workstreams"];
     const { connection } = setup(fake);
     connection.start();

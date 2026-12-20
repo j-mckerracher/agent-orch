@@ -197,7 +197,7 @@ export class FakeDaemon implements DaemonConnector {
   openRequests: Capability[][] = [];
   /** When set, `open()` rejects with an io-style refusal once this many channels are live. */
   maxLiveChannels?: number;
-  /** When set, decrementing `liveChannels` on `channel.close()` is deferred by this many ms (0 = next macrotask). */
+  /** When set, decrementing `liveChannels` on `channel.close()` is deferred by this many ms (0 releases on the microtask queue). */
   closeDelayMs?: number;
   /** Live channels opened but not yet released; mirrors the daemon's connection cap. */
   private liveChannels = 0;
@@ -330,6 +330,8 @@ export class FakeDaemon implements DaemonConnector {
     this.liveChannels += 1;
     const channel = new FakeChannel(this);
     this.channels.push(channel);
+    // Yield a macrotask so a genuine delayed close cannot release before subsequent opens.
+    if (this.closeDelayMs !== undefined) await new Promise((r) => setTimeout(r, 0));
     return {
       channel,
       welcome: {
