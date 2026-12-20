@@ -230,7 +230,7 @@ fn rotate_log(data_dir: &Path) {
 
 /// Opens `daemon.log` for append, owner-only (it carries daemon stderr). An
 /// existing log loses other users' access.
-fn open_private_log(path: &Path) -> std::io::Result<fs::File> {
+pub(crate) fn open_private_log(path: &Path) -> std::io::Result<fs::File> {
     let mut options = OpenOptions::new();
     options.create(true).append(true);
     #[cfg(unix)]
