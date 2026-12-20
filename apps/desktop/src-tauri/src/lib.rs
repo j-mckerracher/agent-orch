@@ -15,6 +15,7 @@
 
 mod bridge;
 mod debug_logs;
+mod firstmate_link;
 mod launch;
 mod notifications;
 mod open_url;

@@ -1625,7 +1625,22 @@
    "window_geometry::tests::resize_clamps_size_without_moving_partly_visible_window",
    "window_geometry::tests::resize_drag_across_two_monitors_does_not_move_window",
    "window_geometry::tests::resize_that_leaves_every_work_area_moves_window_inside",
-   "window_geometry::tests::startup_restore_clamps_offscreen_geometry"
+   "window_geometry::tests::startup_restore_clamps_offscreen_geometry",
+   "firstmate_link::tests::hundred_sequential_echo_requests",
+   "firstmate_link::tests::oversize_line_closes_with_protocol",
+   "firstmate_link::tests::stdout_eof_emits_single_remote_close",
+   "firstmate_link::tests::close_drains_and_reaps_idle_child",
+   "firstmate_link::tests::write_watchdog_kills_blocked_writer",
+   "firstmate_link::tests::stderr_flood_does_not_deadlock",
+   "firstmate_link::tests::handshake_rejects_bad_version_and_extra_cap",
+   "firstmate_link::tests::handshake_times_out_on_a_silent_adapter",
+   "firstmate_link::tests::a_crlf_line_is_a_protocol_error",
+   "firstmate_link::tests::a_trailing_cr_without_its_lf_is_not_a_message",
+   "firstmate_link::tests::a_line_one_byte_over_the_bound_is_oversize",
+   "firstmate_link::tests::a_message_over_the_bound_is_refused_before_queueing",
+   "firstmate_link::tests::adapter_program_honors_the_override_only_in_debug_builds",
+   "firstmate_link::tests::data_dir_log_is_owner_only",
+   "firstmate_link::tests::a_dead_adapter_fails_open_without_waiting_out_the_timeout"
   ],
   "git-lib": [
    "identity_failure_fails_acquisition_with_the_os_error_and_keeps_the_artifact",
