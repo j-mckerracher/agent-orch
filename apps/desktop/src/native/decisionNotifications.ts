@@ -98,9 +98,7 @@ function parseSnapshot(value: unknown): DecisionNotificationSnapshot {
     !("error" in value) ||
     !(value.error === null || (typeof value.error === "string" && value.error.length <= 240)) ||
     !("onboarding" in value) ||
-    typeof value.onboarding !== "boolean" ||
-    !("reminder_paused_reason" in value) ||
-    !(value.reminder_paused_reason === null || typeof value.reminder_paused_reason === "string")
+    typeof value.onboarding !== "boolean"
   ) {
     throw new Error("Native notifications returned invalid status.");
   }
