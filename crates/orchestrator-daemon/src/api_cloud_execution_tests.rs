@@ -3893,6 +3893,98 @@ mod overflow_placement {
     }
 
     #[test]
+    fn an_overflow_places_on_the_pinned_base_after_the_branch_moves() {
+        let overflow = Overflow::new();
+        overflow.push_base();
+        let id = overflow.queued_task("branch-moves");
+        // Commit B lands on top of the pinned base A and origin/main advances to B.
+        commit_empty(overflow.repository.path(), "commit B");
+        let next = Repository::new(overflow.repository.path())
+            .unwrap()
+            .resolve_base_ref("HEAD")
+            .unwrap();
+        git(
+            overflow.repository.path(),
+            &["update-ref", "refs/remotes/origin/main", &next],
+        );
+        overflow.close_gate_until(overflow.start + Duration::from_secs(240));
+        overflow.pass(overflow.start, &[], &[]);
+        overflow.pass(overflow.start + Duration::from_secs(120), &[], &[]);
+        let placed = overflow
+            .placement(&id)
+            .expect("the overflowed task is placed");
+        assert_eq!(
+            placed.base_commit,
+            overflow.base,
+            "placement uses the pinned base A, not the advanced origin tip B"
+        );
+        let reason: Value = serde_json::from_str(&placed.reason_json).unwrap();
+        assert_eq!(reason["source"], "load");
+        assert_eq!(reason["reason_code"], "cpu_over_threshold");
+    }
+
+    #[test]
+    fn an_overflow_with_no_pinned_base_is_refused_permanently() {
+        let overflow = Overflow::new();
+        overflow.push_base();
+        let id = "no-pinned-base";
+        let contract = TaskContract {
+            cloud_overflow: Some(consent()),
+            id: id.into(),
+            project_id: PROJECT.into(),
+            parent_id: None,
+            objective: "Add a unit test.".into(),
+            kind: TaskKind::Implement,
+            agent: "codex".into(),
+            dependencies: Vec::new(),
+            verification: VerificationPolicy::None,
+            delivery: DeliveryPolicy::PullRequest,
+            autonomy: AutonomyPolicy::WorkspaceWrites,
+            max_retries: 0,
+            max_repairs: 0,
+            model_selection: None,
+            permission: Default::default(),
+            work_item: None,
+            execution_target: Some(ExecutionTarget::Local),
+            title: None,
+        };
+        let assignment = TaskAssignment::provisional_in_place(
+            AssignmentProfile::Standard,
+            &contract,
+        )
+        .expect("an in-place assignment pins no base");
+        overflow.api.store.create(&contract, &assignment).unwrap();
+        overflow
+            .api
+            .store
+            .transition(id, TaskEvent::Admit)
+            .unwrap();
+        overflow.close_gate_until(overflow.start + Duration::from_secs(240));
+        overflow.pass(overflow.start, &[], &[]);
+        overflow.pass(overflow.start + Duration::from_secs(120), &[], &[]);
+        assert!(
+            overflow.placement(id).is_none(),
+            "a task with no pinned base is not placed"
+        );
+        assert_eq!(
+            overflow.payload(id, "placement.reverted")["refusal"],
+            "no_pinned_base"
+        );
+        assert!(overflow
+            .api
+            .store
+            .overflow_ineligible_tasks()
+            .unwrap()
+            .contains(id));
+        overflow.pass(overflow.start + Duration::from_secs(240), &[], &[]);
+        assert_eq!(
+            overflow.count(id, "placement.reverted"),
+            1,
+            "an ineligible task is not checked again"
+        );
+    }
+
+    #[test]
     fn a_placement_waits_for_the_owner_to_connect_and_is_not_uploaded() {
         let overflow = Overflow::new();
         overflow.push_base();

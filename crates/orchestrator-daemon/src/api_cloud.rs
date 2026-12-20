@@ -51,8 +51,6 @@ use orchestrator_core::scheduler::{RejectionReason, TaskRejection};
 use orchestrator_git::Repository;
 use orchestrator_store::{CloudPlacement, PlacementRevert};
 
-use crate::base_resolver::base_refspec;
-
 #[path = "api_cloud_reconcile.rs"]
 mod reconcile;
 
@@ -1529,7 +1527,7 @@ impl Inner {
     ) {
         let diag = &self.config.diagnostics;
         let task_id = task.contract.id.as_str();
-        match self.overflow_check(&task.contract.project_id, github) {
+        match self.overflow_check(task, github) {
             OverflowCheck::Refused(code) => self.refuse_overflow(task_id, code),
             OverflowCheck::Waiting(reason) => self.wait_for_github(task_id, reason),
             OverflowCheck::GithubOff => {
@@ -1612,11 +1610,15 @@ impl Inner {
     }
     /// Whether the project's repository can take a placement: origin is a GitHub repository, and the base branch names a
     /// commit that origin holds (DPES-1296). A read that fails is retried on a later pass.
+    /// Whether the task's pinned base commit can be placed in the cloud: origin is a GitHub
+    /// repository, the owner is signed in, and `task.assignment.base_commit` (not the live tip
+    /// of the origin base branch) is reachable from `refs/remotes/origin/*` (DPES-1296).
     fn overflow_check(
         &self,
-        project_id: &str,
+        task: &TaskRecord,
         github: &dyn Fn() -> Result<GithubSource, CloudRefusal>,
     ) -> OverflowCheck {
+        let project_id = task.contract.project_id.as_str();
         let project = match self.store.get_project(project_id) {
             Ok(project) => project,
             Err(error) => return OverflowCheck::Unreadable(error.to_string()),
@@ -1635,20 +1637,16 @@ impl Inner {
                 return OverflowCheck::Unreadable("the GitHub source could not be read".to_owned())
             }
         }
-        let base_branch = match self.store.project_defaults(project_id) {
-            Ok(defaults) => defaults.and_then(|row| row.base_branch),
-            Err(error) => return OverflowCheck::Unreadable(error.to_string()),
-        };
-        let Ok(refspec) = base_refspec(base_branch.as_deref()) else {
-            return OverflowCheck::Refused("base_unresolved");
-        };
-        let Ok(base_commit) =
-            Repository::new(root).and_then(|repository| repository.resolve_base_ref(&refspec))
+        let Some(pinned) = task
+            .assignment
+            .as_ref()
+            .and_then(|assignment| assignment.base_commit.as_deref())
+            .filter(|s| !s.is_empty())
         else {
-            return OverflowCheck::Refused("base_unresolved");
+            return OverflowCheck::Refused("no_pinned_base");
         };
-        match commit_on_origin(root, &base_commit) {
-            Ok(true) => OverflowCheck::Eligible(base_commit),
+        match commit_on_origin(root, pinned) {
+            Ok(true) => OverflowCheck::Eligible(pinned.to_owned()),
             Ok(false) => OverflowCheck::Refused("base_not_pushed"),
             Err(reason) => OverflowCheck::Unreadable(reason.to_owned()),
         }
