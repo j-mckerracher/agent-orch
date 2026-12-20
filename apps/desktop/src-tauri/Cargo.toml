@@ -11,6 +11,13 @@ publish = false
 # the root workspace and rejecting this package as a non-member.
 [workspace]
 
+# dev-cloud-defaults: the launch injects the development cloud origin, bucket, target and
+# toolchain profile for the daemon when the environment leaves them unset (internal packaged
+# builds only). It is never part of default, so release builds ship with no cloud defaults.
+[features]
+default = []
+dev-cloud-defaults = []
+
 [dependencies]
 # Pinned 2026-11-07 against crates.io max stable versions.
 tauri = { version = "=2.12.5", features = ["tray-icon"] }
