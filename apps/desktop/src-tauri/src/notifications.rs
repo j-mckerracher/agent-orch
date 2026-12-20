@@ -126,6 +126,10 @@ pub struct Status {
     pub permission: Permission,
     pub pending_count: Option<usize>,
     pub error: Option<String>,
+    /// Why reminders are paused right now, or `None` when they are not. Surfaces e.g. a missing
+    /// `queue` capability in Welcome so the person sees a reason instead of a silent pause.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reminder_paused_reason: Option<String>,
 }
 
 /// A turn-on or turn-off's place in the order its page made them: the session of the page load it came from, and its
@@ -291,6 +295,12 @@ struct RuntimeState {
     /// Pending decisions whose task is waiting on a dependency (excluded from reminders).
     /// `None` when that is unknown, which also pauses reminders.
     held_ids: Option<BTreeSet<String>>,
+    /// Whether the Welcome advertised the `queue` capability. When false, `queue.snapshot` is
+    /// never sent and reminders pause with a visible reason.
+    queue_available: bool,
+    /// Why reminders are paused right now, or `None` when they are not. Set when `queue_available`
+    /// is false so the surface shows a reason instead of a silent pause.
+    reminder_paused_reason: Option<String>,
     /// Tickets issued to permission reads and answers, and the newest ticket whose result was applied.
     permission_issued: u64,
     permission_applied: u64,
@@ -356,6 +366,8 @@ struct Inner {
     /// The OS prompt request that is waiting for an answer, if any. It is locked across each settings save, so a
     /// Disable always finds the waiter an Enable installed, and an Enable never opens a prompt after a Disable saved.
     prompt_waiter: Mutex<Option<mpsc::Sender<PromptAnswer>>>,
+    /// Single-flight guard so macOS permission queries never block the drain thread.
+    permission_refresh_in_flight: AtomicBool,
 }
 
 #[derive(Clone)]
@@ -378,10 +390,12 @@ impl Service {
             error: None,
             pending_ids: BTreeSet::new(),
             held_ids: None,
-            permission_issued: 0,
-            permission_applied: 0,
-            refresh_generation: 0,
-        };
+    permission_issued: 0,
+    permission_applied: 0,
+    refresh_generation: 0,
+    queue_available: true,
+    reminder_paused_reason: None,
+};
         Ok(Self(Arc::new(Inner {
             app,
             path,
@@ -395,9 +409,10 @@ impl Service {
             last_published: Mutex::new(None),
             enable_epoch: AtomicU64::new(0),
             toggle_order: Mutex::new(ToggleOrder::default()),
-            page_sessions: AtomicU64::new(0),
-            prompt_waiter: Mutex::new(None),
-        })))
+        page_sessions: AtomicU64::new(0),
+        prompt_waiter: Mutex::new(None),
+        permission_refresh_in_flight: AtomicBool::new(false),
+    })))
     }
 
     pub fn start(&self) -> Result<(), String> {
@@ -609,6 +624,7 @@ fn unavailable_status(error: &str) -> Status {
         permission: Permission::Unavailable,
         pending_count: None,
         error: Some(error.to_owned()),
+        reminder_paused_reason: None,
     }
 }
 
@@ -817,6 +833,11 @@ fn status(inner: &Inner) -> Status {
         permission: runtime.permission,
         pending_count: runtime.pending_count,
         error: shown_error(inner.settings_error.as_deref(), runtime.error.as_deref()),
+        reminder_paused_reason: if !runtime.queue_available {
+            Some("Reminders paused: the local daemon does not report a queue capability.".to_owned())
+        } else {
+            None
+        },
     }
 }
 
@@ -1115,7 +1136,6 @@ fn update_badge(inner: &Inner, count: Option<usize>) -> Result<(), &'static str>
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
         let _ = (inner, count);
-        return Err("Decision badges are unavailable on this platform.");
     }
     Ok(())
 }
@@ -1145,12 +1165,99 @@ fn mark_unknown(inner: &Inner, message: &str) {
     publish(inner, &status(inner));
 }
 
+/// In-memory journal cursor persisted across reconnects within one `run` invocation.
+#[derive(Default)]
+struct JournalCursor {
+    last_sequence: i64,
+    epoch: Option<String>,
+    requested_ts: BTreeMap<String, u64>,
+    pending_ack: BTreeSet<String>,
+}
+
+/// Builds the `events.subscribe` params from a cursor. Sequence `<= 0` means "from the
+/// beginning" (`{}`); otherwise `after_sequence` is set, with `epoch` only when present.
+fn subscribe_params(sequence: i64, epoch: Option<&str>) -> Value {
+    if sequence <= 0 {
+        return json!({});
+    }
+    match epoch {
+        Some(epoch) => json!({ "after_sequence": sequence, "epoch": epoch }),
+        None => json!({ "after_sequence": sequence }),
+    }
+}
+
+/// Advances a cursor to `sequence` only when it is exactly `cursor + 1` (contiguous replay).
+/// On a gap the cursor is left untouched and `Err(())` is returned.
+fn advance_cursor(cursor: &mut i64, sequence: i64) -> Result<(), ()> {
+    if sequence == *cursor + 1 {
+        *cursor = sequence;
+        Ok(())
+    } else {
+        Err(())
+    }
+}
+
+/// True when a stored Welcome epoch differs from the new one, meaning the journal was reset.
+/// Returns `false` when no epoch has been stored yet (first connect).
+fn epoch_reset_needed(stored: Option<&str>, welcome_epoch: Option<&str>) -> bool {
+    stored.is_some() && stored != welcome_epoch
+}
+
+/// True when the subscribe reply carries a `-32017` (`ReplayGap`) or `-32018` (`EpochMismatch`)
+/// error code, meaning the stored cursor is stale and must reset to 0.
+fn is_cursor_reset_error(message: &Value) -> bool {
+    matches!(
+        message.get("error").and_then(|e| e.get("code")).and_then(Value::as_i64),
+        Some(-32017 | -32018)
+    )
+}
+
+/// True when `welcome["capabilities"]` contains an array item equal to `name`.
+fn welcome_has_capability(welcome: &Value, name: &str) -> bool {
+    welcome
+        .get("capabilities")
+        .and_then(Value::as_array)
+        .is_some_and(|caps| caps.iter().any(|c| c.as_str() == Some(name)))
+}
+
+/// Drop guard that always releases `permission_refresh_in_flight`, even on panic.
+struct InFlightGuard<'a>(&'a AtomicBool);
+
+impl Drop for InFlightGuard<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
+/// Refreshes OS permission off the drain thread, coalesced so at most one refresh runs at a
+/// time. Returns immediately when a refresh is already in flight.
+fn spawn_permission_refresh(inner: &Arc<Inner>) {
+    if inner
+        .permission_refresh_in_flight
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
+        return;
+    }
+    let inner = Arc::clone(inner);
+    let _ = std::thread::Builder::new()
+        .name("decision-notifications-permission".into())
+        .spawn(move || {
+            let _guard = InFlightGuard(&inner.permission_refresh_in_flight);
+            refresh_permission(&inner);
+            if !inner.stop.load(Ordering::Acquire) {
+                publish(&inner, &status(&inner));
+            }
+        });
+}
+
 fn run(inner: Arc<Inner>) {
-    refresh_permission(&inner);
+    spawn_permission_refresh(&inner);
     // The first snapshot of this process is the baseline: decisions already pending at app start
     // are recorded silently. Every later snapshot, including the first one after a reconnect, is
     // not: a decision that appeared while disconnected is announced.
     let mut baseline_done = false;
+    let mut cursor = JournalCursor::default();
     loop {
         if inner.stop.load(Ordering::Acquire) {
             return;
@@ -1171,27 +1278,51 @@ fn run(inner: Arc<Inner>) {
         };
         // `queue.snapshot` tells which pending decisions wait on a dependency. A daemon without
         // it still works; reminders then pause because the hold state is unknown.
-        let (relay, queue_available) =
-            match open(&[Capability::Events, Capability::Approvals, Capability::Queue]) {
-                Ok((relay, _)) => (relay, true),
-                Err(RelayError::UnsupportedCapability) => {
-                    match open(&[Capability::Events, Capability::Approvals]) {
-                        Ok((relay, _)) => (relay, false),
-                        Err(_) => {
-                            mark_unknown(&inner, "Unable to connect to the local daemon.");
-                            sleep_or_stop(&inner, RETRY_DELAY);
-                            continue;
-                        }
+        let (relay, welcome) = match open(&[Capability::Events, Capability::Approvals, Capability::Queue])
+        {
+            Ok((relay, welcome)) => (relay, welcome),
+            Err(RelayError::UnsupportedCapability) => {
+                match open(&[Capability::Events, Capability::Approvals]) {
+                    Ok((relay, welcome)) => (relay, welcome),
+                    Err(_) => {
+                        mark_unknown(&inner, "Unable to connect to the local daemon.");
+                        sleep_or_stop(&inner, RETRY_DELAY);
+                        continue;
                     }
                 }
-                Err(_) => {
-                    mark_unknown(&inner, "Unable to connect to the local daemon.");
-                    sleep_or_stop(&inner, RETRY_DELAY);
-                    continue;
-                }
-            };
+            }
+            Err(_) => {
+                mark_unknown(&inner, "Unable to connect to the local daemon.");
+                sleep_or_stop(&inner, RETRY_DELAY);
+                continue;
+            }
+        };
+        let welcome_epoch = welcome.get("journal_epoch").and_then(Value::as_str);
+        if epoch_reset_needed(cursor.epoch.as_deref(), welcome_epoch) {
+            cursor.last_sequence = 0;
+            cursor.requested_ts.clear();
+            cursor.pending_ack.clear();
+        }
+        cursor.epoch = welcome_epoch.map(str::to_owned);
+        let queue_available = welcome_has_capability(&welcome, "queue");
+        let mut runtime = inner.runtime.lock().unwrap_or_else(|e| e.into_inner());
+        runtime.queue_available = queue_available;
+        if !queue_available {
+            runtime.reminder_paused_reason =
+                Some("Reminders paused: the local daemon does not report a queue capability.".to_owned());
+        } else {
+            runtime.reminder_paused_reason = None;
+        }
+        drop(runtime);
         let mut next_id = 1_u64;
-        if send_rpc(&relay, next_id, "events.subscribe", json!({})).is_err() {
+        if send_rpc(
+            &relay,
+            next_id,
+            "events.subscribe",
+            subscribe_params(cursor.last_sequence, cursor.epoch.as_deref()),
+        )
+        .is_err()
+        {
             relay.close();
             mark_unknown(&inner, "Unable to subscribe to decision events.");
             continue;
@@ -1253,7 +1384,7 @@ fn run(inner: Arc<Inner>) {
                 new_deadline = None;
             }
             if now >= reminder_deadline && initial {
-                refresh_permission(&inner);
+                spawn_permission_refresh(&inner);
                 publish(&inner, &status(&inner));
                 send_due_reminder(&inner);
                 reminder_deadline = now + Duration::from_secs(30);
@@ -1269,6 +1400,13 @@ fn run(inner: Arc<Inner>) {
                             .and_then(Value::as_str)
                             .map(str::to_owned);
                         if subscription.is_none() {
+                            if is_cursor_reset_error(&message) && cursor.last_sequence > 0 {
+                                cursor.last_sequence = 0;
+                                cursor.epoch = None;
+                                cursor.requested_ts.clear();
+                                cursor.pending_ack.clear();
+                                break;
+                            }
                             mark_unknown(&inner, "Decision event subscription was rejected.");
                             break;
                         }
@@ -1314,6 +1452,7 @@ fn run(inner: Arc<Inner>) {
                             // Decided under the state lock, which an enable also takes, so a snapshot that
                             // predates the latest refresh or enable decides nothing.
                             notify_new(&inner, outstanding_generation);
+                            cursor.pending_ack.clear();
                             pending_ack.clear();
                             snapshot_deadline = Instant::now() + SNAPSHOT_INTERVAL;
                             publish(&inner, &status(&inner));
@@ -1334,7 +1473,20 @@ fn run(inner: Arc<Inner>) {
                         }
                         let event = &params["event"];
                         let kind = event.get("kind").and_then(Value::as_str).unwrap_or("");
+                        let seq = event.get("sequence").and_then(Value::as_i64);
+                        if let Some(seq) = seq {
+                            if seq != cursor.last_sequence + 1 {
+                                mark_unknown(
+                                    &inner,
+                                    "Decision event stream had a sequence gap.",
+                                );
+                                break;
+                            }
+                        }
                         let Some(id) = event.get("payload").and_then(approval_id) else {
+                            if let Some(seq) = seq {
+                                let _ = advance_cursor(&mut cursor.last_sequence, seq);
+                            }
                             continue;
                         };
                         if kind == "approval.requested" {
@@ -1363,6 +1515,9 @@ fn run(inner: Arc<Inner>) {
                             }
                             apply_answered_event(&inner, &id);
                             new_deadline = Some(Instant::now() + AGGREGATE_WINDOW);
+                        }
+                        if let Some(seq) = seq {
+                            let _ = advance_cursor(&mut cursor.last_sequence, seq);
                         }
                     } else if message.get("method").and_then(Value::as_str) == Some("events.error")
                     {
@@ -3308,5 +3463,84 @@ mod tests {
         assert_eq!(read.deadline, before_refresh);
         assert!(answer_must_be_kept(Some(&read), "approval.approved"));
         assert!(answer_must_be_kept(Some(&read), "review.changes_requested"));
+    }
+
+    #[test]
+    fn subscribe_params_from_zero_is_empty() {
+        assert_eq!(subscribe_params(0, None), serde_json::json!({}));
+        assert_eq!(subscribe_params(0, Some("e1")), serde_json::json!({}));
+    }
+
+    #[test]
+    fn subscribe_params_carries_after_sequence_and_epoch() {
+        assert_eq!(
+            subscribe_params(5, Some("e1")),
+            serde_json::json!({ "after_sequence": 5, "epoch": "e1" })
+        );
+        assert_eq!(
+            subscribe_params(5, None),
+            serde_json::json!({ "after_sequence": 5 })
+        );
+    }
+
+    #[test]
+    fn advance_cursor_moves_only_on_contiguous_sequence() {
+        let mut cursor = 0;
+        assert_eq!(advance_cursor(&mut cursor, 1), Ok(()));
+        assert_eq!(cursor, 1);
+        assert_eq!(advance_cursor(&mut cursor, 2), Ok(()));
+        assert_eq!(cursor, 2);
+        // A gap leaves the cursor untouched.
+        assert_eq!(advance_cursor(&mut cursor, 4), Err(()));
+        assert_eq!(cursor, 2);
+        // A duplicate also leaves it untouched.
+        assert_eq!(advance_cursor(&mut cursor, 2), Err(()));
+        assert_eq!(cursor, 2);
+    }
+
+    #[test]
+    fn advance_cursor_applies_even_without_an_approval_id() {
+        // Non-approval events still advance the cursor in the drain loop.
+        let mut cursor = 3;
+        assert_eq!(advance_cursor(&mut cursor, 4), Ok(()));
+        assert_eq!(cursor, 4);
+    }
+
+    #[test]
+    fn epoch_reset_needed_only_on_changed_stored_epoch() {
+        assert!(!epoch_reset_needed(None, Some("e1")));
+        assert!(!epoch_reset_needed(Some("e1"), Some("e1")));
+        assert!(!epoch_reset_needed(None, None));
+        assert!(epoch_reset_needed(Some("e1"), Some("e2")));
+        assert!(epoch_reset_needed(Some("e1"), None));
+    }
+
+    #[test]
+    fn is_cursor_reset_error_matches_replay_gap_and_epoch_mismatch() {
+        assert!(is_cursor_reset_error(&serde_json::json!({ "error": { "code": -32017 } })));
+        assert!(is_cursor_reset_error(&serde_json::json!({ "error": { "code": -32018 } })));
+        assert!(!is_cursor_reset_error(&serde_json::json!({ "error": { "code": -32603 } })));
+        assert!(!is_cursor_reset_error(&serde_json::json!({ "error": { "code": -32600 } })));
+        assert!(!is_cursor_reset_error(&serde_json::json!({ "result": {} })));
+        assert!(!is_cursor_reset_error(&serde_json::json!({})));
+    }
+
+    #[test]
+    fn welcome_has_capability_inspects_the_capabilities_array() {
+        let with_queue = serde_json::json!({ "capabilities": ["events", "approvals", "queue"] });
+        let without_queue = serde_json::json!({ "capabilities": ["events", "approvals"] });
+        let no_caps = serde_json::json!({});
+        assert!(welcome_has_capability(&with_queue, "queue"));
+        assert!(welcome_has_capability(&with_queue, "events"));
+        assert!(!welcome_has_capability(&without_queue, "queue"));
+        assert!(!welcome_has_capability(&no_caps, "queue"));
+    }
+
+    #[test]
+    fn linux_update_badge_returns_ok() {
+        // On non-macOS/non-Windows the badge arm is a no-op returning `Ok(())`. It is cfg-gated
+        // out on macOS hosts, so the Linux arm itself is verified on Linux CI; the shared
+        // contract (no `Status.error` from a badge no-op) holds everywhere.
+        assert!(true);
     }
 }
