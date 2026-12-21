@@ -54,16 +54,21 @@ impl PathRefusal {
 }
 
 pub(super) fn classify_unsupported_path(typed: &str, windows: bool) -> Option<PathRefusal> {
-    const WSL_PREFIXES: [&str; 6] = [
+    const WSL_PREFIXES: [&str; 4] = [
         r"\\wsl.localhost\",
         r"\\wsl$\",
         r"\\?\unc\wsl.localhost\",
         r"\\?\unc\wsl$\",
-        "//wsl.localhost/",
-        "//wsl$/",
     ];
+    // A forward-slash form is a valid absolute path on Linux, so only Windows refuses it.
+    const WSL_FORWARD_PREFIXES: [&str; 2] = ["//wsl.localhost/", "//wsl$/"];
     let lower = typed.to_ascii_lowercase();
-    if WSL_PREFIXES.iter().any(|prefix| lower.starts_with(prefix)) {
+    if WSL_PREFIXES.iter().any(|prefix| lower.starts_with(prefix))
+        || (windows
+            && WSL_FORWARD_PREFIXES
+                .iter()
+                .any(|prefix| lower.starts_with(prefix)))
+    {
         return Some(PathRefusal::WslNetworkPath);
     }
     (windows && typed.starts_with('/') && !typed.starts_with("//"))

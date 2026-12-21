@@ -76,9 +76,21 @@ fn a_wsl_network_path_is_refused_with_its_code_on_every_platform() {
         r"\\wsl.localhost\Ubuntu\home\ada\Code",
         r"\\WSL$\Ubuntu\home\ada",
         r"\\?\UNC\wsl.localhost\Ubuntu\home\ada",
-        "//wsl.localhost/Ubuntu/home/ada",
-        "//wsl$/Ubuntu/home/ada",
     ] {
+        assert_eq!(
+            home_directory::resolve(typed),
+            Err(RpcError::InvalidParamsDetail(
+                "home_directory_wsl_path".to_owned()
+            )),
+            "{typed:?}"
+        );
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn a_forward_slash_wsl_path_is_refused_on_windows() {
+    for typed in ["//wsl.localhost/Ubuntu/home/ada", "//WSL$/Ubuntu/home/ada"] {
         assert_eq!(
             home_directory::resolve(typed),
             Err(RpcError::InvalidParamsDetail(
@@ -104,6 +116,14 @@ fn classify_refuses_wsl_paths_and_linux_paths_on_windows_only() {
     assert_eq!(classify_unsupported_path(r"C:\Users\ada\Code", true), None);
     assert_eq!(classify_unsupported_path(r"\\server\share\ada", true), None);
     assert_eq!(classify_unsupported_path("//server/share/ada", true), None);
+    assert_eq!(
+        classify_unsupported_path("//wsl.localhost/Ubuntu", true),
+        Some(PathRefusal::WslNetworkPath)
+    );
+    assert_eq!(
+        classify_unsupported_path("//wsl.localhost/Ubuntu", false),
+        None
+    );
 }
 
 #[cfg(windows)]
