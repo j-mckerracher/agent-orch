@@ -1,6 +1,6 @@
 /** The "Home directory" section of Settings > Repositories (`home_directory`): where a task runs when no project is clear. */
 import { useEffect, useId, useState } from "react";
-import { APPROVER_REQUIRED_NOTICE, asDaemonError } from "../../../daemon/errors";
+import { APPROVER_REQUIRED_NOTICE, asDaemonError, type DaemonError } from "../../../daemon/errors";
 import { useGate, useServices } from "../../services";
 import { Disclosure } from "../../theme";
 import { outcomeOf, usePageSave } from "./pageSave";
@@ -14,6 +14,17 @@ export const HOME_DIRECTORY_DETAIL =
   "For example a task you start from the global orchestrator. An Implement task that runs here writes to this folder directly: it gets no separate working copy, and nothing is reviewed or landed afterwards.";
 export const HOME_DIRECTORY_HINT = `Enter the full path of a folder on this machine, for example ${HOME_DIRECTORY_EXAMPLE}. Leave it empty to set none.`;
 export const HOME_DIRECTORY_REFUSED_TEXT = "That folder was not found. Enter the full path of a folder that exists on this machine.";
+export const HOME_DIRECTORY_WSL_PATH_CODE = "home_directory_wsl_path";
+export const HOME_DIRECTORY_LINUX_PATH_CODE = "home_directory_linux_path";
+export const HOME_DIRECTORY_WSL_PATH_TEXT = "A WSL path (\\\\wsl.localhost\\Ubuntu\\...) is not accepted here. Its Linux path, such as /home/you/Code, names the folder inside WSL. Enter a folder on this machine, for example ~/Code.";
+export const HOME_DIRECTORY_LINUX_PATH_TEXT = "A Linux path such as /home/you/Code is not valid in this field on Windows. Enter the full path of a folder on this machine, for example ~/Code.";
+
+function refusalTextOf(error: DaemonError): string {
+  if (error.kind !== "invalid-params") return saveFailureText(error);
+  if (error.message === HOME_DIRECTORY_WSL_PATH_CODE) return HOME_DIRECTORY_WSL_PATH_TEXT;
+  if (error.message === HOME_DIRECTORY_LINUX_PATH_CODE) return HOME_DIRECTORY_LINUX_PATH_TEXT;
+  return HOME_DIRECTORY_REFUSED_TEXT;
+}
 
 export function HomeDirectorySection({ model }: { model: SettingsModel }) {
   const snapshot = model.load.status === "ready" ? model.load.snapshot : null;
@@ -56,7 +67,7 @@ function HomeDirectoryForm({ model, snapshotPath, snapshotKey }: { model: Settin
     } catch (error) {
       const daemonError = asDaemonError(error);
       return outcomeOf(
-        { kind: "failed", message: daemonError.kind === "invalid-params" ? HOME_DIRECTORY_REFUSED_TEXT : saveFailureText(daemonError) },
+        { kind: "failed", message: refusalTextOf(daemonError) },
         "",
       );
     }

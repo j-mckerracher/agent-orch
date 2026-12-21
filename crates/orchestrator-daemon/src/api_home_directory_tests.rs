@@ -71,6 +71,87 @@ fn resolve_refuses_what_is_not_an_existing_absolute_directory() {
 }
 
 #[test]
+fn a_wsl_network_path_is_refused_with_its_code_on_every_platform() {
+    for typed in [
+        r"\\wsl.localhost\Ubuntu\home\ada\Code",
+        r"\\WSL$\Ubuntu\home\ada",
+        r"\\?\UNC\wsl.localhost\Ubuntu\home\ada",
+    ] {
+        assert_eq!(
+            home_directory::resolve(typed),
+            Err(RpcError::InvalidParamsDetail(
+                "home_directory_wsl_path".to_owned()
+            )),
+            "{typed:?}"
+        );
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn a_forward_slash_wsl_path_is_refused_on_windows() {
+    for typed in ["//wsl.localhost/Ubuntu/home/ada", "//WSL$/Ubuntu/home/ada"] {
+        assert_eq!(
+            home_directory::resolve(typed),
+            Err(RpcError::InvalidParamsDetail(
+                "home_directory_wsl_path".to_owned()
+            )),
+            "{typed:?}"
+        );
+    }
+}
+
+#[test]
+fn classify_unsupported_path_rejects_wsl_unc_variants() {
+    use home_directory::{classify_unsupported_path, PathRefusal};
+    for windows in [false, true] {
+        assert_eq!(
+            classify_unsupported_path(r"\\wsl.localhost\Ubuntu", windows),
+            Some(PathRefusal::WslNetworkPath)
+        );
+        assert_eq!(
+            classify_unsupported_path(r"\\WSL$\Ubuntu\home\ada", windows),
+            Some(PathRefusal::WslNetworkPath)
+        );
+    }
+    assert_eq!(
+        classify_unsupported_path("//wsl.localhost/Ubuntu", true),
+        Some(PathRefusal::WslNetworkPath)
+    );
+    assert_eq!(
+        classify_unsupported_path("//wsl.localhost/Ubuntu", false),
+        None
+    );
+}
+
+#[test]
+fn classify_unsupported_path_rejects_linux_path_on_windows() {
+    use home_directory::{classify_unsupported_path, PathRefusal};
+    assert_eq!(
+        classify_unsupported_path("/home/ada/Code", true),
+        Some(PathRefusal::LinuxPathOnWindows)
+    );
+    assert_eq!(classify_unsupported_path("/home/ada/Code", false), None);
+    assert_eq!(classify_unsupported_path(r"C:\Users\ada\Code", true), None);
+    assert_eq!(classify_unsupported_path(r"\\server\share\ada", true), None);
+    assert_eq!(classify_unsupported_path("//server/share/ada", true), None);
+}
+
+#[cfg(windows)]
+#[test]
+fn strip_verbatim_handles_unc_prefix() {
+    use std::path::PathBuf;
+    assert_eq!(
+        home_directory::strip_verbatim(PathBuf::from(r"\\?\UNC\server\share\ada")),
+        PathBuf::from(r"\\server\share\ada")
+    );
+    assert_eq!(
+        home_directory::strip_verbatim(PathBuf::from(r"\\?\C:\Users\ada")),
+        PathBuf::from(r"C:\Users\ada")
+    );
+}
+
+#[test]
 fn a_leading_tilde_is_the_users_home() {
     let home = std::env::var_os("HOME")
         .or_else(|| std::env::var_os("USERPROFILE"))

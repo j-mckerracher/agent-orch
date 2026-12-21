@@ -10,6 +10,7 @@ fn main() {
             "desktop_factory_reset",
             "desktop_export_debug_logs",
             "open_external_url",
+            "open_wsl_folder",
         ]),
     ))
     .expect("failed to run tauri-build");

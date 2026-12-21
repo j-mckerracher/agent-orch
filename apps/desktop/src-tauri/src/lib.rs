@@ -18,6 +18,7 @@ mod debug_logs;
 mod firstmate_link;
 mod launch;
 mod notifications;
+mod open_path;
 mod open_url;
 mod quit;
 mod reset;
@@ -30,6 +31,7 @@ use notifications::{
     decision_notifications_get, decision_notifications_notice, decision_notifications_session,
     decision_notifications_set, Service,
 };
+use open_path::open_wsl_folder;
 use open_url::open_external_url;
 use orchestrator_ipc::Capability;
 use reset::desktop_factory_reset;
@@ -210,7 +212,8 @@ pub fn run() {
             desktop_update_install,
             desktop_factory_reset,
             desktop_export_debug_logs,
-            open_external_url
+            open_external_url,
+            open_wsl_folder
         ])
         .on_window_event(|window, event| match event {
             WindowEvent::Destroyed => window.state::<Bridge>().close_window(window.label()),
