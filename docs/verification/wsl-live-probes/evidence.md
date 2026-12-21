@@ -43,7 +43,7 @@ The recorded run (`docs/verification/wsl-adapter-probe.json`, timestamp `2026-12
 
 ## Hashes (SHA-256)
 
-Script hashes are over the LF git blob. The raw Windows working copies on `main` are CRLF and hash differently. With CRs stripped they equal the blob hashes.
+All hashes of files in this folder are over the LF git blob. The runs wrote the result files with CRLF line endings, so the raw bytes on the run host hash differently. With CRs stripped they equal the blob hashes. The raw Windows working copies of the probe scripts and the recorded artifact on `main` are CRLF for the same reason.
 
 | File | SHA-256 |
 |---|---|
@@ -58,12 +58,12 @@ Script hashes are over the LF git blob. The raw Windows working copies on `main`
 | `scripts/tail-p1s.ps1` | 0db555506f99a80c93a3bb580da2e67ae4fed0b5338292fd60c63dc9a5c6be09 |
 | `scripts/run-p3-idle.ps1` | 8411361fcf6b84aab044f416d0bac93e30ed57af09ecdd7167eed87c91d82960 |
 | `scripts/run-p6-create-only.ps1` | 732e7bad300baefebb95e2c6f5bff9e540b39749a94889ecfc9f2d07f9ca5d74 |
-| `results/p1-keepalive.json` | 64a7edffcd1080e64b255254448db81c3ba189e005040ec743c5296472ecee76 |
-| `results/p1-graceful-eof.json` | 7cac185cfb6435f219d6b5735f73766761460e278f08d05dd21b0474ca8aa776 |
-| `results/p1-survivor-attempt1.json` | f53736d4f0f286295e94bcee96ac07ada3b0c690084a3cd7a61db9976ad62a5b |
-| `results/p1-survivor.json` | 7906dfcff35d9e2f05abf35c01e402577732f44dc513180f5c63c95b508e22f2 |
-| `results/p3-idle.json` | d6325c72cf596e7bd66b630e1d021ebd1efc0a832c1bc6fc0480f66a2784f47e |
-| `results/p6-create-only-smoke.json` | 48b3f6307f33786ae6fcf197eac02891a2ff33152f1611e3a70156f4e0252363 |
+| `results/p1-keepalive.json` | 3ea6f38f416c95765b32fc97183a2a63b3ddc507689acf039da58485041c0bef |
+| `results/p1-graceful-eof.json` | 908e0f630eb45dc5c55e76d9a1a741c232b1a74f4e5a5eb412388ea021f718a1 |
+| `results/p1-survivor-attempt1.json` | 72b508b6c185ece7a5df7519dea2d65aa350ef28d7dd3c029485ac12a2cc8776 |
+| `results/p1-survivor.json` | d8461041a84eb070381e41bab65ef892cc046fb04a45a61800a1d06d2683e806 |
+| `results/p3-idle.json` | e209b943fa1834cee855b936ac6c7e4dfe0d1af24fafd88c9e2ca994c8d3077b |
+| `results/p6-create-only-smoke.json` | 65f0a78f910405840f88ec8adc80a4a7976f28377d9e44c7e38e3b86b8cf38b5 |
 | `downloads/noble-wsl-amd64.tar.gz` | 718edad2d6f95d9ac739daf5b31a70d7f8054eae5a89beb9adafe726ad77fc4f |
 | `downloads/node-v22.17.0-linux-x64.tar.gz` | 0fa01328a0f3d10800623f7107fbcd654a60ec178fab1ef5b9779e94e0419e1a |
 | `docs/verification/wsl-adapter-probe.json` (recorded run), git blob | a99fefbffa2d0c481463dddc372da14f4642832d641b2b9e2f47877864bb5d25 |
