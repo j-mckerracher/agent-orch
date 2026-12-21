@@ -102,20 +102,18 @@ fn a_forward_slash_wsl_path_is_refused_on_windows() {
 }
 
 #[test]
-fn classify_refuses_wsl_paths_and_linux_paths_on_windows_only() {
+fn classify_unsupported_path_rejects_wsl_unc_variants() {
     use home_directory::{classify_unsupported_path, PathRefusal};
-    assert_eq!(
-        classify_unsupported_path(r"\\wsl.localhost\Ubuntu", false),
-        Some(PathRefusal::WslNetworkPath)
-    );
-    assert_eq!(
-        classify_unsupported_path("/home/ada/Code", true),
-        Some(PathRefusal::LinuxPathOnWindows)
-    );
-    assert_eq!(classify_unsupported_path("/home/ada/Code", false), None);
-    assert_eq!(classify_unsupported_path(r"C:\Users\ada\Code", true), None);
-    assert_eq!(classify_unsupported_path(r"\\server\share\ada", true), None);
-    assert_eq!(classify_unsupported_path("//server/share/ada", true), None);
+    for windows in [false, true] {
+        assert_eq!(
+            classify_unsupported_path(r"\\wsl.localhost\Ubuntu", windows),
+            Some(PathRefusal::WslNetworkPath)
+        );
+        assert_eq!(
+            classify_unsupported_path(r"\\WSL$\Ubuntu\home\ada", windows),
+            Some(PathRefusal::WslNetworkPath)
+        );
+    }
     assert_eq!(
         classify_unsupported_path("//wsl.localhost/Ubuntu", true),
         Some(PathRefusal::WslNetworkPath)
@@ -126,9 +124,22 @@ fn classify_refuses_wsl_paths_and_linux_paths_on_windows_only() {
     );
 }
 
+#[test]
+fn classify_unsupported_path_rejects_linux_path_on_windows() {
+    use home_directory::{classify_unsupported_path, PathRefusal};
+    assert_eq!(
+        classify_unsupported_path("/home/ada/Code", true),
+        Some(PathRefusal::LinuxPathOnWindows)
+    );
+    assert_eq!(classify_unsupported_path("/home/ada/Code", false), None);
+    assert_eq!(classify_unsupported_path(r"C:\Users\ada\Code", true), None);
+    assert_eq!(classify_unsupported_path(r"\\server\share\ada", true), None);
+    assert_eq!(classify_unsupported_path("//server/share/ada", true), None);
+}
+
 #[cfg(windows)]
 #[test]
-fn strip_verbatim_turns_a_network_share_into_a_plain_unc_path() {
+fn strip_verbatim_handles_unc_prefix() {
     use std::path::PathBuf;
     assert_eq!(
         home_directory::strip_verbatim(PathBuf::from(r"\\?\UNC\server\share\ada")),
