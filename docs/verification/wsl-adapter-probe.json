@@ -1,0 +1,255 @@
+{
+  "metadata": {
+    "timestamp_utc": "2026-12-21T19:04:44.1346131Z",
+    "windows_version": "Microsoft Windows NT 10.0.26200.0",
+    "powershell_version": "7.4.14",
+    "wsl_version_output": "WSL version: 3.0.1.0\r\nKernel version: 6.18.40.1-1\r\nWSLg version: 1.0.79\r\nMSRDC version: 1.2.7214\r\nDirect3D version: 1.611.1-81528511\r\nDXCore version: 10.0.26100.1-240331-1435.ge-release\r\nWindows version: 10.0.26200.8655",
+    "distro": "Ubuntu",
+    "node_version": "v22.17.0",
+    "av_note": "RealTimeProtectionEnabled=True",
+    "console_visual_note": "pending_human_observation"
+  },
+  "decisions_informed": {
+    "D2": "P2",
+    "D5": "P1",
+    "D7": "P3",
+    "D9": "P7",
+    "byte_stream": "P5",
+    "console_flags": "P6",
+    "failure_streams": "P4"
+  },
+  "probes": {
+    "P1": {
+      "linux_pid": 505,
+      "kill_ts_ms": 1797879889466,
+      "stdin_end_ts_ms": null,
+      "eof_latency_ms": null,
+      "alive_at_30s": false,
+      "distro_running_at_30s": false,
+      "vm_clock_offset_ms": 38,
+      "log_events": [
+        {
+          "event": "started",
+          "ts_ms": 1797879888913,
+          "pid": 505
+        }
+      ],
+      "cleanup": {
+        "attempted": false,
+        "exit_code": null,
+        "verified_gone": true
+      },
+      "log_read_exit_code": 0,
+      "log_stdout_bytes": 52,
+      "log_stderr_raw": ""
+    },
+    "P2": {
+      "exec_literal_args": {
+        "exit_code": 0,
+        "stdout_raw": "$HOME *\n",
+        "stderr_raw": ""
+      },
+      "double_dash_args": {
+        "exit_code": 0,
+        "stdout_raw": "/home/jmckerra AGENTS.md Cargo.lock Cargo.toml README.md STRATEGY.md apps board.json crates deny.toml docs execution release-please-config.json scripts tests utilities\n",
+        "stderr_raw": ""
+      },
+      "exec_space_arg": {
+        "exit_code": 0,
+        "stdout_raw": "/home/test user/fm home\n",
+        "stderr_raw": ""
+      },
+      "cd_exec": {
+        "exit_code": 0,
+        "stdout_raw": "/tmp\n",
+        "stderr_raw": ""
+      }
+    },
+    "P3": {
+      "cold_samples": 10,
+      "idle_wait_seconds": 70,
+      "terminate_then_true": {
+        "samples_ms": [
+          4435.9,
+          4511.5,
+          4370.8,
+          4520.3,
+          4396.5,
+          4286.1,
+          4585.3,
+          4934.6,
+          4339.8,
+          4467.3
+        ],
+        "exit_codes": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "p50_ms": 4435.9,
+        "p95_ms": 4934.6,
+        "max_ms": 4934.6
+      },
+      "terminate_then_node": {
+        "samples_ms": [
+          4289.5,
+          4867.9,
+          4398.1,
+          4646.6,
+          4323.3,
+          5127.1,
+          4488.2,
+          4756.7,
+          4717.6,
+          4761.2
+        ],
+        "exit_codes": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "p50_ms": 4646.6,
+        "p95_ms": 5127.1,
+        "max_ms": 5127.1
+      },
+      "idle_true": {
+        "samples_ms": [
+          5010.9,
+          4867.1,
+          2585.3,
+          7052.0,
+          2705.2,
+          2137.8,
+          2372.1,
+          2585.5,
+          2559.7,
+          2566.5
+        ],
+        "exit_codes": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "p50_ms": 2585.3,
+        "p95_ms": 7052.0,
+        "max_ms": 7052.0
+      },
+      "idle_node": {
+        "samples_ms": [
+          499.0,
+          501.5,
+          295.9,
+          665.2,
+          426.7,
+          258.8,
+          258.0,
+          245.7,
+          263.7,
+          262.6
+        ],
+        "exit_codes": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "p50_ms": 263.7,
+        "p95_ms": 665.2,
+        "max_ms": 665.2
+      }
+    },
+    "P4": {
+      "nonexistent_distro": {
+        "exit_code": -1,
+        "stdout_byte_len": 482,
+        "stderr_byte_len": 0,
+        "stderr_hex_prefix": "",
+        "encoding": "empty",
+        "stderr_raw": "",
+        "stdout_hex_prefix": "54-00-68-00-65-00-72-00-65-00-20-00-69-00-73-00-20-00-6E-00-6F-00-20-00-64-00-69-00-73-00-74-00-72-00-69-00-62-00-75-00-74-00-69-00-6F-00-6E-00-20-00-77-00-69-00-74-00-68-00-20-00-74-00-68-00",
+        "stdout_encoding": "utf-16le",
+        "stdout_raw": "There is no distribution with the supplied name.\r\nError code: Wsl/Service/WSL_E_DISTRO_NOT_FOUND\r\nIf this error was unexpected, please consider searching for existing issues or filing a new issue at https://github.com/microsoft/WSL/issues.\r\n"
+      },
+      "list_quiet": {
+        "exit_code": 0,
+        "stdout_byte_len": 16,
+        "stdout_hex_prefix": "55-00-62-00-75-00-6E-00-74-00-75-00-0D-00-0A-00"
+      }
+    },
+    "P5": {
+      "input_bytes": 1048576,
+      "output_bytes": 1048576,
+      "input_sha256": "61150fcaf871d5991c528a099d1320e3f5338c5d8bf71c48304c081963a29e43",
+      "output_sha256": "61150fcaf871d5991c528a099d1320e3f5338c5d8bf71c48304c081963a29e43",
+      "sha256_match": true,
+      "crlf_count_input": 0,
+      "crlf_count_output": 0,
+      "lf_count_input": 21191,
+      "lf_count_output": 21191,
+      "exit_code": 0
+    },
+    "P6": {
+      "create_no_window": {
+        "spawn_ok": true,
+        "win32_error": 0,
+        "round_trip_match": true,
+        "exit_code": 0,
+        "timed_out": false,
+        "stdout_raw": "ping\n",
+        "stdout_complete": true,
+        "stderr_bytes": 0,
+        "visual_console_note": "pending_human_observation"
+      },
+      "detached_process": {
+        "spawn_ok": true,
+        "win32_error": 0,
+        "round_trip_match": false,
+        "exit_code": 1,
+        "timed_out": true,
+        "stdout_raw": "",
+        "stdout_complete": true,
+        "stderr_bytes": 0,
+        "visual_console_note": "pending_human_observation"
+      }
+    },
+    "P7": {
+      "wslenv_listed": {
+        "exit_code": 0,
+        "listed_present": true,
+        "unlisted_present": false
+      },
+      "wslenv_removed": {
+        "exit_code": 0,
+        "listed_present": false,
+        "unlisted_present": false
+      }
+    }
+  }
+}
