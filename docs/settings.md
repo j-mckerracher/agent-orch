@@ -232,7 +232,7 @@ On macOS, a reminder interval saved as 15 minutes, the default of the first buil
 
 ## Home directory
 
-The home directory is the folder a task runs in when it is not clear which repository the task belongs to, such as a task you start from the global orchestrator. Enter the full path of a folder on this machine, for example `~/Code`, and click Save home directory. The folder must already exist. Leave the field empty to set none, and the orchestrator then asks where to run instead.
+The home directory is the folder a task runs in when it is not clear which repository the task belongs to, such as a task you start from the global orchestrator. Enter the full path of a folder on this machine, for example `~/Code`, and click Save home directory. The folder must already exist. A WSL path such as `\\wsl.localhost\Ubuntu\...` is refused, and on Windows so is a Linux path such as `/home/you/Code`; each gets its own message. Leave the field empty to set none, and the orchestrator then asks where to run instead.
 
 A task in the home directory runs in that folder itself, not in a separate worktree. An Implement task there can write to the folder directly. The task only reports back: nothing is reviewed or landed afterwards, and its Delivery is fixed to ReportOnly. Tasks started there at the same time share the folder. The folder is listed on the Repositories page.
 

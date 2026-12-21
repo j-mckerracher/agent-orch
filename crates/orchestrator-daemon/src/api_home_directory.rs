@@ -7,7 +7,8 @@
 //! worktree project instead. A directory that is already a registered project keeps the project
 //! it is, so a Git project stays a worktree project.
 //!
-//! A refusal is `InvalidParams` and carries no path.
+//! A refusal is `InvalidParams` and carries no path. A WSL network path, or a Linux path on
+//! Windows, is refused with a stable code (`InvalidParamsDetail`) so the Settings page can say why.
 
 use std::path::PathBuf;
 
@@ -22,6 +23,9 @@ pub(super) fn resolve(typed: &str) -> Result<PathBuf, RpcError> {
     if typed.is_empty() || typed.contains('\0') {
         return Err(RpcError::InvalidParams);
     }
+    if let Some(refusal) = classify_unsupported_path(typed, cfg!(windows)) {
+        return Err(RpcError::InvalidParamsDetail(refusal.code().to_owned()));
+    }
     let expanded = expand_home(typed)?;
     if !expanded.is_absolute() {
         return Err(RpcError::InvalidParams);
@@ -31,6 +35,39 @@ pub(super) fn resolve(typed: &str) -> Result<PathBuf, RpcError> {
         return Err(RpcError::InvalidParams);
     }
     Ok(strip_verbatim(canonical))
+}
+
+/// A typed path refused before the disk is touched. The code is what the Settings page matches.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum PathRefusal {
+    WslNetworkPath,
+    LinuxPathOnWindows,
+}
+
+impl PathRefusal {
+    fn code(self) -> &'static str {
+        match self {
+            Self::WslNetworkPath => "home_directory_wsl_path",
+            Self::LinuxPathOnWindows => "home_directory_linux_path",
+        }
+    }
+}
+
+pub(super) fn classify_unsupported_path(typed: &str, windows: bool) -> Option<PathRefusal> {
+    const WSL_PREFIXES: [&str; 6] = [
+        r"\\wsl.localhost\",
+        r"\\wsl$\",
+        r"\\?\unc\wsl.localhost\",
+        r"\\?\unc\wsl$\",
+        "//wsl.localhost/",
+        "//wsl$/",
+    ];
+    let lower = typed.to_ascii_lowercase();
+    if WSL_PREFIXES.iter().any(|prefix| lower.starts_with(prefix)) {
+        return Some(PathRefusal::WslNetworkPath);
+    }
+    (windows && typed.starts_with('/') && !typed.starts_with("//"))
+        .then_some(PathRefusal::LinuxPathOnWindows)
 }
 
 /// `~` and `~/rest` (or `~\rest`) become the user's home; every other path is unchanged.
@@ -60,11 +97,15 @@ pub(super) fn with_in_place_delivery(store: &SqliteStore, block: ActionBlock) ->
     })
 }
 
-/// `fs::canonicalize` answers `\\?\C:\..` on Windows. Git and the agents see `C:\..`.
-fn strip_verbatim(path: PathBuf) -> PathBuf {
+/// `fs::canonicalize` answers `\\?\C:\..` on Windows, and `\\?\UNC\server\share\..` for a network
+/// share. Git and the agents see `C:\..` and `\\server\share\..`.
+pub(super) fn strip_verbatim(path: PathBuf) -> PathBuf {
     #[cfg(windows)]
     {
         let text = path.to_string_lossy();
+        if let Some(unc) = text.strip_prefix(r"\\?\UNC\") {
+            return PathBuf::from(format!(r"\\{unc}"));
+        }
         if let Some(rest) = text.strip_prefix(r"\\?\") {
             let mut chars = rest.chars();
             if chars.next().is_some_and(|c| c.is_ascii_alphabetic()) && chars.next() == Some(':') {

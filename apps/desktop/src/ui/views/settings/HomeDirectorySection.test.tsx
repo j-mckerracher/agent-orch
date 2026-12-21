@@ -7,7 +7,13 @@ import { createFixtureSurfaces } from "../../../sources/surfaces/fixtures";
 import { FakeDaemon, until } from "../../../test/fakeDaemon";
 import { createServices } from "../../createServices";
 import { type Services } from "../../services";
-import { HOME_DIRECTORY_REFUSED_TEXT } from "./HomeDirectorySection";
+import {
+  HOME_DIRECTORY_LINUX_PATH_CODE,
+  HOME_DIRECTORY_LINUX_PATH_TEXT,
+  HOME_DIRECTORY_REFUSED_TEXT,
+  HOME_DIRECTORY_WSL_PATH_CODE,
+  HOME_DIRECTORY_WSL_PATH_TEXT,
+} from "./HomeDirectorySection";
 import { renderSettingsPage } from "../../../test/settingsPage";
 
 const LABEL = "Home directory";
@@ -110,6 +116,28 @@ describe("Home directory section", () => {
     await user.click(screen.getByRole("button", { name: SAVE }));
     await waitFor(() => expect(screen.getByRole("status", { name: RESULT })).toHaveTextContent(HOME_DIRECTORY_REFUSED_TEXT));
     expect(screen.getByRole("textbox", { name: LABEL })).toHaveValue("/no/such/folder");
+  });
+
+  it("home_directory_names_a_wsl_path_refusal_instead_of_saying_the_folder_was_not_found", async () => {
+    const user = userEvent.setup();
+    const { fake, services } = await connected({ ...BASE, home_directory: null });
+    fake.failNext("settings.set", { code: -32602, message: HOME_DIRECTORY_WSL_PATH_CODE });
+    page(services);
+    await user.type(await screen.findByRole("textbox", { name: LABEL }), "\\\\wsl.localhost\\Ubuntu\\home\\ada");
+    await user.click(screen.getByRole("button", { name: SAVE }));
+    await waitFor(() => expect(screen.getByRole("status", { name: RESULT })).toHaveTextContent(HOME_DIRECTORY_WSL_PATH_TEXT));
+    expect(screen.getByRole("status", { name: RESULT })).not.toHaveTextContent(HOME_DIRECTORY_REFUSED_TEXT);
+  });
+
+  it("home_directory_names_a_linux_path_refusal_instead_of_saying_the_folder_was_not_found", async () => {
+    const user = userEvent.setup();
+    const { fake, services } = await connected({ ...BASE, home_directory: null });
+    fake.failNext("settings.set", { code: -32602, message: HOME_DIRECTORY_LINUX_PATH_CODE });
+    page(services);
+    await user.type(await screen.findByRole("textbox", { name: LABEL }), "/home/ada/Code");
+    await user.click(screen.getByRole("button", { name: SAVE }));
+    await waitFor(() => expect(screen.getByRole("status", { name: RESULT })).toHaveTextContent(HOME_DIRECTORY_LINUX_PATH_TEXT));
+    expect(screen.getByRole("status", { name: RESULT })).not.toHaveTextContent(HOME_DIRECTORY_REFUSED_TEXT);
   });
 
   it("home_directory_locks_the_field_and_save_with_the_approver_notice_for_a_non_approver", async () => {

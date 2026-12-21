@@ -702,6 +702,8 @@ Purpose: the home directory takes an existing folder only. An empty field or a f
 7. Type three spaces in the field. Click **Save changes**.
 8. Type `~/agent-orch-manual-test/projects/manual-test-project`. Click **Save changes**.
 9. Quit the app, wait two minutes, and start it as `00-setup.md` section 4 says. Open **Settings > Repositories** and read **Home directory**.
+10. Clear the field. Type `\\wsl.localhost\Ubuntu\home\ada\Code`. Click **Save changes**.
+11. On Windows only: clear the field. Type `/home/ada/Code`. Click **Save changes**. Skip on macOS and Linux, where a Linux path is valid.
 
 **Expected:**
 
@@ -714,6 +716,8 @@ Purpose: the home directory takes an existing folder only. An empty field or a f
 - Step 7: the same "Cleared." line shows. Spaces count as empty.
 - Step 8: the result reads "Saved. A task with no clear repository now runs in" and the full path of `manual-test-project`.
 - Step 9: after the restart, the field shows the full path of `manual-test-project`. The page reads the value from the daemon's settings.
+- Step 10: the **Save result** line reads "A WSL path (\\wsl.localhost\Ubuntu\...) is not accepted here. Its Linux path, such as /home/you/Code, names the folder inside WSL. Enter a folder on this machine, for example ~/Code." The field keeps the text you typed.
+- Step 11 (Windows only): the **Save result** line reads "A Linux path such as /home/you/Code is not valid in this field on Windows. Enter the full path of a folder on this machine, for example ~/Code." The field keeps the text you typed.
 
 **Reset:** Step 8 leaves the home directory at `manual-test-project`. If steps 6 or 7 cleared it, run step 8 again. This matches setup section 6, step 2.
 
