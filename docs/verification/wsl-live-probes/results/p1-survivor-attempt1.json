@@ -1,0 +1,74 @@
+{
+  "metadata": {
+    "timestamp_utc": "2026-12-21T22:18:19.3954475Z",
+    "windows_version": "Microsoft Windows NT 10.0.26200.0",
+    "powershell_version": "7.4.14",
+    "wsl_version_output": "WSL version: 3.0.1.0\r\nKernel version: 6.18.40.1-1\r\nWSLg version: 1.0.79\r\nMSRDC version: 1.2.7214\r\nDirect3D version: 1.611.1-81528511\r\nDXCore version: 10.0.26100.1-240331-1435.ge-release\r\nWindows version: 10.0.26200.8655",
+    "distro": "mcao-probe-noble",
+    "distro_kernel": "6.18.40.1-microsoft-standard-WSL2",
+    "node_version": "v22.17.0",
+    "av_note": "RealTimeProtectionEnabled=True",
+    "probe_script_sha256": "a179132e69d18460082bc444bcdb6ce59cbdb8283bea4204795672908cfe9556",
+    "child_script_sha256": "aaadff14687013680e8399203223042cd8f2f245e9d7924ab3018356ec808e5c"
+  },
+  "probes": {
+    "P1_survivor_cleanup": {
+      "case": "child started by a shell that exits at once with setsid and redirected stdio, so it is not a child of the launcher. Launcher exits. Host checks alive at 20 s. Cleanup runs kill -9 and verifies.",
+      "keepalive": "wsl --exec /bin/sleep 900, held open for the whole run, then wsl --terminate",
+      "distro_running_after_end": false,
+      "runs": [
+        {
+          "run": 1,
+          "result": {
+            "launcher_exit_code": 0,
+            "linux_pid": null,
+            "started_at_poll": null,
+            "distro_running_at_20s": null,
+            "alive_at_20s": null,
+            "log_events": [],
+            "error": "child did not log started within 15 s",
+            "cleanup": {
+              "attempted": false,
+              "exit_code": null,
+              "verified_gone": null
+            }
+          }
+        },
+        {
+          "run": 2,
+          "result": {
+            "launcher_exit_code": 0,
+            "linux_pid": null,
+            "started_at_poll": null,
+            "distro_running_at_20s": null,
+            "alive_at_20s": null,
+            "log_events": [],
+            "error": "child did not log started within 15 s",
+            "cleanup": {
+              "attempted": false,
+              "exit_code": null,
+              "verified_gone": null
+            }
+          }
+        },
+        {
+          "run": 3,
+          "result": {
+            "launcher_exit_code": 0,
+            "linux_pid": null,
+            "started_at_poll": null,
+            "distro_running_at_20s": null,
+            "alive_at_20s": null,
+            "log_events": [],
+            "error": "child did not log started within 15 s",
+            "cleanup": {
+              "attempted": false,
+              "exit_code": null,
+              "verified_gone": null
+            }
+          }
+        }
+      ]
+    }
+  }
+}

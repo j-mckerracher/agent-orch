@@ -1,0 +1,120 @@
+{
+  "metadata": {
+    "timestamp_utc": "2026-12-21T21:52:27.0260740Z",
+    "windows_version": "Microsoft Windows NT 10.0.26200.0",
+    "powershell_version": "7.4.14",
+    "wsl_version_output": "WSL version: 3.0.1.0\r\nKernel version: 6.18.40.1-1\r\nWSLg version: 1.0.79\r\nMSRDC version: 1.2.7214\r\nDirect3D version: 1.611.1-81528511\r\nDXCore version: 10.0.26100.1-240331-1435.ge-release\r\nWindows version: 10.0.26200.8655",
+    "distro": "mcao-probe-noble",
+    "distro_kernel": "6.18.40.1-microsoft-standard-WSL2",
+    "node_version": "v22.17.0",
+    "av_note": "RealTimeProtectionEnabled=True",
+    "probe_script_sha256": "a179132e69d18460082bc444bcdb6ce59cbdb8283bea4204795672908cfe9556",
+    "child_script_sha256": "aaadff14687013680e8399203223042cd8f2f245e9d7924ab3018356ec808e5c",
+    "console_visual_note": "pending_human_observation"
+  },
+  "probes": {
+    "P1_graceful_eof": {
+      "case": "host closes only the child stdin (StandardInput.Close), host stays alive; child logs stdin_end",
+      "keepalive": "wsl --exec /bin/sleep 900, held open for the whole run, then wsl --terminate",
+      "distro_running_after_end": false,
+      "runs": [
+        {
+          "run": 1,
+          "result": {
+            "linux_pid": 439,
+            "vm_clock_offset_ms": -122235,
+            "offset_uncertainty_ms": 261.5,
+            "close_ts_ms": 1797889967649,
+            "stdin_end_ts_ms": 1797889845376,
+            "eof_latency_ms": -38,
+            "alive_5s_after_eof": true,
+            "log_events": [
+              {
+                "event": "started",
+                "ts_ms": 1797889844806,
+                "pid": 439
+              },
+              {
+                "event": "stdin_end",
+                "ts_ms": 1797889845376
+              },
+              {
+                "event": "stdin_close",
+                "ts_ms": 1797889845377
+              }
+            ],
+            "cleanup": {
+              "attempted": false,
+              "exit_code": null,
+              "verified_gone": true
+            }
+          }
+        },
+        {
+          "run": 2,
+          "result": {
+            "linux_pid": 483,
+            "vm_clock_offset_ms": -122279,
+            "offset_uncertainty_ms": 247,
+            "close_ts_ms": 1797889976615,
+            "stdin_end_ts_ms": 1797889854322,
+            "eof_latency_ms": -14,
+            "alive_5s_after_eof": true,
+            "log_events": [
+              {
+                "event": "started",
+                "ts_ms": 1797889853819,
+                "pid": 483
+              },
+              {
+                "event": "stdin_end",
+                "ts_ms": 1797889854322
+              },
+              {
+                "event": "stdin_close",
+                "ts_ms": 1797889854323
+              }
+            ],
+            "cleanup": {
+              "attempted": false,
+              "exit_code": null,
+              "verified_gone": true
+            }
+          }
+        },
+        {
+          "run": 3,
+          "result": {
+            "linux_pid": 531,
+            "vm_clock_offset_ms": -122280,
+            "offset_uncertainty_ms": 225.5,
+            "close_ts_ms": 1797889985289,
+            "stdin_end_ts_ms": 1797889862997,
+            "eof_latency_ms": -12,
+            "alive_5s_after_eof": true,
+            "log_events": [
+              {
+                "event": "started",
+                "ts_ms": 1797889862539,
+                "pid": 531
+              },
+              {
+                "event": "stdin_end",
+                "ts_ms": 1797889862997
+              },
+              {
+                "event": "stdin_close",
+                "ts_ms": 1797889862998
+              }
+            ],
+            "cleanup": {
+              "attempted": false,
+              "exit_code": null,
+              "verified_gone": true
+            }
+          }
+        }
+      ]
+    }
+  }
+}
