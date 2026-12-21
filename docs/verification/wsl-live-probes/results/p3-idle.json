@@ -1,0 +1,132 @@
+{
+  "metadata": {
+    "timestamp_utc": "2026-12-21T21:37:51.7967962Z",
+    "windows_version": "Microsoft Windows NT 10.0.26200.0",
+    "powershell_version": "7.4.14",
+    "wsl_version_output": "WSL version: 3.0.1.0\r\nKernel version: 6.18.40.1-1\r\nWSLg version: 1.0.79\r\nMSRDC version: 1.2.7214\r\nDirect3D version: 1.611.1-81528511\r\nDXCore version: 10.0.26100.1-240331-1435.ge-release\r\nWindows version: 10.0.26200.8655",
+    "distro": "mcao-probe-noble",
+    "distro_kernel": "6.18.40.1-microsoft-standard-WSL2",
+    "node_version": "v22.17.0",
+    "av_note": "RealTimeProtectionEnabled=True",
+    "probe_script_sha256": "a179132e69d18460082bc444bcdb6ce59cbdb8283bea4204795672908cfe9556",
+    "child_script_sha256": "aaadff14687013680e8399203223042cd8f2f245e9d7924ab3018356ec808e5c",
+    "console_visual_note": "pending_human_observation"
+  },
+  "probes": {
+    "P3": {
+      "idle_wait_seconds": 70,
+      "pairs": 5,
+      "samples": [
+        {
+          "pair": 1,
+          "kind": "true",
+          "running_before": false,
+          "ms": 5035.6,
+          "exit_code": 0
+        },
+        {
+          "pair": 1,
+          "kind": "node",
+          "running_before": false,
+          "ms": 5413.9,
+          "exit_code": 0
+        },
+        {
+          "pair": 2,
+          "kind": "true",
+          "running_before": false,
+          "ms": 5072.5,
+          "exit_code": 0
+        },
+        {
+          "pair": 2,
+          "kind": "node",
+          "running_before": false,
+          "ms": 5362.8,
+          "exit_code": 0
+        },
+        {
+          "pair": 3,
+          "kind": "true",
+          "running_before": false,
+          "ms": 5065.8,
+          "exit_code": 0
+        },
+        {
+          "pair": 3,
+          "kind": "node",
+          "running_before": false,
+          "ms": 5395.7,
+          "exit_code": 0
+        },
+        {
+          "pair": 4,
+          "kind": "true",
+          "running_before": false,
+          "ms": 5125.1,
+          "exit_code": 0
+        },
+        {
+          "pair": 4,
+          "kind": "node",
+          "running_before": false,
+          "ms": 5282.4,
+          "exit_code": 0
+        },
+        {
+          "pair": 5,
+          "kind": "true",
+          "running_before": false,
+          "ms": 4880.9,
+          "exit_code": 0
+        },
+        {
+          "pair": 5,
+          "kind": "node",
+          "running_before": false,
+          "ms": 5762.9,
+          "exit_code": 0
+        }
+      ],
+      "not_idle_excluded": 0,
+      "idle_true": {
+        "samples_ms": [
+          5035.6,
+          5072.5,
+          5065.8,
+          5125.1,
+          4880.9
+        ],
+        "exit_codes": [
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "p50_ms": 5065.8,
+        "p95_ms": 5125.1,
+        "max_ms": 5125.1
+      },
+      "idle_node": {
+        "samples_ms": [
+          5413.9,
+          5362.8,
+          5395.7,
+          5282.4,
+          5762.9
+        ],
+        "exit_codes": [
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "p50_ms": 5395.7,
+        "p95_ms": 5762.9,
+        "max_ms": 5762.9
+      }
+    }
+  }
+}

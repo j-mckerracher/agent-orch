@@ -1,0 +1,104 @@
+{
+  "metadata": {
+    "timestamp_utc": "2026-12-21T21:34:58.7542498Z",
+    "windows_version": "Microsoft Windows NT 10.0.26200.0",
+    "powershell_version": "7.4.14",
+    "wsl_version_output": "WSL version: 3.0.1.0\r\nKernel version: 6.18.40.1-1\r\nWSLg version: 1.0.79\r\nMSRDC version: 1.2.7214\r\nDirect3D version: 1.611.1-81528511\r\nDXCore version: 10.0.26100.1-240331-1435.ge-release\r\nWindows version: 10.0.26200.8655",
+    "distro": "mcao-probe-noble",
+    "distro_kernel": "6.18.40.1-microsoft-standard-WSL2",
+    "node_version": "v22.17.0",
+    "av_note": "RealTimeProtectionEnabled=True",
+    "probe_script_sha256": "a179132e69d18460082bc444bcdb6ce59cbdb8283bea4204795672908cfe9556",
+    "child_script_sha256": "aaadff14687013680e8399203223042cd8f2f245e9d7924ab3018356ec808e5c",
+    "console_visual_note": "pending_human_observation"
+  },
+  "probes": {
+    "P1": {
+      "keepalive": "wsl --exec /bin/sleep 900, held open for the whole P1 window, then wsl --terminate",
+      "distro_running_after_end": false,
+      "runs": [
+        {
+          "run": 1,
+          "result": {
+            "linux_pid": 432,
+            "kill_ts_ms": 1797888915720,
+            "stdin_end_ts_ms": null,
+            "eof_latency_ms": null,
+            "alive_at_30s": false,
+            "distro_running_at_30s": true,
+            "vm_clock_offset_ms": -122267,
+            "log_events": [
+              {
+                "event": "started",
+                "ts_ms": 1797888792938,
+                "pid": 432
+              }
+            ],
+            "cleanup": {
+              "attempted": false,
+              "exit_code": null,
+              "verified_gone": true
+            },
+            "log_read_exit_code": 0,
+            "log_stdout_bytes": 52,
+            "log_stderr_raw": ""
+          }
+        },
+        {
+          "run": 2,
+          "result": {
+            "linux_pid": 492,
+            "kill_ts_ms": 1797888949575,
+            "stdin_end_ts_ms": null,
+            "eof_latency_ms": null,
+            "alive_at_30s": false,
+            "distro_running_at_30s": true,
+            "vm_clock_offset_ms": -122282,
+            "log_events": [
+              {
+                "event": "started",
+                "ts_ms": 1797888826863,
+                "pid": 492
+              }
+            ],
+            "cleanup": {
+              "attempted": false,
+              "exit_code": null,
+              "verified_gone": true
+            },
+            "log_read_exit_code": 0,
+            "log_stdout_bytes": 52,
+            "log_stderr_raw": ""
+          }
+        },
+        {
+          "run": 3,
+          "result": {
+            "linux_pid": 547,
+            "kill_ts_ms": 1797888983299,
+            "stdin_end_ts_ms": null,
+            "eof_latency_ms": null,
+            "alive_at_30s": false,
+            "distro_running_at_30s": true,
+            "vm_clock_offset_ms": -122220,
+            "log_events": [
+              {
+                "event": "started",
+                "ts_ms": 1797888860491,
+                "pid": 547
+              }
+            ],
+            "cleanup": {
+              "attempted": false,
+              "exit_code": null,
+              "verified_gone": true
+            },
+            "log_read_exit_code": 0,
+            "log_stdout_bytes": 52,
+            "log_stderr_raw": ""
+          }
+        }
+      ]
+    }
+  }
+}
