@@ -1,0 +1,274 @@
+{
+  "metadata": {
+    "timestamp_utc": "2026-12-22T02:34:20.2426655Z",
+    "windows_version": "Microsoft Windows NT 10.0.26200.0",
+    "powershell_version": "7.4.14",
+    "wsl_version": "WSL version: 3.0.1.0\r\n\r\nKernel version: 6.18.40.1-1\r\n\r\nWSLg version: 1.0.79\r\n\r\nMSRDC version: 1.2.7214\r\n\r\nDirect3D version: 1.611.1-81528511\r\n\r\nDXCore version: 10.0.26100.1-240331-1435.ge-release\r\n\r\nWindows version: 10.0.26200.8655",
+    "distro": "mcao-probe-noble",
+    "distro_list_before": "NAME                STATE           VERSION\r\n\r\n* Ubuntu              Stopped         2\r\n\r\n  mcao-probe-noble    Stopped         2",
+    "node_version": "v22.20.0",
+    "source_head": "2ef1ebeceda05a3a7950eafa3f10458bf5cb5078",
+    "installer": {
+      "path": "C:/Users/jmckerra/ct/dpes1535/release/bundle/nsis/MCAO_0.1.140_x64-setup.exe",
+      "sha256": "81fd5221e78c834091d86810f5e28190c24980eba46030e4e19054cb76fb9f02",
+      "bytes": 173535362
+    },
+    "sevenzip": "7-Zip 26.01 (x64) : Copyright (c) 1999-2026 Igor Pavlov : 2026-04-27",
+    "scratch": "C:\\Users\\jmckerra\\AppData\\Local\\Temp\\mcao-packaged-9d159a37",
+    "app_exe": "C:\\Users\\jmckerra\\AppData\\Local\\Temp\\mcao-packaged-9d159a37\\app\\MCAO.exe",
+    "app_version": "0.1.140",
+    "app_files": [
+      "$PLUGINSDIR",
+      "codeburn",
+      "omp",
+      "pstack",
+      "MCAO.exe",
+      "orchestrator-daemon.exe",
+      "treehouse.exe"
+    ],
+    "wsl_under_redirected_localappdata": "Ubuntu\r\n\r\nmcao-probe-noble"
+  },
+  "saved_home_set": {
+    "port": 9333,
+    "started_ms": 1797906881160,
+    "home_before": {
+      "value": "",
+      "disabled": false
+    },
+    "user_agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36 Edg/159.0.0.0",
+    "location": "http://tauri.localhost/#/settings?page=repositories",
+    "mode": "set-home",
+    "save_result": "No workstreams yet. |  | Dispatch active |  |  |  |  |  | Saved. A task with no clear repository now runs in C:\\Users\\jmckerra\\AppData\\Local\\Temp\\mcao-packaged-9d159a37\\saved home.",
+    "home_after": {
+      "value": "C:\\Users\\jmckerra\\AppData\\Local\\Temp\\mcao-packaged-9d159a37\\saved home",
+      "disabled": false
+    }
+  },
+  "saved_home_same_session": {
+    "port": 9333,
+    "started_ms": 1797906932821,
+    "home_before": {
+      "value": "C:\\Users\\jmckerra\\AppData\\Local\\Temp\\mcao-packaged-9d159a37\\saved home",
+      "disabled": false
+    },
+    "user_agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36 Edg/159.0.0.0",
+    "location": "http://tauri.localhost/#/settings?page=repositories",
+    "mode": "read-home",
+    "home_after": {
+      "value": "C:\\Users\\jmckerra\\AppData\\Local\\Temp\\mcao-packaged-9d159a37\\saved home",
+      "disabled": false
+    }
+  },
+  "saved_home_after_restart": null,
+  "saved_home_unchanged": false,
+  "scenarios": {
+    "running_distro_spaced_home": {
+      "name": "running-distro",
+      "distro_running_before_click": true,
+      "distro_running_after_click": true,
+      "pin_present": true,
+      "click_ms": 1797906903397,
+      "node": {
+        "port": 9333,
+        "started_ms": 1797906903371,
+        "home_before": {
+          "value": "C:\\Users\\jmckerra\\AppData\\Local\\Temp\\mcao-packaged-9d159a37\\saved home",
+          "disabled": false
+        },
+        "user_agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36 Edg/159.0.0.0",
+        "location": "http://tauri.localhost/#/settings?page=repositories",
+        "mode": "click",
+        "button_before": "Open WSL folder",
+        "click_ms": 1797906903397,
+        "settled_ms": 770,
+        "timeline": [
+          {
+            "t_ms": 28,
+            "busy": true,
+            "label": "Open WSL folder",
+            "status": "Opening. Starting the Linux distro can take up to 30 seconds.",
+            "alert": ""
+          },
+          {
+            "t_ms": 770,
+            "busy": false,
+            "label": "Open WSL folder",
+            "status": "Asked Explorer to open the folder. If no window appears, try again.",
+            "alert": ""
+          }
+        ],
+        "settled": true,
+        "button_after": "Open WSL folder",
+        "home_after": {
+          "value": "C:\\Users\\jmckerra\\AppData\\Local\\Temp\\mcao-packaged-9d159a37\\saved home",
+          "disabled": false
+        }
+      },
+      "node_stderr": null,
+      "explorer_windows": [
+        {
+          "hwnd": 7277528,
+          "location_url": "file://wsl.localhost/mcao-probe-noble/root/mcao%20home",
+          "location_name": "mcao home",
+          "first_seen_ms": 1797906908714
+        }
+      ],
+      "explorer_after_click_ms": 5317
+    },
+    "stopped_distro_spaced_home": {
+      "name": "stopped-distro",
+      "distro_running_before_click": false,
+      "distro_running_after_click": true,
+      "pin_present": true,
+      "click_ms": 1797906910557,
+      "node": {
+        "port": 9333,
+        "started_ms": 1797906910533,
+        "home_before": {
+          "value": "C:\\Users\\jmckerra\\AppData\\Local\\Temp\\mcao-packaged-9d159a37\\saved home",
+          "disabled": false
+        },
+        "user_agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36 Edg/159.0.0.0",
+        "location": "http://tauri.localhost/#/settings?page=repositories",
+        "mode": "click",
+        "button_before": "Open WSL folder",
+        "click_ms": 1797906910557,
+        "settled_ms": 5906,
+        "timeline": [
+          {
+            "t_ms": 16,
+            "busy": true,
+            "label": "Open WSL folder",
+            "status": "Opening. Starting the Linux distro can take up to 30 seconds.",
+            "alert": ""
+          },
+          {
+            "t_ms": 5906,
+            "busy": false,
+            "label": "Open WSL folder",
+            "status": "Asked Explorer to open the folder. If no window appears, try again.",
+            "alert": ""
+          }
+        ],
+        "settled": true,
+        "button_after": "Open WSL folder",
+        "home_after": {
+          "value": "C:\\Users\\jmckerra\\AppData\\Local\\Temp\\mcao-packaged-9d159a37\\saved home",
+          "disabled": false
+        }
+      },
+      "node_stderr": null,
+      "explorer_windows": [
+        {
+          "hwnd": 2035042,
+          "location_url": "file://wsl.localhost/mcao-probe-noble/root/mcao%20home",
+          "location_name": "mcao home",
+          "first_seen_ms": 1797906919389
+        }
+      ],
+      "explorer_after_click_ms": 8832
+    },
+    "controlled_failure_pin_missing": {
+      "name": "failure-pin-missing",
+      "distro_running_before_click": true,
+      "distro_running_after_click": true,
+      "pin_present": false,
+      "click_ms": 1797906921584,
+      "node": {
+        "port": 9333,
+        "started_ms": 1797906921558,
+        "home_before": {
+          "value": "C:\\Users\\jmckerra\\AppData\\Local\\Temp\\mcao-packaged-9d159a37\\saved home",
+          "disabled": false
+        },
+        "user_agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36 Edg/159.0.0.0",
+        "location": "http://tauri.localhost/#/settings?page=repositories",
+        "mode": "click",
+        "button_before": "Open WSL folder",
+        "click_ms": 1797906921584,
+        "settled_ms": 324,
+        "timeline": [
+          {
+            "t_ms": 23,
+            "busy": true,
+            "label": "Open WSL folder",
+            "status": "Opening. Starting the Linux distro can take up to 30 seconds.",
+            "alert": ""
+          },
+          {
+            "t_ms": 324,
+            "busy": false,
+            "label": "Try again",
+            "status": "",
+            "alert": "No WSL distro is pinned. Create %LOCALAPPDATA%\\agent-orch\\wsl-distro.json with the distro name and its home folder, then try again."
+          }
+        ],
+        "settled": true,
+        "button_after": "Try again",
+        "home_after": {
+          "value": "C:\\Users\\jmckerra\\AppData\\Local\\Temp\\mcao-packaged-9d159a37\\saved home",
+          "disabled": false
+        }
+      },
+      "node_stderr": null,
+      "explorer_windows": [],
+      "explorer_after_click_ms": null
+    },
+    "retry_after_failure": {
+      "name": "retry-after-failure",
+      "distro_running_before_click": true,
+      "distro_running_after_click": true,
+      "pin_present": true,
+      "click_ms": 1797906927054,
+      "node": {
+        "port": 9333,
+        "started_ms": 1797906927027,
+        "home_before": {
+          "value": "C:\\Users\\jmckerra\\AppData\\Local\\Temp\\mcao-packaged-9d159a37\\saved home",
+          "disabled": false
+        },
+        "user_agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36 Edg/159.0.0.0",
+        "location": "http://tauri.localhost/#/settings?page=repositories",
+        "mode": "click",
+        "button_before": "Try again",
+        "click_ms": 1797906927054,
+        "settled_ms": 690,
+        "timeline": [
+          {
+            "t_ms": 19,
+            "busy": true,
+            "label": "Open WSL folder",
+            "status": "Opening. Starting the Linux distro can take up to 30 seconds.",
+            "alert": ""
+          },
+          {
+            "t_ms": 690,
+            "busy": false,
+            "label": "Open WSL folder",
+            "status": "Asked Explorer to open the folder. If no window appears, try again.",
+            "alert": ""
+          }
+        ],
+        "settled": true,
+        "button_after": "Open WSL folder",
+        "home_after": {
+          "value": "C:\\Users\\jmckerra\\AppData\\Local\\Temp\\mcao-packaged-9d159a37\\saved home",
+          "disabled": false
+        }
+      },
+      "node_stderr": null,
+      "explorer_windows": [
+        {
+          "hwnd": 2230428,
+          "location_url": "file://wsl.localhost/mcao-probe-noble/root/mcao%20home",
+          "location_name": "mcao home",
+          "first_seen_ms": 1797906930698
+        }
+      ],
+      "explorer_after_click_ms": 3644
+    }
+  },
+  "daemon_log_tail": "{\"component\":\"daemon\",\"event\":\"daemon_start\",\"level\":\"info\",\"pid\":\"27300\",\"ts\":\"2026-12-22T02:34:45Z\",\"version\":\"0.1.140\"}\n{\"component\":\"retention\",\"deps_dirs_removed\":\"0\",\"event\":\"pass_done\",\"level\":\"info\",\"tasks_pruned\":\"0\",\"ts\":\"2026-12-22T02:34:47Z\",\"worktree_slots_removed\":\"0\"}\n{\"component\":\"executor\",\"event\":\"recovery_gate_open\",\"interrupted_task_ids\":\"\",\"level\":\"info\",\"still_running_task_ids\":\"\",\"ts\":\"2026-12-22T02:34:47Z\"}\norchestrator-ipc: request read failed, closing connection: truncated frame header\n{\"component\":\"settings\",\"event\":\"settings_changed\",\"home_directory\":\"set\",\"level\":\"info\",\"ts\":\"2026-12-22T02:34:53Z\"}\norchestrator-agents: claude-code catalog probe `auth status` via C:\\Users\\jmckerra\\AppData\\Roaming\\npm\\claude.cmd: exit code 1, stderr \"\"\norchestrator-ipc: request read failed, closing connection: truncated frame header\norchestrator-ipc: request read failed, closing connection: truncated frame header\n{\"component\":\"daemon\",\"event\":\"daemon_start\",\"level\":\"info\",\"pid\":\"35372\",\"ts\":\"2026-12-22T02:35:39Z\",\"version\":\"0.1.140\"}\n{\"component\":\"executor\",\"event\":\"recovery_gate_open\",\"interrupted_task_ids\":\"\",\"level\":\"info\",\"still_running_task_ids\":\"\",\"ts\":\"2026-12-22T02:35:40Z\"}\n{\"component\":\"retention\",\"deps_dirs_removed\":\"0\",\"event\":\"pass_done\",\"level\":\"info\",\"tasks_pruned\":\"0\",\"ts\":\"2026-12-22T02:35:40Z\",\"worktree_slots_removed\":\"0\"}\norchestrator-agents: claude-code catalog probe `auth status` via C:\\Users\\jmckerra\\AppData\\Roaming\\npm\\claude.cmd: exit code 1, stderr \"\"",
+  "distro_list_after": "NAME                STATE           VERSION\r\n\r\n* Ubuntu              Stopped         2\r\n\r\n  mcao-probe-noble    Stopped         2",
+  "scratch_removed": true
+}

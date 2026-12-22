@@ -1,0 +1,18 @@
+file:///C:/Users/jmckerra/Code/agent-orch-1535-evidence/docs/verification/wsl-open-folder/packaged/cdp-drive.mjs:88
+  throw new Error(`settings page did not show the home field and the action; hash ${lastHash}; body: ${(await evaluate("document.body.innerText")).slice(0, 400)}`);
+        ^
+
+Error: settings page did not show the home field and the action; hash #/settings?page=repositories; body: Skip to main content
+⚿
+Authentication failed
+Last durable sequence: none
+Kept open while the connection needs attention.
+Refresh / reconnect
+
+Showing cached data (stale). Last event received: never. Actions are unavailable until the connection returns. Closing or losing this connection never stops the daemon or its agents.
+
+The daemon rejected authentication. Restart the daemon or reinstall the cl
+    at showSettingsPage (file:///C:/Users/jmckerra/Code/agent-orch-1535-evidence/docs/verification/wsl-open-folder/packaged/cdp-drive.mjs:88:9)
+    at async file:///C:/Users/jmckerra/Code/agent-orch-1535-evidence/docs/verification/wsl-open-folder/packaged/cdp-drive.mjs:99:1
+
+Node.js v22.20.0
