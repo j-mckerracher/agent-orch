@@ -1,0 +1,14 @@
+
+ RUN  v5.1.0 C:/Users/jmckerra/Code/agent-orch-1535-open/apps/desktop
+
+
+ Test Files  36 passed (36)
+      Tests  479 passed (479)
+   Start at  18:10:33
+   Duration  37.84s (environment 37%, tests 34%, import 17%, setup 10%, transform 2%)
+
+Environment  jsdom was created 36 times · 142.95s total, 37% of tracked time
+             create it once per worker with pool: 'vmThreads' (keeps per-file isolation) or isolate: false (shares it across files)
+             learn more: https://vitest.dev/guide/improving-performance#test-environments
+
+exit=0

@@ -90,3 +90,16 @@ The path check only requires the pinned-home prefix, no `..`, and no control cha
 | `results/live-72467d34.json` | 7a501d2a9cfdc42b9694a57f4916bc99d86158012755ebb5b624ac42c47261f5 |
 | `results/live-c9de8f3e.json` | 38166a9bcbd034ebe253894724c01b4ff2c5dbf9625ad2ab208c21a2e65116d2 |
 | `results/live-0658a53f.json` | 3afe660fa7efe11de1b74027c5baafee530d331c0c909160457a99844acf31f0 |
+
+## Logs and the first attempt
+
+`logs/` holds the command output for the checks in the PR body: `cargo-test-0658a53f.log` (13 passed, 2 ignored, exit 0), `clippy-c9de8f3e.log` (exit 0, 2 warnings in files this change does not touch; run before a comment-only commit), and `vitest-settings-native-0658a53f.log` (36 files, 479 tests). `pre-fix-shell-expansion-transcript.txt` is the by-hand run described under Shell syntax in a path, transcribed from the terminal.
+
+The first live run failed. The runner could not parse the test's output, because the ignored test printed a Rust `Ok(())` and not JSON. The runner's `finally` removed the pin and left the distro stopped. A stray Explorer window from that run was closed by hand. Its partial artifact was overwritten by the next run and is not kept. The test output and the runner were fixed in `72467d34`, and `results/live-72467d34.json` is the first complete run.
+
+| Log | SHA-256 |
+|---|---|
+| `logs/cargo-test-0658a53f.log` | e403c5ba56541de44aced467201647899c9b3cf3b86518421c7bd8284737fdb9 |
+| `logs/clippy-c9de8f3e.log` | b56e117a5f5869121daf092a92ca9979c9ec5de4525351d930c0a4465fd928e1 |
+| `logs/pre-fix-shell-expansion-transcript.txt` | aa78ba5551b56fdf3b51b5c71a39e553eef9f742d66d6169a950c8697ed19a1f |
+| `logs/vitest-settings-native-0658a53f.log` | c111008cbc9c5b3522ff01ac6b126278399edc8b094f006ea059f6818ad8f596 |

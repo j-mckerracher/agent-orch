@@ -1,0 +1,37 @@
+   Compiling agent-orch-desktop v0.1.140 (C:\Users\jmckerra\Code\agent-orch-1535-open\apps\desktop\src-tauri)
+    Checking orchestrator-ipc v0.1.140 (C:\Users\jmckerra\Code\agent-orch-1535-open\crates\orchestrator-ipc)
+    Checking orchestrator-diagnostics v0.1.140 (C:\Users\jmckerra\Code\agent-orch-1535-open\crates\orchestrator-diagnostics)
+    Checking orchestrator-private-fs v0.1.140 (C:\Users\jmckerra\Code\agent-orch-1535-open\crates\orchestrator-private-fs)
+warning: value assigned to `immediate_reconnect` is never read
+    --> src\notifications.rs:1584:13
+     |
+1584 |             immediate_reconnect = false;
+     |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+     |
+     = help: maybe it is overwritten before being read?
+     = note: `#[warn(unused_assignments)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `value`
+   --> src\launch.rs:437:19
+    |
+437 |         for (key, value) in DEV_CLOUD_DEFAULTS {
+    |                   ^^^^^ help: if this is intentional, prefix it with an underscore: `_value`
+    |
+    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: variant `NotWritable` is never constructed
+   --> src\updates.rs:102:5
+    |
+ 93 | pub enum UpdateError {
+    |          ----------- variant in this enum
+...
+102 |     NotWritable,
+    |     ^^^^^^^^^^^
+    |
+    = note: `UpdateError` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: `agent-orch-desktop` (lib) generated 2 warnings
+warning: `agent-orch-desktop` (lib test) generated 2 warnings (1 duplicate) (run `cargo clippy --fix --lib -p agent-orch-desktop --tests -- ` to apply 1 suggestion)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 29.24s
+exit=0
