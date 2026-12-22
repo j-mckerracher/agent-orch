@@ -121,3 +121,15 @@ Three runs, each `create_no_window` then the `create_new_console` control, from 
 - `detached_process`.
 - Human observation of the screen.
 - Whether the launcher-stop mechanism is relay teardown.
+
+## Smoke run and logs
+
+- `results/native-gaps/smoke-p6-bc5f6658.json` is the first P6 watcher run, made from `bc5f6658` before the liveness fix. It showed the watcher sees the `create_new_console` window. The P6 code is the same in `0d3924fa`. It is not counted in the three-run table.
+- `results/native-gaps/logs/p1-rerun-0d3924fa.log` is the console output of the six P1 reruns. The console output of the first pass was not saved. Its JSON artifacts are in `first-pass-selfmatch-flaw/`.
+- Reading the first-pass `p1-canonical-1.json`: `cleanup.attempted` true, `kill` exit 1, `verified_gone` true, and `alive_at_30s` false with `child_state_at_30s` null.
+- The PR text and the PR 85 reply are on GitHub: #86 and the comment on #85.
+
+| File | SHA-256 |
+|---|---|
+| `results/native-gaps/smoke-p6-bc5f6658.json` | 9269496bafbbaad2f982429b14383d6badebcdf58fdb28e9e629f177b59121ca |
+| `results/native-gaps/logs/p1-rerun-0d3924fa.log` | c8d3c6f9f2a309e15e3fe9e91dbd9dc13d2fff195351419a2a4c4897bf02cc39 |
