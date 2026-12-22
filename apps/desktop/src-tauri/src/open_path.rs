@@ -15,8 +15,8 @@ use tokio::io::AsyncReadExt;
 use tokio::process::Command;
 
 const PIN_FILE_NAME: &str = "wsl-distro.json";
-// Measured in docs/verification/wsl-open-folder/evidence.md: a cold `wslpath` took 4.6 to 5.5 s in 10 of 10 samples
-// on one Windows 11 host. 30 s is about 5x that. Raise it if a slower host times out before its distro is up.
+// Measured in docs/verification/wsl-open-folder/evidence.md: a cold `wslpath` stayed under 6 s in every sample on one
+// Windows 11 host. 30 s leaves about 5x headroom. Raise it if a slower host times out before its distro is up.
 const COLD_START_TIMEOUT: Duration = Duration::from_secs(30);
 const STDOUT_CAP: usize = 8 * 1024;
 #[cfg(windows)]
