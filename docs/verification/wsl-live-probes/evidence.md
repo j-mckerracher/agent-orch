@@ -2,6 +2,8 @@
 
 Raw measurements from live probes on a disposable WSL2 distro, run with the harness in `scripts/`. Values are recorded as measured. Inferences are marked `[INFERENCE]`. Console visibility is not verified.
 
+Later runs of the current probe, including P1 survival, AC4, and P6 window visibility, are in `evidence-native-gaps.md`. Where the two differ, that file is newer.
+
 ## Layout
 
 - `scripts/` holds the runners that produced the results. Each runner reuses lines 1 to 547 of `apps/desktop/scripts/probe-wsl-adapter.ps1` and adds one tail. To run one, copy that probe script and `wsl-probe-child.mjs` from `apps/desktop/scripts/` next to it. `run-p1-survivor.ps1` is built from the probe plus `tail-p1s.ps1`.
