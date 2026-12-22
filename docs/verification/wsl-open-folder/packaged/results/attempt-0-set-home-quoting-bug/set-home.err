@@ -1,0 +1,8 @@
+file:///C:/Users/jmckerra/Code/agent-orch-1535-evidence/docs/verification/wsl-open-folder/packaged/cdp-drive.mjs:121
+  if (!out.save_result) throw new Error("save did not report Saved.");
+                              ^
+
+Error: save did not report Saved.
+    at file:///C:/Users/jmckerra/Code/agent-orch-1535-evidence/docs/verification/wsl-open-folder/packaged/cdp-drive.mjs:121:31
+
+Node.js v22.20.0

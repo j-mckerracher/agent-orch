@@ -1,0 +1,122 @@
+[
+  {
+    "cycle": 0,
+    "mode": "immediate",
+    "translate_ms": 4965,
+    "path_existed_at_translate_return": true,
+    "waited_ms": 0,
+    "urls": [
+      "file://wsl.localhost/mcao-probe-noble/root/mcao%20home"
+    ]
+  },
+  {
+    "cycle": 1,
+    "mode": "immediate",
+    "translate_ms": 6265,
+    "path_existed_at_translate_return": true,
+    "waited_ms": 0,
+    "urls": [
+      "file://wsl.localhost/mcao-probe-noble/root/mcao%20home"
+    ]
+  },
+  {
+    "cycle": 2,
+    "mode": "immediate",
+    "translate_ms": 4963,
+    "path_existed_at_translate_return": true,
+    "waited_ms": 0,
+    "urls": [
+      "file://wsl.localhost/mcao-probe-noble/root/mcao%20home"
+    ]
+  },
+  {
+    "cycle": 3,
+    "mode": "immediate",
+    "translate_ms": 4720,
+    "path_existed_at_translate_return": true,
+    "waited_ms": 0,
+    "urls": [
+      "file://wsl.localhost/mcao-probe-noble/root/mcao%20home"
+    ]
+  },
+  {
+    "cycle": 4,
+    "mode": "immediate",
+    "translate_ms": 5043,
+    "path_existed_at_translate_return": true,
+    "waited_ms": 0,
+    "urls": [
+      "file://wsl.localhost/mcao-probe-noble/root/mcao%20home"
+    ]
+  },
+  {
+    "cycle": 5,
+    "mode": "immediate",
+    "translate_ms": 4384,
+    "path_existed_at_translate_return": true,
+    "waited_ms": 0,
+    "urls": [
+      "file://wsl.localhost/mcao-probe-noble/root/mcao%20home"
+    ]
+  },
+  {
+    "cycle": 6,
+    "mode": "immediate",
+    "translate_ms": 5074,
+    "path_existed_at_translate_return": true,
+    "waited_ms": 0,
+    "urls": [
+      "file://wsl.localhost/mcao-probe-noble/root/mcao%20home"
+    ]
+  },
+  {
+    "cycle": 7,
+    "mode": "immediate",
+    "translate_ms": 4837,
+    "path_existed_at_translate_return": true,
+    "waited_ms": 0,
+    "urls": [
+      "file://wsl.localhost/mcao-probe-noble/root/mcao%20home"
+    ]
+  },
+  {
+    "cycle": 8,
+    "mode": "immediate",
+    "translate_ms": 4727,
+    "path_existed_at_translate_return": true,
+    "waited_ms": 0,
+    "urls": [
+      "file://wsl.localhost/mcao-probe-noble/root/mcao%20home"
+    ]
+  },
+  {
+    "cycle": 9,
+    "mode": "immediate",
+    "translate_ms": 4833,
+    "path_existed_at_translate_return": true,
+    "waited_ms": 0,
+    "urls": [
+      "file://wsl.localhost/mcao-probe-noble/root/mcao%20home"
+    ]
+  },
+  {
+    "cycle": 10,
+    "mode": "immediate",
+    "translate_ms": 4834,
+    "path_existed_at_translate_return": true,
+    "waited_ms": 0,
+    "urls": [
+      "file://wsl.localhost/mcao-probe-noble/root/mcao%20home"
+    ]
+  },
+  {
+    "cycle": 11,
+    "mode": "immediate",
+    "translate_ms": 5200,
+    "path_existed_at_translate_return": true,
+    "waited_ms": 0,
+    "urls": [
+      "file://wsl.localhost/mcao-probe-noble/root/mcao%20home"
+    ]
+  }
+]
