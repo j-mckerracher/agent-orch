@@ -2,6 +2,9 @@
 param(
     [Parameter(Mandatory = $true)][string]$Distro,
     [string]$OutputPath,
+    [ValidateSet('P1', 'P2', 'P3', 'P4', 'P5', 'P6', 'P7')][string[]]$Probe = @('P1', 'P2', 'P3', 'P4', 'P5', 'P6', 'P7'),
+    [ValidateSet('create_no_window', 'create_new_console', 'detached_process')][string[]]$P6Cases = @('create_no_window', 'detached_process'),
+    [switch]$HoldVm,
     [ValidateRange(1, 1000)][int]$ColdSamples = 10,
     [ValidateRange(0, 3600)][int]$IdleWaitSeconds = 70
 )
@@ -78,6 +81,107 @@ public static class WslConsoleProbe
         public bool StderrComplete;
         public byte[] Stdout;
         public int StderrBytes;
+        public System.Collections.Generic.List<Win> Windows = new System.Collections.Generic.List<Win>();
+    }
+
+    public sealed class Win
+    {
+        public long Hwnd;
+        public int Pid;
+        public string Process;
+        public string Class;
+        public string Title;
+        public bool TaskbarEligible;
+        public long FirstSeenMs;
+        public long LastSeenMs;
+    }
+
+    delegate bool EnumProc(IntPtr h, IntPtr l);
+
+    [DllImport("user32.dll")]
+    static extern bool EnumWindows(EnumProc p, IntPtr l);
+
+    [DllImport("user32.dll")]
+    static extern bool IsWindowVisible(IntPtr h);
+
+    [DllImport("user32.dll")]
+    static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    static extern int GetClassNameW(IntPtr h, StringBuilder s, int n);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    static extern int GetWindowTextW(IntPtr h, StringBuilder s, int n);
+
+    [DllImport("user32.dll")]
+    static extern IntPtr GetWindow(IntPtr h, uint cmd);
+
+    [DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW")]
+    static extern IntPtr GetWindowLongPtr(IntPtr h, int idx);
+
+    [DllImport("dwmapi.dll")]
+    static extern int DwmGetWindowAttribute(IntPtr h, int attr, out int val, int size);
+
+    // Visible top-level windows. A taskbar button needs: visible, not DWM-cloaked, no owner, and either
+    // no WS_EX_TOOLWINDOW or WS_EX_APPWINDOW. This is the shell's documented rule, not a read of the taskbar.
+    static System.Collections.Generic.List<Win> Snapshot()
+    {
+        var list = new System.Collections.Generic.List<Win>();
+        EnumWindows((h, l) =>
+        {
+            if (!IsWindowVisible(h)) return true;
+            uint pid;
+            GetWindowThreadProcessId(h, out pid);
+            var cls = new StringBuilder(256);
+            var title = new StringBuilder(256);
+            GetClassNameW(h, cls, cls.Capacity);
+            GetWindowTextW(h, title, title.Capacity);
+            long ex = GetWindowLongPtr(h, -20).ToInt64();
+            int cloaked;
+            DwmGetWindowAttribute(h, 14, out cloaked, 4);
+            bool owned = GetWindow(h, 4) != IntPtr.Zero;
+            var w = new Win();
+            w.Hwnd = h.ToInt64();
+            w.Pid = (int)pid;
+            w.Class = cls.ToString();
+            w.Title = title.ToString();
+            w.TaskbarEligible = cloaked == 0 && !owned && ((ex & 0x80) == 0 || (ex & 0x40000) != 0);
+            list.Add(w);
+            return true;
+        }, IntPtr.Zero);
+        return list;
+    }
+
+    public static Result RunWatched(string app, string cmdLine, uint flags, byte[] input, int pollMs, int graceMs)
+    {
+        var seen = new System.Collections.Generic.Dictionary<long, Win>();
+        var baseline = new System.Collections.Generic.HashSet<long>();
+        foreach (var w in Snapshot()) baseline.Add(w.Hwnd);
+        Result res = null;
+        var t = new Thread(() => { res = Run(app, cmdLine, flags, input); });
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        t.Start();
+        long doneAt = -1;
+        while (true)
+        {
+            long now = sw.ElapsedMilliseconds;
+            foreach (var w in Snapshot())
+            {
+                if (baseline.Contains(w.Hwnd)) continue;
+                Win prev;
+                if (seen.TryGetValue(w.Hwnd, out prev)) { prev.LastSeenMs = now; continue; }
+                try { w.Process = System.Diagnostics.Process.GetProcessById(w.Pid).ProcessName; } catch (Exception) { w.Process = null; }
+                w.FirstSeenMs = now;
+                w.LastSeenMs = now;
+                seen[w.Hwnd] = w;
+            }
+            if (!t.IsAlive && doneAt < 0) doneAt = now;
+            if (doneAt >= 0 && now - doneAt >= graceMs) break;
+            Thread.Sleep(pollMs);
+        }
+        t.Join();
+        res.Windows.AddRange(seen.Values);
+        return res;
     }
 
     const uint PROCESS_WAIT_MS = 120000;
@@ -304,14 +408,28 @@ function Test-DistroRunning([string]$Distro) {
     [bool]($text -split "`r?`n" | Where-Object { $_.Trim() -eq $Distro })
 }
 
-function Test-ChildPidAlive([string]$Distro, [int]$LinuxPid) {
-    $check = "tr '\0' ' ' < /proc/$LinuxPid/cmdline 2>/dev/null | grep -q wsl-probe-child.mjs"
-    (Invoke-WslCapture @('--distribution', $Distro, '--exec', '/bin/sh', '-c', $check)).exit_code -eq 0
+# Reads /proc/<pid> inside the distro. Execs into a stopped distro start it, so call only when it is Running.
+# alive needs the entry present, a state other than Z or X, and the child's command line. gone is only "/proc/<pid> absent".
+function Get-ChildProcState([string]$Distro, [int]$LinuxPid) {
+    $script = 'd=/proc/__PID__; if [ ! -e $d ]; then echo absent; exit 0; fi; s=$(grep ''^State:'' $d/status | cut -f2 | cut -c1); if tr ''\0'' '' '' < $d/cmdline | grep -q wsl-probe-child.mjs; then echo $s match; else echo $s nomatch; fi'.Replace('__PID__', [string]$LinuxPid)
+    $r = Invoke-WslCapture @('--distribution', $Distro, '--exec', '/bin/sh', '-c', $script)
+    $raw = (Get-TextFromBytes $r.stdout).Trim()
+    $parts = @($raw -split '\s+' | Where-Object { $_ })
+    $exists = $r.exit_code -eq 0 -and $parts.Count -gt 0 -and $parts[0] -ne 'absent'
+    [ordered]@{
+        raw           = $raw
+        exit_code     = $r.exit_code
+        proc_exists   = $exists
+        state         = $(if ($exists -and $parts.Count -ge 1) { $parts[0] } else { $null })
+        cmdline_match = $(if ($exists -and $parts.Count -ge 2) { $parts[1] -eq 'match' } else { $null })
+        alive         = ($exists -and $parts.Count -ge 2 -and $parts[0] -notin @('Z', 'X') -and $parts[1] -eq 'match')
+        gone          = ($r.exit_code -eq 0 -and $raw -eq 'absent')
+    }
 }
 
 function Wait-DistroPidGone([string]$Distro, [int]$LinuxPid) {
     for ($i = 0; $i -lt 5; $i++) {
-        if (-not (Test-ChildPidAlive $Distro $LinuxPid)) { return $true }
+        if ((Get-ChildProcState $Distro $LinuxPid).gone) { return $true }
         Start-Sleep -Seconds 1
     }
     $false
@@ -326,9 +444,14 @@ function Invoke-ProbeP1 {
     $linuxPid = $null
     $result = [ordered]@{
         linux_pid = $null; kill_ts_ms = $null; stdin_end_ts_ms = $null; eof_latency_ms = $null
-        alive_at_30s = $null; distro_running_at_30s = $null; vm_clock_offset_ms = $null; log_events = @(); cleanup = $null
+        alive_before_stop = $null; alive_at_30s = $null; child_state_at_30s = $null; distro_running_at_30s = $null
+        vm_held = [bool]$HoldVm; vm_clock_offset_ms = $null; log_events = @(); cleanup = $null
     }
+    $holder = $null
     try {
+        if ($HoldVm) {
+            $holder = [System.Diagnostics.Process]::Start((New-WslStartInfo @('--distribution', $Distro, '--exec', '/bin/sleep', '900')))
+        }
         $copy = Invoke-WslCapture @('--distribution', $Distro, '--exec', '/bin/sh', '-c', "mkdir -p /var/tmp/mcao-wsl-probe && cat > $childLinux") -StdinBytes ([System.IO.File]::ReadAllBytes($ChildScript))
         if ($copy.exit_code -ne 0) { throw "child copy exited $($copy.exit_code)" }
 
@@ -339,6 +462,7 @@ function Invoke-ProbeP1 {
         if (-not $firstLine.Wait(30000)) { throw 'no pid line within 30 s' }
         $linuxPid = [int]($firstLine.Result | ConvertFrom-Json).pid
         $result.linux_pid = $linuxPid
+        $result.alive_before_stop = (Get-ChildProcState $Distro $linuxPid).alive
 
         $hostBefore = Get-UnixMs
         $vmNow = [long](Get-TextFromBytes (Invoke-WslCapture @('--distribution', $Distro, '--exec', '/bin/date', '+%s%3N')).stdout).Trim()
@@ -349,7 +473,12 @@ function Invoke-ProbeP1 {
         Start-Sleep -Seconds 30
         $running = Test-DistroRunning $Distro
         $result.distro_running_at_30s = $running
-        $result.alive_at_30s = $running -and (Test-ChildPidAlive $Distro $linuxPid)
+        if ($running) {
+            $state = Get-ChildProcState $Distro $linuxPid
+            $result.child_state_at_30s = $state
+            $result.alive_at_30s = $state.alive
+        }
+        else { $result.alive_at_30s = $false }
 
         $log = Invoke-WslCapture @('--distribution', $Distro, '--exec', '/bin/cat', $remoteLog)
         $text = Get-TextFromBytes $log.stdout
@@ -368,14 +497,17 @@ function Invoke-ProbeP1 {
     catch { $result.error = $_.Exception.Message }
     finally {
         if ($proc -and -not $proc.HasExited) { Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue }
-        $cleanup = [ordered]@{ attempted = $false; exit_code = $null; verified_gone = $true }
-        if ($null -ne $linuxPid -and (Test-DistroRunning $Distro) -and (Test-ChildPidAlive $Distro $linuxPid)) {
+        # verified_gone is null (not measured) unless cleanup ran; true only when /proc/<pid> no longer exists.
+        $cleanup = [ordered]@{ attempted = $false; exit_code = $null; verified_gone = $null; verified_gone_basis = 'not_measured_cleanup_did_not_run' }
+        if ($null -ne $linuxPid -and (Test-DistroRunning $Distro) -and (Get-ChildProcState $Distro $linuxPid).alive) {
             $cleanup.attempted = $true
             $kill = Invoke-WslCapture @('--distribution', $Distro, '--exec', '/bin/kill', '-9', [string]$linuxPid)
             $cleanup.exit_code = $kill.exit_code
             $cleanup.verified_gone = Wait-DistroPidGone $Distro $linuxPid
+            $cleanup.verified_gone_basis = 'proc_pid_absent'
         }
         $null = Invoke-WslCapture @('--distribution', $Distro, '--exec', '/bin/sh', '-c', 'rm -rf /var/tmp/mcao-wsl-probe')
+        if ($holder -and -not $holder.HasExited) { Stop-Process -Id $holder.Id -Force -ErrorAction SilentlyContinue }
         $result.cleanup = $cleanup
     }
     $result
@@ -490,10 +622,12 @@ function Invoke-ProbeP6 {
     $appPath = Join-Path $env:SystemRoot 'System32\wsl.exe'
     $cmdLine = Join-WinArgs @($appPath, '--distribution', $Distro, '--exec', '/bin/cat')
     $payload = [System.Text.Encoding]::ASCII.GetBytes("ping`n")
-    $flagSets = [ordered]@{ create_no_window = 0x08000000; detached_process = 0x00000008 }
+    # create_new_console is a positive control: it proves the window watcher can see a console that does appear.
+    $flagSets = [ordered]@{ create_no_window = 0x08000000; create_new_console = 0x00000010; detached_process = 0x00000008 }
     $out = [ordered]@{}
     foreach ($name in $flagSets.Keys) {
-        $r = [WslConsoleProbe]::Run($appPath, $cmdLine, [uint32]$flagSets[$name], $payload)
+        if ($P6Cases -notcontains $name) { continue }
+        $r = [WslConsoleProbe]::RunWatched($appPath, $cmdLine, [uint32]$flagSets[$name], $payload, 15, 1500)
         $out[$name] = [ordered]@{
             spawn_ok            = $r.SpawnOk
             win32_error         = $r.Win32Error
@@ -503,7 +637,15 @@ function Invoke-ProbeP6 {
             stdout_raw          = Get-TextFromBytes $r.Stdout
             stdout_complete     = $r.StdoutComplete
             stderr_bytes        = $r.StderrBytes
-            visual_console_note = 'pending_human_observation'
+            visual_console_note = 'automated_window_enumeration_no_human_observer'
+            window_observation  = [ordered]@{
+                method                 = 'EnumWindows polling, 15 ms, 1500 ms after the child exits; windows present before launch excluded'
+                new_visible_windows    = @($r.Windows | ForEach-Object {
+                        [ordered]@{ hwnd = $_.Hwnd; pid = $_.Pid; process = $_.Process; class = $_.Class; title = $_.Title
+                            taskbar_eligible = $_.TaskbarEligible; first_seen_ms = $_.FirstSeenMs; last_seen_ms = $_.LastSeenMs }
+                    })
+                new_taskbar_eligible   = @($r.Windows | Where-Object { $_.TaskbarEligible }).Count
+            }
         }
     }
     $out
@@ -547,8 +689,22 @@ function Invoke-Probe([scriptblock]$Body) {
 
 $wslVersion = Invoke-WslCapture @('--version')
 $nodeVersion = Invoke-WslCapture @('--distribution', $Distro, '--exec', 'node', '--version')
+function Get-LfSha256([string]$Path) {
+    Get-Sha256Hex ([byte[]]@([System.IO.File]::ReadAllBytes($Path).Where({ $_ -ne 13 })))
+}
+
+function Get-GitHead {
+    try { (& git -C $PSScriptRoot rev-parse HEAD 2>$null).Trim() } catch { $null }
+}
+
 $metadata = [ordered]@{
     timestamp_utc       = [DateTime]::UtcNow.ToString('o')
+    git_head            = Get-GitHead
+    probe_script_sha256 = Get-LfSha256 $PSCommandPath
+    child_script_sha256 = Get-LfSha256 $ChildScript
+    probes_selected     = $Probe
+    p6_cases            = $P6Cases
+    hold_vm             = [bool]$HoldVm
     windows_version     = [Environment]::OSVersion.VersionString
     powershell_version  = $PSVersionTable.PSVersion.ToString()
     wsl_version_output  = (Get-TextFromBytes $wslVersion.stdout).Trim()
@@ -559,13 +715,13 @@ $metadata = [ordered]@{
 }
 
 $probes = [ordered]@{}
-$probes.P1 = Invoke-ProbeP1
-$probes.P2 = Invoke-Probe { Invoke-ProbeP2 }
-$probes.P3 = Invoke-Probe { Invoke-ProbeP3 }
-$probes.P4 = Invoke-Probe { Invoke-ProbeP4 }
-$probes.P5 = Invoke-Probe { Invoke-ProbeP5 }
-$probes.P6 = Invoke-Probe { Invoke-ProbeP6 }
-$probes.P7 = Invoke-Probe { Invoke-ProbeP7 }
+if ($Probe -contains 'P1') { $probes.P1 = Invoke-ProbeP1 }
+if ($Probe -contains 'P2') { $probes.P2 = Invoke-Probe { Invoke-ProbeP2 } }
+if ($Probe -contains 'P3') { $probes.P3 = Invoke-Probe { Invoke-ProbeP3 } }
+if ($Probe -contains 'P4') { $probes.P4 = Invoke-Probe { Invoke-ProbeP4 } }
+if ($Probe -contains 'P5') { $probes.P5 = Invoke-Probe { Invoke-ProbeP5 } }
+if ($Probe -contains 'P6') { $probes.P6 = Invoke-Probe { Invoke-ProbeP6 } }
+if ($Probe -contains 'P7') { $probes.P7 = Invoke-Probe { Invoke-ProbeP7 } }
 
 $artifact = [ordered]@{
     metadata           = $metadata
