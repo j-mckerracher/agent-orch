@@ -410,8 +410,9 @@ function Test-DistroRunning([string]$Distro) {
 
 # Reads /proc/<pid> inside the distro. Execs into a stopped distro start it, so call only when it is Running.
 # alive needs the entry present, a state other than Z or X, and the child's command line. gone is only "/proc/<pid> absent".
+# The grep pattern is a bracket class so this script's own sh -c command line cannot match it. A fresh VM reuses small pids, and the check can land on its own shell.
 function Get-ChildProcState([string]$Distro, [int]$LinuxPid) {
-    $script = 'd=/proc/__PID__; if [ ! -e $d ]; then echo absent; exit 0; fi; s=$(grep ''^State:'' $d/status | cut -f2 | cut -c1); if tr ''\0'' '' '' < $d/cmdline | grep -q wsl-probe-child.mjs; then echo $s match; else echo $s nomatch; fi'.Replace('__PID__', [string]$LinuxPid)
+    $script = 'd=/proc/__PID__; if [ ! -e $d ]; then echo absent; exit 0; fi; s=$(grep ''^State:'' $d/status | cut -f2 | cut -c1); if tr ''\0'' '' '' < $d/cmdline | grep -q ''wsl-probe-child[.]mjs''; then echo $s match; else echo $s nomatch; fi'.Replace('__PID__', [string]$LinuxPid)
     $r = Invoke-WslCapture @('--distribution', $Distro, '--exec', '/bin/sh', '-c', $script)
     $raw = (Get-TextFromBytes $r.stdout).Trim()
     $parts = @($raw -split '\s+' | Where-Object { $_ })
