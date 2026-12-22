@@ -1,0 +1,19 @@
+Transcribed by hand from the terminal during the DPES-1535 session. Not a generated artifact.
+Host shell: Git Bash on Windows 11. Distro: mcao-probe-noble (disposable). Old argv shape: `--`. New: `--exec`.
+
+$ wsl -d mcao-probe-noble -- wslpath -w "/root/mcao home/proj one"
+\\wsl.localhost\mcao-probe-noble\root\mcao home\proj one      (exit 0; spaces survived)
+$ wsl -d mcao-probe-noble --exec wslpath -w "/root/mcao home/proj one"
+\\wsl.localhost\mcao-probe-noble\root\mcao home\proj one      (exit 0)
+$ wsl -d mcao-probe-noble -- wslpath -w '/root/a$HOME'
+\\wsl.localhost\mcao-probe-noble\root\a\root                  ($HOME expanded)
+$ wsl -d mcao-probe-noble --exec wslpath -w '/root/a$HOME'
+\\wsl.localhost\mcao-probe-noble\root\a$HOME                  (literal)
+$ wsl -d mcao-probe-noble -- wslpath -w '/root/$(touch /root/INJECTED)'
+\\wsl.localhost\mcao-probe-noble\root\
+$ wsl -d mcao-probe-noble --exec ls /root
+INJECTED  mcao home  plain                                    (the shell ran touch)
+$ wsl -d mcao-probe-noble --exec wslpath -w '/root/$(touch /root/INJECTED2)'
+\\wsl.localhost\mcao-probe-noble\root\$(touch \root\INJECTED2)
+$ wsl -d mcao-probe-noble --exec ls /root
+INJECTED  mcao home  plain                                    (no INJECTED2)

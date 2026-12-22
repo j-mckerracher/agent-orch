@@ -1,8 +1,10 @@
 //! Opens a folder inside the pinned Firstmate WSL home in Windows Explorer.
 //!
 //! The Linux path is checked lexically against the pinned home, translated by
-//! `wsl.exe --distribution <pinned> -- wslpath -w`, and passed to `explorer.exe`
+//! `wsl.exe --distribution <pinned> --exec wslpath -w`, and passed to `explorer.exe`
 //! as one argument. No shell runs, and the default WSL distro is never used.
+//! `--exec` is required: the `--` form runs the command through the distro's shell,
+//! which expands `$VAR` and runs `$(cmd)` found in the path.
 
 use serde::Deserialize;
 use std::ffi::{OsStr, OsString};
@@ -13,8 +15,9 @@ use tokio::io::AsyncReadExt;
 use tokio::process::Command;
 
 const PIN_FILE_NAME: &str = "wsl-distro.json";
-// shortcut: 60 s is unmeasured, upgrade once the Windows probe measures a cold distro start.
-const COLD_START_TIMEOUT: Duration = Duration::from_secs(60);
+// Measured in docs/verification/wsl-open-folder/evidence.md: a cold `wslpath` stayed under 6 s in every sample on one
+// Windows 11 host. 30 s leaves about 5x headroom. Raise it if a slower host times out before its distro is up.
+const COLD_START_TIMEOUT: Duration = Duration::from_secs(30);
 const STDOUT_CAP: usize = 8 * 1024;
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -68,15 +71,16 @@ struct WslPin {
 }
 
 #[tauri::command]
-pub async fn open_wsl_folder(target: String) -> Result<(), String> {
-    open_wsl_folder_at(&target)
+pub async fn open_wsl_folder(target: Option<String>) -> Result<(), String> {
+    open_wsl_folder_at(target.as_deref())
         .await
         .map_err(|error| error.code().to_owned())
 }
 
-async fn open_wsl_folder_at(target: &str) -> Result<(), OpenPathError> {
+/// `None` opens the pinned home itself.
+async fn open_wsl_folder_at(target: Option<&str>) -> Result<(), OpenPathError> {
     let pin = load_pin(&pin_file_path()?)?;
-    let linux_path = validate_wsl_subpath(&pin.home, target)?;
+    let linux_path = validate_wsl_subpath(&pin.home, target.unwrap_or(&pin.home))?;
     let system_root = windows_system_root()?;
     let wsl_exe = resolve_wsl_exe(&system_root);
     let unc = to_windows_path(&wsl_exe, &pin.distro, &linux_path, COLD_START_TIMEOUT).await?;
@@ -148,7 +152,14 @@ fn resolve_wsl_exe(system_root: &OsStr) -> PathBuf {
 
 fn wslpath_command(wsl_exe: &Path, distro: &str, linux_path: &str) -> Command {
     let mut cmd = Command::new(wsl_exe);
-    cmd.args(["--distribution", distro, "--", "wslpath", "-w", linux_path]);
+    cmd.args([
+        "--distribution",
+        distro,
+        "--exec",
+        "wslpath",
+        "-w",
+        linux_path,
+    ]);
     cmd
 }
 

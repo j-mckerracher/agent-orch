@@ -24,7 +24,7 @@ fn builds_exact_wslpath_argv() {
         [
             "--distribution",
             "Ubuntu-24.04",
-            "--",
+            "--exec",
             "wslpath",
             "-w",
             "/home/me/fm/state"
@@ -132,6 +132,46 @@ fn scrubbed_env_keeps_only_windows_basics() {
         .map(|(key, _)| key.to_string_lossy().into_owned())
         .collect();
     assert_eq!(kept, ["SystemRoot", "systemroot"]);
+}
+
+// The two tests below run on a real distro and a real Explorer. `docs/verification/wsl-open-folder/run-live.ps1`
+// sets LOCALAPPDATA to a scratch pin and drives them; they are ignored so CI never starts WSL.
+#[cfg(windows)]
+#[test]
+#[ignore = "needs a pinned WSL distro"]
+fn live_translation_elapsed() {
+    let pin = load_pin(&pin_file_path().expect("pin path")).expect("pin");
+    let target = std::env::var("MCAO_LIVE_TARGET").unwrap_or_else(|_| pin.home.clone());
+    let linux_path = validate_wsl_subpath(&pin.home, &target).expect("target inside home");
+    let system_root = windows_system_root().expect("SystemRoot");
+    let started = std::time::Instant::now();
+    let result = tauri::async_runtime::block_on(to_windows_path(
+        &resolve_wsl_exe(&system_root),
+        &pin.distro,
+        &linux_path,
+        Duration::from_secs(300),
+    ));
+    println!(
+        "LIVE {{\"op\":\"translate\",\"ok\":{},\"elapsed_ms\":{},\"unc\":{:?}}}",
+        result.is_ok(),
+        started.elapsed().as_millis(),
+        result.as_deref().unwrap_or_default()
+    );
+    result.expect("translation");
+}
+
+#[cfg(windows)]
+#[test]
+#[ignore = "needs a pinned WSL distro and Explorer"]
+fn live_open_wsl_folder() {
+    let target = std::env::var("MCAO_LIVE_TARGET").ok();
+    let started = std::time::Instant::now();
+    let result = tauri::async_runtime::block_on(open_wsl_folder_at(target.as_deref()));
+    println!(
+        "LIVE {{\"op\":\"open\",\"result\":{:?},\"elapsed_ms\":{}}}",
+        result.err().map_or("ok", OpenPathError::code),
+        started.elapsed().as_millis()
+    );
 }
 
 #[cfg(windows)]

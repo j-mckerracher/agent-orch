@@ -1,0 +1,115 @@
+{
+  "metadata": {
+    "timestamp_utc": "2026-12-22T01:01:54.9758107Z",
+    "windows_version": "Microsoft Windows NT 10.0.26200.0",
+    "powershell_version": "7.4.14",
+    "wsl_version": "WSL version: 3.0.1.0\r\n\r\nKernel version: 6.18.40.1-1\r\n\r\nWSLg version: 1.0.79\r\n\r\nMSRDC version: 1.2.7214\r\n\r\nDirect3D version: 1.611.1-81528511\r\n\r\nDXCore version: 10.0.26100.1-240331-1435.ge-release\r\n\r\nWindows version: 10.0.26200.8655",
+    "git_head": "c9de8f3eb12d97c5d65ebe7d85c5f24dc7040013",
+    "distro": "mcao-probe-noble",
+    "test_executable": "C:/Users/jmckerra/Code/agent-orch-dpes-1535/apps/desktop/src-tauri/target\\debug\\deps\\agent_orch_desktop_lib-fc56498f89363d2a.exe",
+    "distro_list_before": "NAME                STATE           VERSION\r\n\r\n* Ubuntu              Stopped         2\r\n\r\n  mcao-probe-noble    Stopped         2"
+  },
+  "open_cases": [
+    {
+      "case": "stopped_distro_path_with_spaces",
+      "target": "/root/mcao home/proj one",
+      "distro_running_before_open": false,
+      "result": {
+        "live": {
+          "op": "open",
+          "result": "ok",
+          "elapsed_ms": 3810
+        },
+        "test_passed": true
+      },
+      "new_explorer_windows": [
+        {
+          "hwnd": 986248,
+          "location_url": "file://wsl.localhost/mcao-probe-noble/root/mcao%20home/proj%20one",
+          "location_name": "proj one"
+        }
+      ]
+    },
+    {
+      "case": "running_distro_path_with_spaces",
+      "target": "/root/mcao home/proj one",
+      "distro_running_before_open": true,
+      "result": {
+        "live": {
+          "op": "open",
+          "result": "ok",
+          "elapsed_ms": 353
+        },
+        "test_passed": true
+      },
+      "new_explorer_windows": [
+        {
+          "hwnd": 461886,
+          "location_url": "file://wsl.localhost/mcao-probe-noble/root/mcao%20home/proj%20one",
+          "location_name": "proj one"
+        }
+      ]
+    },
+    {
+      "case": "stopped_distro_pinned_home",
+      "target": "(none: pinned home)",
+      "distro_running_before_open": false,
+      "result": {
+        "live": {
+          "op": "open",
+          "result": "ok",
+          "elapsed_ms": 3848
+        },
+        "test_passed": true
+      },
+      "new_explorer_windows": [
+        {
+          "hwnd": 396594,
+          "location_url": "file://wsl.localhost/mcao-probe-noble/root/mcao%20home",
+          "location_name": "mcao home"
+        }
+      ]
+    }
+  ],
+  "translation_ms": {
+    "cold_after_terminate": [
+      3515,
+      3029,
+      3049,
+      3508,
+      4074,
+      3475,
+      3145,
+      3672,
+      3735,
+      3231
+    ],
+    "warm": [
+      270,
+      287,
+      260,
+      278,
+      283,
+      277,
+      255,
+      286,
+      254,
+      242
+    ]
+  },
+  "shell_syntax_path": {
+    "target": "/root/mcao home/$(touch /root/INJECTED)",
+    "result": {
+      "live": {
+        "op": "translate",
+        "ok": true,
+        "elapsed_ms": 3971,
+        "unc": "\\\\wsl.localhost\\mcao-probe-noble\\root\\mcao home\\$(touch \\root\\INJECTED)"
+      },
+      "test_passed": true
+    },
+    "marker_exists_after": false
+  },
+  "pin_file_removed": true,
+  "distro_list_after": "NAME                STATE           VERSION\r\n\r\n* Ubuntu              Stopped         2\r\n\r\n  mcao-probe-noble    Stopped         2"
+}

@@ -3,6 +3,7 @@ import { useEffect, useId, useState } from "react";
 import { APPROVER_REQUIRED_NOTICE, asDaemonError, type DaemonError } from "../../../daemon/errors";
 import { useGate, useServices } from "../../services";
 import { Disclosure } from "../../theme";
+import { OpenWslFolder } from "./OpenWslFolder";
 import { outcomeOf, usePageSave } from "./pageSave";
 import { NOT_CONNECTED_REASON, saveFailureText } from "./settingsModel";
 import type { SettingsModel } from "./useSettings";
@@ -95,6 +96,7 @@ function HomeDirectoryForm({ model, snapshotPath, snapshotKey }: { model: Settin
           {HOME_DIRECTORY_HINT}
         </p>
       </div>
+      <OpenWslFolder />
       <Disclosure summary="More about the home directory">
         <p className="settings-hint">{HOME_DIRECTORY_DETAIL}</p>
       </Disclosure>

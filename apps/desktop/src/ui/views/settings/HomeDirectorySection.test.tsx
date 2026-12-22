@@ -1,6 +1,7 @@
 import { cleanup, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, describe, expect, it } from "vitest";
+import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { APPROVER_REQUIRED_NOTICE } from "../../../daemon/errors";
 import type { SettingsWire } from "../../../daemon/types";
 import { createFixtureSurfaces } from "../../../sources/surfaces/fixtures";
@@ -29,6 +30,8 @@ const BASE: SettingsWire = {
 const stops: Array<() => void> = [];
 afterEach(() => {
   cleanup();
+  clearMocks();
+  vi.restoreAllMocks();
   while (stops.length) stops.pop()!();
 });
 
@@ -145,6 +148,31 @@ describe("Home directory section", () => {
     page(services);
     expect(await screen.findByRole("textbox", { name: LABEL })).toBeDisabled();
     expect(screen.getByRole("button", { name: SAVE })).toHaveAccessibleDescription(APPROVER_REQUIRED_NOTICE);
+  });
+
+  it("home_directory_offers_open_wsl_folder_only_in_the_windows_desktop_app", async () => {
+    const { services } = await connected({ ...BASE, home_directory: "/Users/ada/Code" });
+    page(services);
+    await screen.findByRole("textbox", { name: LABEL });
+    expect(screen.queryByRole("button", { name: "Open WSL folder" })).not.toBeInTheDocument();
+  });
+
+  it("home_directory_open_wsl_folder_asks_the_host_for_the_pinned_home_and_leaves_the_setting_alone", async () => {
+    vi.spyOn(window.navigator, "userAgent", "get").mockReturnValue("Mozilla/5.0 (Windows NT 10.0; Win64; x64) WebView2");
+    const host = vi.fn((command: string, payload?: unknown) => {
+      if (command === "open_wsl_folder") return Promise.reject("wsl_timed_out");
+      throw new Error(`unexpected ${command} ${JSON.stringify(payload)}`);
+    });
+    mockIPC(host);
+    const user = userEvent.setup();
+    const { fake, services } = await connected({ ...BASE, home_directory: "/Users/ada/Code" });
+    page(services);
+    await user.type(await screen.findByRole("textbox", { name: LABEL }), "/typed-but-unsaved");
+    await user.click(screen.getByRole("button", { name: "Open WSL folder" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("did not answer within 30 seconds");
+    expect(host).toHaveBeenCalledWith("open_wsl_folder", { target: null });
+    expect(fake.callsTo("settings.set")).toHaveLength(0);
+    expect(screen.getByRole("textbox", { name: LABEL })).toHaveValue("/Users/ada/Code/typed-but-unsaved");
   });
 
   it("home_directory_fixture_save_says_nothing_was_saved", async () => {
