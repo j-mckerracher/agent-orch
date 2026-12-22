@@ -1,0 +1,70 @@
+{
+  "metadata": {
+    "timestamp_utc": "2026-12-22T00:44:35.8022154Z",
+    "git_head": "0d3924fa3a7a9e8332ccb9bcf9f24b43ecc6751c",
+    "probe_script_sha256": "0fe1284195cd055044c1526b2e328cdb08f6542430339f368f45ceda500602b9",
+    "child_script_sha256": "aaadff14687013680e8399203223042cd8f2f245e9d7924ab3018356ec808e5c",
+    "probes_selected": [
+      "P1"
+    ],
+    "p6_cases": [
+      "create_no_window",
+      "detached_process"
+    ],
+    "hold_vm": true,
+    "windows_version": "Microsoft Windows NT 10.0.26200.0",
+    "powershell_version": "7.4.14",
+    "wsl_version_output": "WSL version: 3.0.1.0\r\nKernel version: 6.18.40.1-1\r\nWSLg version: 1.0.79\r\nMSRDC version: 1.2.7214\r\nDirect3D version: 1.611.1-81528511\r\nDXCore version: 10.0.26100.1-240331-1435.ge-release\r\nWindows version: 10.0.26200.8655",
+    "distro": "mcao-probe-noble",
+    "node_version": "v22.17.0",
+    "av_note": "RealTimeProtectionEnabled=True",
+    "console_visual_note": "pending_human_observation"
+  },
+  "decisions_informed": {
+    "D2": "P2",
+    "D5": "P1",
+    "D7": "P3",
+    "D9": "P7",
+    "byte_stream": "P5",
+    "console_flags": "P6",
+    "failure_streams": "P4"
+  },
+  "probes": {
+    "P1": {
+      "linux_pid": 416,
+      "kill_ts_ms": 1797900279742,
+      "stdin_end_ts_ms": null,
+      "eof_latency_ms": null,
+      "alive_before_stop": true,
+      "alive_at_30s": false,
+      "child_state_at_30s": {
+        "raw": "absent",
+        "exit_code": 0,
+        "proc_exists": false,
+        "state": null,
+        "cmdline_match": null,
+        "alive": false,
+        "gone": true
+      },
+      "distro_running_at_30s": true,
+      "vm_held": true,
+      "vm_clock_offset_ms": -122264,
+      "log_events": [
+        {
+          "event": "started",
+          "ts_ms": 1797900156774,
+          "pid": 416
+        }
+      ],
+      "cleanup": {
+        "attempted": false,
+        "exit_code": null,
+        "verified_gone": null,
+        "verified_gone_basis": "not_measured_cleanup_did_not_run"
+      },
+      "log_read_exit_code": 0,
+      "log_stdout_bytes": 52,
+      "log_stderr_raw": ""
+    }
+  }
+}

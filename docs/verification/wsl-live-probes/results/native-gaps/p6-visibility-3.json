@@ -1,0 +1,89 @@
+{
+  "metadata": {
+    "timestamp_utc": "2026-12-22T00:47:18.3784922Z",
+    "git_head": "0d3924fa3a7a9e8332ccb9bcf9f24b43ecc6751c",
+    "probe_script_sha256": "0fe1284195cd055044c1526b2e328cdb08f6542430339f368f45ceda500602b9",
+    "child_script_sha256": "aaadff14687013680e8399203223042cd8f2f245e9d7924ab3018356ec808e5c",
+    "probes_selected": [
+      "P6"
+    ],
+    "p6_cases": [
+      "create_no_window",
+      "create_new_console"
+    ],
+    "hold_vm": false,
+    "windows_version": "Microsoft Windows NT 10.0.26200.0",
+    "powershell_version": "7.4.14",
+    "wsl_version_output": "WSL version: 3.0.1.0\r\nKernel version: 6.18.40.1-1\r\nWSLg version: 1.0.79\r\nMSRDC version: 1.2.7214\r\nDirect3D version: 1.611.1-81528511\r\nDXCore version: 10.0.26100.1-240331-1435.ge-release\r\nWindows version: 10.0.26200.8655",
+    "distro": "mcao-probe-noble",
+    "node_version": "v22.17.0",
+    "av_note": "RealTimeProtectionEnabled=True",
+    "console_visual_note": "pending_human_observation"
+  },
+  "decisions_informed": {
+    "D2": "P2",
+    "D5": "P1",
+    "D7": "P3",
+    "D9": "P7",
+    "byte_stream": "P5",
+    "console_flags": "P6",
+    "failure_streams": "P4"
+  },
+  "probes": {
+    "P6": {
+      "create_no_window": {
+        "spawn_ok": true,
+        "win32_error": 0,
+        "round_trip_match": true,
+        "exit_code": 0,
+        "timed_out": false,
+        "stdout_raw": "ping\n",
+        "stdout_complete": true,
+        "stderr_bytes": 0,
+        "visual_console_note": "automated_window_enumeration_no_human_observer",
+        "window_observation": {
+          "method": "EnumWindows polling, 15 ms, 1500 ms after the child exits; windows present before launch excluded",
+          "new_visible_windows": [],
+          "new_taskbar_eligible": 0
+        }
+      },
+      "create_new_console": {
+        "spawn_ok": true,
+        "win32_error": 0,
+        "round_trip_match": true,
+        "exit_code": 0,
+        "timed_out": false,
+        "stdout_raw": "ping\n",
+        "stdout_complete": true,
+        "stderr_bytes": 0,
+        "visual_console_note": "automated_window_enumeration_no_human_observer",
+        "window_observation": {
+          "method": "EnumWindows polling, 15 ms, 1500 ms after the child exits; windows present before launch excluded",
+          "new_visible_windows": [
+            {
+              "hwnd": 2100192,
+              "pid": 18728,
+              "process": "WindowsTerminal",
+              "class": "CASCADIA_HOSTING_WINDOW_CLASS",
+              "title": "Terminal",
+              "taskbar_eligible": true,
+              "first_seen_ms": 436,
+              "last_seen_ms": 869
+            },
+            {
+              "hwnd": 12913788,
+              "pid": 23056,
+              "process": "wsl",
+              "class": "PseudoConsoleWindow",
+              "title": "",
+              "taskbar_eligible": false,
+              "first_seen_ms": 528,
+              "last_seen_ms": 838
+            }
+          ],
+          "new_taskbar_eligible": 1
+        }
+      }
+    }
+  }
+}
