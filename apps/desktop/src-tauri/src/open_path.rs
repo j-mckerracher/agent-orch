@@ -15,8 +15,9 @@ use tokio::io::AsyncReadExt;
 use tokio::process::Command;
 
 const PIN_FILE_NAME: &str = "wsl-distro.json";
-// shortcut: 60 s is unmeasured, upgrade once the Windows probe measures a cold distro start.
-const COLD_START_TIMEOUT: Duration = Duration::from_secs(60);
+// Measured in docs/verification/wsl-open-folder/evidence.md: a cold `wslpath` took 4.6 to 5.5 s in 10 of 10 samples
+// on one Windows 11 host. 30 s is about 5x that. Raise it if a slower host times out before its distro is up.
+const COLD_START_TIMEOUT: Duration = Duration::from_secs(30);
 const STDOUT_CAP: usize = 8 * 1024;
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;

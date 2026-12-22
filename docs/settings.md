@@ -234,6 +234,8 @@ On macOS, a reminder interval saved as 15 minutes, the default of the first buil
 
 The home directory is the folder a task runs in when it is not clear which repository the task belongs to, such as a task you start from the global orchestrator. Enter the full path of a folder on this machine, for example `~/Code`, and click Save home directory. The folder must already exist. A WSL path such as `\\wsl.localhost\Ubuntu\...` is refused, and on Windows so is a Linux path such as `/home/you/Code`; each gets its own message. Leave the field empty to set none, and the orchestrator then asks where to run instead.
 
+On Windows, the desktop app also shows **Open WSL folder** under the field. It opens the Firstmate folder inside WSL in Windows Explorer. It does not read or change the home directory. It needs a pin file at `%LOCALAPPDATA%\agent-orch\wsl-distro.json`, for example `{"distro": "Ubuntu-24.04", "home": "/home/you/fm"}`, with no other keys. If the distro is stopped, WSL starts it, which took about 5 seconds in testing, and the app waits up to 30 seconds. "Asked Explorer to open the folder" means Explorer was started, not that a window is on screen. Each failure says what to do next: pin the distro, fix the pin file, start or repair WSL, or try again.
+
 A task in the home directory runs in that folder itself, not in a separate worktree. An Implement task there can write to the folder directly. The task only reports back: nothing is reviewed or landed afterwards, and its Delivery is fixed to ReportOnly. Tasks started there at the same time share the folder. The folder is listed on the Repositories page.
 
 ## Repositories

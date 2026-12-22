@@ -169,7 +169,7 @@ describe("Home directory section", () => {
     page(services);
     await user.type(await screen.findByRole("textbox", { name: LABEL }), "/typed-but-unsaved");
     await user.click(screen.getByRole("button", { name: "Open WSL folder" }));
-    expect(await screen.findByRole("alert")).toHaveTextContent("did not answer within 60 seconds");
+    expect(await screen.findByRole("alert")).toHaveTextContent("did not answer within 30 seconds");
     expect(host).toHaveBeenCalledWith("open_wsl_folder", { target: null });
     expect(fake.callsTo("settings.set")).toHaveLength(0);
     expect(screen.getByRole("textbox", { name: LABEL })).toHaveValue("/Users/ada/Code/typed-but-unsaved");
