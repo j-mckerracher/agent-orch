@@ -155,7 +155,7 @@ fn live_translation_elapsed() {
         "LIVE {{\"op\":\"translate\",\"ok\":{},\"elapsed_ms\":{},\"unc\":{:?}}}",
         result.is_ok(),
         started.elapsed().as_millis(),
-        result.as_ref().ok()
+        result.as_deref().unwrap_or_default()
     );
     result.expect("translation");
 }
@@ -169,7 +169,7 @@ fn live_open_wsl_folder() {
     let result = tauri::async_runtime::block_on(open_wsl_folder_at(target.as_deref()));
     println!(
         "LIVE {{\"op\":\"open\",\"result\":{:?},\"elapsed_ms\":{}}}",
-        result.map_err(OpenPathError::code),
+        result.err().map_or("ok", OpenPathError::code),
         started.elapsed().as_millis()
     );
 }
