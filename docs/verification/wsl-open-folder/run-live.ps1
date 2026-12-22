@@ -104,11 +104,9 @@ try {
     # A path with shell syntax must reach wslpath as text. The marker file shows whether the shell ran it.
     $inject = "$home_/`$(touch /root/INJECTED)"
     $null = & $wsl --terminate $Distro
-    $result.shell_syntax_path = [ordered]@{
-        target = $inject
-        result = Invoke-Live 'live_translation_elapsed' $inject
-        marker_exists_after = ((& $wsl --distribution $Distro --exec /usr/bin/test -e /root/INJECTED; $LASTEXITCODE) -eq 0)
-    }
+    $injectRun = Invoke-Live 'live_translation_elapsed' $inject
+    $null = & $wsl --distribution $Distro --exec /usr/bin/test -e /root/INJECTED
+    $result.shell_syntax_path = [ordered]@{ target = $inject; result = $injectRun; marker_exists_after = ($LASTEXITCODE -eq 0) }
 }
 finally {
     Remove-Item -LiteralPath $pinFile -ErrorAction SilentlyContinue
